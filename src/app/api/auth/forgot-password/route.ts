@@ -67,6 +67,7 @@ export async function POST(request: NextRequest) {
 
     // 3. Dispatch OTP via Gmail OAuth
     let emailDispatched = false;
+    let emailError: string | null = null;
     try {
       const emailRes = await sendPasswordResetOtpEmail({
         email: dbRes.email,
@@ -77,10 +78,12 @@ export async function POST(request: NextRequest) {
       });
       emailDispatched = emailRes?.success ?? false;
       if (!emailDispatched) {
-        console.warn("[ForgotPassword] Gmail dispatch note:", emailRes?.error);
+        emailError = emailRes?.error || "Email delivery failed";
+        console.warn("[ForgotPassword] Gmail dispatch note:", emailError);
       }
     } catch (emailErr: any) {
-      console.warn("[ForgotPassword] Non-fatal email dispatch warning:", emailErr?.message || emailErr);
+      emailError = emailErr?.message || "Email dispatch exception";
+      console.warn("[ForgotPassword] Non-fatal email dispatch warning:", emailError);
     }
 
     const responseMessage = emailDispatched
@@ -92,6 +95,7 @@ export async function POST(request: NextRequest) {
       message: responseMessage,
       email: dbRes.email,
       role: dbRes.role,
+      email_delivered: emailDispatched,
       expires_in_minutes: dbRes.expires_in_minutes || 10,
       ...((process.env.NODE_ENV !== "production" || !emailDispatched) && { debug_otp: dbRes.otp })
     });

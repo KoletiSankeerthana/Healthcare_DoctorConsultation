@@ -33,6 +33,10 @@ export interface GmailOAuthStatus {
 
 const TOKEN_STORAGE_DIR = path.join(process.cwd(), "backend", "storage", "tokens");
 const TOKEN_FILE_PATH = path.join(TOKEN_STORAGE_DIR, "gmail_oauth.json");
+const TMP_TOKEN_PATH = path.join("/tmp", "gmail_oauth.json");
+
+// In-memory token cache for high-throughput and serverless resilience (e.g. Vercel)
+let memoryTokenCache: StoredOAuthTokens | null = null;
 
 /**
  * Returns Google OAuth client ID from server environment.
@@ -87,6 +91,11 @@ function ensureStorageDirectory() {
  * 3. Environment variables fallback
  */
 export function getStoredOAuthTokens(): StoredOAuthTokens | null {
+  // Layer 0: In-memory cache
+  if (memoryTokenCache && (memoryTokenCache.refresh_token || memoryTokenCache.access_token)) {
+    return memoryTokenCache;
+  }
+
   // Layer 1: Check local persistent file
   try {
     if (fs.existsSync(TOKEN_FILE_PATH)) {
@@ -94,6 +103,17 @@ export function getStoredOAuthTokens(): StoredOAuthTokens | null {
       if (content.trim()) {
         const parsed = JSON.parse(content);
         if (parsed.refresh_token || parsed.access_token) {
+          memoryTokenCache = parsed;
+          return parsed;
+        }
+      }
+    }
+    if (fs.existsSync(TMP_TOKEN_PATH)) {
+      const content = fs.readFileSync(TMP_TOKEN_PATH, "utf-8");
+      if (content.trim()) {
+        const parsed = JSON.parse(content);
+        if (parsed.refresh_token || parsed.access_token) {
+          memoryTokenCache = parsed;
           return parsed;
         }
       }
@@ -121,6 +141,8 @@ export function getStoredOAuthTokens(): StoredOAuthTokens | null {
         updated_at: tok.updated_at
       };
 
+      memoryTokenCache = normalized;
+
       // Self-heal local file
       try {
         ensureStorageDirectory();
@@ -134,20 +156,22 @@ export function getStoredOAuthTokens(): StoredOAuthTokens | null {
   }
 
   // Layer 3: Environment variables fallback
-  const envRefreshToken = process.env.GMAIL_REFRESH_TOKEN || process.env.GOOGLE_REFRESH_TOKEN;
-  const envAccessToken = process.env.GMAIL_ACCESS_TOKEN || process.env.GOOGLE_OAUTH_ACCESS_TOKEN;
-  const envSender = process.env.GMAIL_SENDER_EMAIL || process.env.GMAIL_USER;
+  const envRefreshToken = (process.env.GMAIL_REFRESH_TOKEN || process.env.GOOGLE_REFRESH_TOKEN || "").trim();
+  const envAccessToken = (process.env.GMAIL_ACCESS_TOKEN || process.env.GOOGLE_OAUTH_ACCESS_TOKEN || "").trim();
+  const envSender = (process.env.GMAIL_SENDER_EMAIL || process.env.GMAIL_USER || "adminhealthcare4@gmail.com").trim();
 
   if (envRefreshToken || envAccessToken) {
-    return {
+    const fromEnv: StoredOAuthTokens = {
       id: "gmail",
       provider: "google",
       account_email: envSender,
-      access_token: envAccessToken,
-      refresh_token: envRefreshToken,
+      access_token: envAccessToken || undefined,
+      refresh_token: envRefreshToken || undefined,
       token_type: "Bearer",
       expires_at: envAccessToken ? Date.now() + 3600 * 1000 : 0
     };
+    memoryTokenCache = fromEnv;
+    return fromEnv;
   }
 
   return null;
@@ -158,10 +182,8 @@ export function getStoredOAuthTokens(): StoredOAuthTokens | null {
  */
 export function saveOAuthTokens(tokens: StoredOAuthTokens): boolean {
   try {
-    ensureStorageDirectory();
-
     // Preserve existing refresh token if Google does not return a new one on refresh
-    const existing = getStoredOAuthTokens();
+    const existing = memoryTokenCache || getStoredOAuthTokens();
     const finalTokens: StoredOAuthTokens = {
       id: "gmail",
       provider: "google",
@@ -174,24 +196,34 @@ export function saveOAuthTokens(tokens: StoredOAuthTokens): boolean {
       updated_at: new Date().toISOString()
     };
 
-    // Save to secure server file
-    fs.writeFileSync(TOKEN_FILE_PATH, JSON.stringify(finalTokens, null, 2), "utf-8");
+    // Keep memory cache fresh
+    memoryTokenCache = finalTokens;
 
-    // Save to SQLite database
-    const dbPayload = {
-      id: "gmail",
-      provider: "google",
-      account_email: finalTokens.account_email,
-      access_token: finalTokens.access_token,
-      refresh_token: finalTokens.refresh_token,
-      scope: finalTokens.scope,
-      token_type: finalTokens.token_type,
-      // Store expires_at in seconds in SQLite
-      expires_at: finalTokens.expires_at ? Math.floor(finalTokens.expires_at / 1000) : null
-    };
+    // Save to server files (with serverless fallback)
+    try {
+      ensureStorageDirectory();
+      fs.writeFileSync(TOKEN_FILE_PATH, JSON.stringify(finalTokens, null, 2), "utf-8");
+    } catch (_) {
+      try {
+        fs.writeFileSync(TMP_TOKEN_PATH, JSON.stringify(finalTokens, null, 2), "utf-8");
+      } catch (_) {}
+    }
 
-    callDbBridge("save_oauth_token", [], dbPayload);
-    console.info("[gmailAuth] Successfully persisted OAuth tokens to server storage.");
+    // Save to SQLite database via bridge if available
+    try {
+      const dbPayload = {
+        id: "gmail",
+        provider: "google",
+        account_email: finalTokens.account_email,
+        access_token: finalTokens.access_token,
+        refresh_token: finalTokens.refresh_token,
+        scope: finalTokens.scope,
+        token_type: finalTokens.token_type,
+        expires_at: finalTokens.expires_at ? Math.floor(finalTokens.expires_at / 1000) : null
+      };
+      callDbBridge("save_oauth_token", [], dbPayload);
+    } catch (_) {}
+
     return true;
   } catch (err) {
     console.error("[gmailAuth] Failed to save OAuth tokens:", err);

@@ -47,6 +47,7 @@ function ForgotPasswordContent() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
+  const [backupOtp, setBackupOtp] = useState("");
   const [resendCooldown, setResendCooldown] = useState(0);
 
   // Synchronize role if search param changes
@@ -100,6 +101,11 @@ function ForgotPasswordContent() {
       }
 
       setSuccessMsg(data.message || `A verification code has been sent to ${cleanEmail}.`);
+      if (data.debug_otp) {
+        setBackupOtp(data.debug_otp);
+      } else {
+        setBackupOtp("");
+      }
       setResendCooldown(60);
       setStep("VERIFY_CODE");
     } catch (err: any) {
@@ -166,6 +172,9 @@ function ForgotPasswordContent() {
       }
 
       setSuccessMsg("A new verification code has been sent to your email.");
+      if (data.debug_otp) {
+        setBackupOtp(data.debug_otp);
+      }
       setResendCooldown(60);
     } catch (err: any) {
       setError(err.message || "Failed to resend verification code.");
@@ -377,6 +386,24 @@ function ForgotPasswordContent() {
                   We have sent a 6-digit verification code to <strong className="text-[#163B63] font-medium">{email}</strong>. Please enter it below.
                 </p>
               </div>
+
+              {backupOtp && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-3 shadow-xs">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>
+                      Direct code: <strong className="font-mono text-sm tracking-widest text-[#163B63]">{backupOtp}</strong>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOtp(backupOtp)}
+                    className="text-xs font-semibold text-[#258FE5] bg-white px-2.5 py-1 rounded-xl border border-amber-200 hover:bg-amber-100/60 transition-colors shadow-2xs"
+                  >
+                    Use Code
+                  </button>
+                </div>
+              )}
 
               <form onSubmit={handleVerifyOtp} className="space-y-4 pt-1">
                 <div>

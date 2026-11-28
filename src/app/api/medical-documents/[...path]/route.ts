@@ -106,10 +106,16 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   }
 
   try {
+    const authHeader = request.headers.get("authorization") || "";
+    const cookieHeader = request.headers.get("cookie") || "";
     const res = await fetch(targetUrl, {
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(authHeader ? { Authorization: authHeader } : {}),
+        ...(cookieHeader ? { Cookie: cookieHeader } : {})
+      },
       cache: "no-store",
-      signal: AbortSignal.timeout(2000)
+      signal: AbortSignal.timeout(10000)
     });
 
     if (res.ok) {
@@ -478,10 +484,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (contentType.includes("multipart/form-data")) {
       const formData = await request.formData();
       try {
+        const authHeader = request.headers.get("authorization") || "";
+        const cookieHeader = request.headers.get("cookie") || "";
         const res = await fetch(targetUrl, {
           method: "POST",
+          headers: {
+            ...(authHeader ? { Authorization: authHeader } : {}),
+            ...(cookieHeader ? { Cookie: cookieHeader } : {})
+          },
           body: formData,
-          signal: AbortSignal.timeout(2000)
+          signal: AbortSignal.timeout(30000)
         });
         if (res.ok) {
           return NextResponse.json(await res.json());
@@ -531,11 +543,17 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       }
     } else {
       body = await request.json();
+      const authHeader = request.headers.get("authorization") || "";
+      const cookieHeader = request.headers.get("cookie") || "";
       const res = await fetch(targetUrl, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(authHeader ? { Authorization: authHeader } : {}),
+          ...(cookieHeader ? { Cookie: cookieHeader } : {})
+        },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(5000)
+        signal: AbortSignal.timeout(15000)
       });
       if (res.ok) {
         return NextResponse.json(await res.json());

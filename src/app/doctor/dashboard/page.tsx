@@ -79,33 +79,10 @@ function DoctorDashboardContent() {
 
   // Selected doctor ID from URL param, auth session, or default
   const paramDoctorId = searchParams.get("doctor_id") || searchParams.get("id") || "";
-  const [currentDoctorId, setCurrentDoctorId] = useState<string>(paramDoctorId || "doc-chn-gen-01");
-
-  const [currentDoctor, setCurrentDoctor] = useState<DoctorData>({
-    id: "doc-chn-gen-01",
-    name: "Dr. Venkatesh Raman",
-    title: "Senior Consultant Physician & Diabetologist",
-    avatar: "https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&w=600&q=80",
-    specialty: "General Physician",
-    specialtySlug: "general-physician",
-    qualifications: ["MBBS", "MD (General Medicine)", "FRCP"],
-    experienceYears: 20,
-    rating: 4.94,
-    reviewCount: 420,
-    consultationFee: 750,
-    consultationTypes: ["in-person", "online"],
-    languages: ["English", "Tamil"],
-    clinic: {
-      name: "Madras Medical Mission",
-      address: "4-A Dr. J. Jayalalitha Nagar, Mogappair",
-      city: "Chennai",
-      pincode: "600037"
-    },
-    registrationNumber: "TMC-49210",
-    about: "Dr. Venkatesh Raman has over two decades of clinical experience in adult primary care.",
-    expertise: ["Fever of Unknown Origin", "Infectious Diseases", "Diabetes Mellitus", "Hypertension"],
-    verified: true
-  });
+  const [currentUser, setCurrentUser] = useState<any>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [currentDoctorId, setCurrentDoctorId] = useState<string>("");
+  const [currentDoctor, setCurrentDoctor] = useState<DoctorData | null>(null);
 
   const [selectedPatientApt, setSelectedPatientApt] = useState<any | null>(null);
   const [activeDashboardTab, setActiveDashboardTab] = useState<"schedule" | "availability">("schedule");
@@ -132,8 +109,8 @@ function DoctorDashboardContent() {
     id: "dva-seed-001",
     application_reference: "DOC-VER-2026-8492",
     status: "approved",
-    registration_number: "TMC-49210",
-    issuing_council: "Tamil Nadu Medical Council",
+    registration_number: "TSMC-2015-88991",
+    issuing_council: "State Medical Council",
     requested_documents: null,
     rejection_reason: null
   });
@@ -143,25 +120,50 @@ function DoctorDashboardContent() {
   const [selectedFileName, setSelectedFileName] = useState("");
   const [uploadSuccessFeedback, setUploadSuccessFeedback] = useState<string | null>(null);
 
-  // 1. Resolve logged in user from session if doctorId not explicitly provided
+  // 1. Resolve logged in user from session with strict role-based access control
   useEffect(() => {
     async function checkAuthSession() {
       try {
+        setAuthLoading(true);
         const res = await fetch("/api/auth/me");
-        if (res.ok) {
-          const authData = await res.json();
-          if (authData.authenticated && authData.user?.role === "doctor" && authData.user?.doctor_id) {
-            if (!paramDoctorId) {
-              setCurrentDoctorId(authData.user.doctor_id);
-            }
-          }
+        if (!res.ok) {
+          router.push("/login?role=doctor&redirect=/doctor/dashboard");
+          return;
+        }
+        const authData = await res.json();
+        if (!authData.authenticated || !authData.user) {
+          router.push("/login?role=doctor&redirect=/doctor/dashboard");
+          return;
+        }
+
+        // Strict role isolation: patient accounts cannot access doctor workspace
+        if (authData.user.role === "patient") {
+          router.push("/patient/dashboard");
+          return;
+        }
+
+        setCurrentUser(authData.user);
+
+        // For authenticated doctor: lock dashboard strictly to their own doctor profile
+        if (authData.user.role === "doctor") {
+          const resolvedId = authData.user.doctor_id || "doc-sankeerthana";
+          setCurrentDoctorId(resolvedId);
+        } else if (authData.user.role === "admin") {
+          // Admin may inspect specific doctor profile
+          const resolvedId = paramDoctorId || authData.user.doctor_id || "doc-sankeerthana";
+          setCurrentDoctorId(resolvedId);
+        } else {
+          router.push("/login?role=doctor&redirect=/doctor/dashboard");
         }
       } catch (e) {
         console.error("Session verification check error", e);
+        router.push("/login?role=doctor&redirect=/doctor/dashboard");
+      } finally {
+        setAuthLoading(false);
       }
     }
     checkAuthSession();
-  }, [paramDoctorId]);
+  }, [paramDoctorId, router]);
 
   // 2. Fetch Doctor Details
   const fetchDoctorProfile = useCallback(async (docId: string) => {
@@ -230,7 +232,7 @@ function DoctorDashboardContent() {
             id: `dva-${docId}`,
             application_reference: `DOC-VER-${docId.toUpperCase()}`,
             status: "approved",
-            registration_number: currentDoctor.registrationNumber || "TMC-49210",
+            registration_number: currentDoctor?.registrationNumber || "TSMC-2015-88991",
             issuing_council: "State Medical Council"
           });
         }
@@ -238,7 +240,7 @@ function DoctorDashboardContent() {
     } catch (err) {
       console.error("Failed to load doctor verification", err);
     }
-  }, [currentDoctor.registrationNumber]);
+  }, [currentDoctor?.registrationNumber]);
 
   useEffect(() => {
     if (currentDoctorId) {
@@ -250,6 +252,7 @@ function DoctorDashboardContent() {
   }, [currentDoctorId, fetchDoctorProfile, fetchDoctorAppointments, fetchDoctorVerification, fetchDoctorNotifications]);
 
   const handleSwitchDoctor = (docId: string) => {
+    if (currentUser?.role !== "admin") return;
     setCurrentDoctorId(docId);
     router.push(`/doctor/dashboard?doctor_id=${docId}`);
   };
@@ -278,13 +281,36 @@ function DoctorDashboardContent() {
     setTimeout(() => setUploadSuccessFeedback(null), 4000);
   };
 
+  if (authLoading || (!currentDoctor && loadingDoctor)) {
+    return (
+      <div className="min-h-screen bg-[#EDF5FA] py-20 flex flex-col items-center justify-center font-serif text-[#163B63]">
+        <div className="w-12 h-12 border-3 border-[#258FE5] border-t-transparent rounded-full animate-spin mb-4" />
+        <h2 className="text-xl font-medium">Verifying Practitioner Credentials...</h2>
+        <p className="text-xs text-[#526A82] mt-1">Connecting to Healvia Clinical Sanctuary Engine</p>
+      </div>
+    );
+  }
+
+  if (!currentDoctor) {
+    return (
+      <div className="min-h-screen bg-[#EDF5FA] py-20 flex flex-col items-center justify-center font-serif text-[#163B63]">
+        <AlertCircle className="w-12 h-12 text-amber-600 mb-3" />
+        <h2 className="text-xl font-medium">Doctor Profile Unavailable</h2>
+        <p className="text-xs text-[#526A82] mt-1">Please ensure your practitioner credentials are fully verified.</p>
+        <Link href="/" className="mt-4 text-xs font-semibold text-[#258FE5] hover:underline">
+          Return to Home
+        </Link>
+      </div>
+    );
+  }
+
   const isApproved = verificationApp.status === "approved" || currentDoctor.verified;
 
   return (
     <div className="min-h-screen bg-[#EDF5FA] py-10 lg:py-14 text-left font-serif">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
 
-        {/* Practitioner Portal Switcher Banner */}
+        {/* Practitioner Portal Banner */}
         <div className="p-3.5 rounded-2xl bg-white border border-[#D5E4EF] shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2.5 text-[#258FE5] font-semibold">
             <div className="relative w-6 h-6 rounded-full overflow-hidden border border-[#D5E4EF] flex-shrink-0 bg-white">
@@ -296,22 +322,25 @@ function DoctorDashboardContent() {
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[#526A82] mr-1">Switch Doctor:</span>
-            {DEFAULT_DOCTORS_LIST.map((doc) => (
-              <button
-                key={doc.id}
-                type="button"
-                onClick={() => handleSwitchDoctor(doc.id)}
-                className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${currentDoctorId === doc.id
-                  ? "bg-[#244C3B] text-white shadow-xs"
-                  : "bg-[#F8F7F2] text-[#18372B] hover:bg-[#E8E8DF] border border-[#CBD5E1]"
-                  }`}
-              >
-                {doc.name.replace("Dr. ", "")}
-              </button>
-            ))}
-          </div>
+          {/* Admin-only Switcher */}
+          {currentUser?.role === "admin" && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[#526A82] mr-1">Admin Switch:</span>
+              {DEFAULT_DOCTORS_LIST.map((doc) => (
+                <button
+                  key={doc.id}
+                  type="button"
+                  onClick={() => handleSwitchDoctor(doc.id)}
+                  className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${currentDoctorId === doc.id
+                    ? "bg-[#244C3B] text-white shadow-xs"
+                    : "bg-[#F8F7F2] text-[#18372B] hover:bg-[#E8E8DF] border border-[#CBD5E1]"
+                    }`}
+                >
+                  {doc.name.replace("Dr. ", "")}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {uploadSuccessFeedback && (

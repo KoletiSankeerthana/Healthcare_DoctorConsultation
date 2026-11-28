@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/pythonBridge";
 import { getAuthenticatedUser } from "@/lib/server-auth";
+import { getBackendApiUrl } from "@/lib/backendUrl";
 
 export async function POST(
   request: NextRequest,
@@ -34,7 +35,7 @@ export async function POST(
     }
 
     if (!userId) {
-      userId = userRole === "doctor" ? "doc-1" : "usr-pat-101";
+      userId = userRole === "doctor" ? "doc-sankeerthana" : "usr-pat-101";
     }
     if (!userName) {
       userName = userRole === "doctor" ? "Doctor" : "Patient";
@@ -47,6 +48,40 @@ export async function POST(
       user_role: userRole
     };
 
+    const backendUrl = getBackendApiUrl();
+
+    // 1. Try FastAPI backend over HTTP
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const apiRes = await fetch(`${backendUrl}/consultations/${roomId}/join`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: request.headers.get("authorization") || ""
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (apiRes.ok) {
+        const data = await apiRes.json();
+        return NextResponse.json(data, { status: 200 });
+      } else {
+        const errJson = await apiRes.json().catch(() => ({}));
+        if (apiRes.status === 403) {
+          return NextResponse.json(
+            { error: errJson.detail || "Unable to join consultation room. Please verify your appointment time and credentials." },
+            { status: 403 }
+          );
+        }
+      }
+    } catch (netErr: any) {
+      console.warn("[JoinConsultation] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+    }
+
+    // 2. Local fallback
     const res = callDbBridge("join_consultation", [], payload);
     if (!res || !res.success) {
       return NextResponse.json(

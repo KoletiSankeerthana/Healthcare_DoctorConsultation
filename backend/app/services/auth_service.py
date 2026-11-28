@@ -7,6 +7,7 @@ Secure Bcrypt password hashing, session tokens, and server-side role resolution.
 import os
 import sys
 import re
+import json
 import uuid
 import secrets
 import bcrypt
@@ -21,6 +22,7 @@ from backend.app.db.models import (
     PatientProfile,
     DoctorProfile,
     DoctorVerificationApplication,
+    DoctorAvailability,
     UserSession,
     PasswordResetToken
 )
@@ -308,6 +310,15 @@ def login_user(identifier: str, password: str, expected_role: Optional[str] = No
 
         if not verify_password(password, user.password_hash):
             raise ValueError("Incorrect password. Please verify your credentials and retry.")
+
+        # STRICT ROLE ISOLATION: Validate expected_role if provided
+        if expected_role and expected_role.strip():
+            clean_expected = expected_role.strip().lower()
+            if clean_expected != user.role.lower():
+                raise ValueError(
+                    f"This account is registered as a {user.role.title()}, not as a {clean_expected.title()}. "
+                    f"Please log in through the {user.role.title()} portal."
+                )
 
         # Determine profile IDs
         patient_id = None
@@ -775,15 +786,20 @@ def seed_default_accounts():
                 password_hash=hash_password("DoctorPassword@123"),
                 role="doctor",
                 full_name="Dr. Venkatesh Raman",
-                doctor_id="doc-venkatesh",
+                doctor_id="doc-chn-gen-01",
                 is_active=True,
                 is_verified=True,
                 created_at=datetime.utcnow()
             )
             db.add(venkatesh_user)
+        else:
+            venkatesh_user.doctor_id = "doc-chn-gen-01"
+            venkatesh_user.is_active = True
+            venkatesh_user.is_verified = True
 
         # 2c. Doctor Dr. Sankeerthana
         dr_sankeerthana_email = "koletisankeerthana@gmail.com"
+        doc_id = "doc-sankeerthana"
         dr_sankeerthana_user = db.query(User).filter_by(email=dr_sankeerthana_email).first()
         if not dr_sankeerthana_user:
             dr_sankeerthana_user = User(
@@ -793,12 +809,117 @@ def seed_default_accounts():
                 password_hash=hash_password("DoctorPassword@123"),
                 role="doctor",
                 full_name="Dr. Sankeerthana",
-                doctor_id="doc-sankeerthana",
+                doctor_id=doc_id,
                 is_active=True,
                 is_verified=True,
                 created_at=datetime.utcnow()
             )
             db.add(dr_sankeerthana_user)
+        else:
+            dr_sankeerthana_user.doctor_id = doc_id
+            dr_sankeerthana_user.role = "doctor"
+            dr_sankeerthana_user.is_active = True
+            dr_sankeerthana_user.is_verified = True
+
+        # Ensure DoctorProfile for Dr. Sankeerthana exists and is verified
+        now_dt = datetime.utcnow()
+        doc_profile = db.query(DoctorProfile).filter_by(id=doc_id).first()
+        if not doc_profile:
+            doc_profile = DoctorProfile(
+                id=doc_id,
+                name="Dr. Sankeerthana",
+                title="Senior General Physician",
+                specialty="General Physician",
+                specialty_slug="general-physician",
+                qualifications=["MBBS", "MD (General Medicine)"],
+                experience_years=10,
+                rating=4.95,
+                review_count=112,
+                consultation_fee=500.0,
+                consultation_types=["online", "in-person"],
+                languages=["English", "Telugu", "Hindi"],
+                clinic_name="Healvia Health Sanctuary Clinic",
+                clinic_address="Road No. 36, Jubilee Hills",
+                clinic_city="Hyderabad",
+                clinic_pincode="500033",
+                registration_number="TSMC-2015-88991",
+                about="Experienced General Physician dedicated to comprehensive primary care, preventative wellness, chronic disease management, and personalized telehealth consultations.",
+                expertise=["Primary Care", "Preventative Medicine", "Internal Medicine", "Telemedicine"],
+                availability={
+                    "nextAvailable": "Today, 10:00 AM",
+                    "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                    "slots": ["09:00 AM", "10:00 AM", "11:00 AM", "02:00 PM", "03:00 PM", "04:00 PM", "05:00 PM"]
+                },
+                verified=True,
+                featured=True,
+                avatar="/images/doctor-examining-patient.jpg",
+                created_at=now_dt
+            )
+            db.add(doc_profile)
+        else:
+            doc_profile.name = "Dr. Sankeerthana"
+            doc_profile.verified = True
+            doc_profile.specialty = "General Physician"
+            doc_profile.consultation_fee = 500.0
+
+        # Ensure DoctorVerificationApplication is approved for Dr. Sankeerthana
+        dva_app = db.query(DoctorVerificationApplication).filter_by(doctor_id=doc_id).first()
+        if not dva_app:
+            dva_app = DoctorVerificationApplication(
+                id="dva-sankeerthana",
+                doctor_id=doc_id,
+                application_reference="DOC-VER-SANKEERTHANA",
+                status="approved",
+                approved_at=now_dt,
+                assigned_admin_id="usr-admin-001",
+                personal_info=json.dumps({
+                    "full_name": "Dr. Sankeerthana",
+                    "email": dr_sankeerthana_email,
+                    "phone": "+91 98765 43219"
+                }),
+                professional_info=json.dumps({
+                    "specialty": "General Physician",
+                    "highest_qualification": "MBBS, MD",
+                    "experience_years": 10,
+                    "current_hospital": "Healvia Health Sanctuary Clinic"
+                }),
+                registration_info=json.dumps({
+                    "registration_number": "TSMC-2015-88991",
+                    "issuing_council": "Telangana State Medical Council"
+                }),
+                submitted_at=now_dt,
+                created_at=now_dt,
+                updated_at=now_dt
+            )
+            db.add(dva_app)
+        else:
+            dva_app.status = "approved"
+
+        # Ensure DoctorAvailability is seeded for all 7 weekdays
+        for weekday in range(7):
+            dav_id = f"dav-sankeerthana-{weekday}"
+            dav = db.query(DoctorAvailability).filter_by(id=dav_id).first()
+            if not dav:
+                dav = DoctorAvailability(
+                    id=dav_id,
+                    doctor_id=doc_id,
+                    weekday=weekday,
+                    start_time="09:00",
+                    end_time="18:00",
+                    consultation_duration=30,
+                    buffer_duration=0,
+                    timezone="Asia/Kolkata",
+                    is_active=True,
+                    consultation_modes=["online", "in-person"],
+                    max_appointments=20,
+                    created_at=now_dt,
+                    updated_at=now_dt
+                )
+                db.add(dav)
+            else:
+                dav.is_active = True
+                dav.start_time = "09:00"
+                dav.end_time = "18:00"
 
         # 3. Sample Patient (Keerthana / pat-101)
         patient_email = "sankeerthana2905@gmail.com"

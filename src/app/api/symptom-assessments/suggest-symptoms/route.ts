@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { requireAuth } from "@/lib/server-auth";
+import { getBackendApiUrl } from "@/lib/backendUrl";
 
 export async function POST(request: NextRequest) {
   const { user, error } = requireAuth(request);
@@ -22,6 +23,32 @@ export async function POST(request: NextRequest) {
       patient_context: body.patient_context || null
     };
 
+    const backendUrl = getBackendApiUrl();
+
+    // 1. Try FastAPI backend over HTTP
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const apiRes = await fetch(`${backendUrl}/symptom-assessments/suggest-symptoms`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: request.headers.get("authorization") || ""
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (apiRes.ok) {
+        const data = await apiRes.json();
+        return NextResponse.json(data);
+      }
+    } catch (netErr: any) {
+      console.warn("[SuggestSymptoms] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+    }
+
+    // 2. Local fallback
     const res = callDbBridge("suggest_symptoms", [], payload);
     if (!res || res.error) {
       return NextResponse.json(

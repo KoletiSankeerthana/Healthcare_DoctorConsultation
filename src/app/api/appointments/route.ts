@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/pythonBridge";
 import { requireAuth } from "@/lib/server-auth";
 import { sendAppointmentConfirmationEmails } from "@/lib/emailService";
+import { getBackendApiUrl } from "@/lib/backendUrl";
 
 export async function GET(request: NextRequest) {
   const { user, error } = requireAuth(request);
@@ -21,7 +22,38 @@ export async function GET(request: NextRequest) {
     effectiveDoctorId = searchParams.get("doctor_id") || effectiveDoctorId;
   }
 
-  // Direct persistence via database bridge
+  const backendUrl = getBackendApiUrl();
+
+  // 1. Try FastAPI backend over HTTP (Production on Vercel)
+  try {
+    const params = new URLSearchParams();
+    params.set("role", effectiveRole);
+    params.set("status", status);
+    if (effectiveRole === "doctor" && effectiveDoctorId) {
+      params.set("doctor_id", effectiveDoctorId);
+    } else {
+      params.set("patient_id", effectivePatientId);
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const apiRes = await fetch(`${backendUrl}/appointments?${params.toString()}`, {
+      headers: {
+        Authorization: request.headers.get("authorization") || ""
+      },
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+
+    if (apiRes.ok) {
+      const data = await apiRes.json();
+      return NextResponse.json(data, { status: 200 });
+    }
+  } catch (netErr: any) {
+    console.warn("[Appointments] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+  }
+
+  // 2. Direct persistence via database bridge fallback (Local dev)
   let apts: any[] = [];
   if (effectiveRole === "doctor" && effectiveDoctorId) {
     apts = callDbBridge("doctor_appointments", [effectiveDoctorId, status]) || [];
@@ -48,7 +80,46 @@ export async function POST(request: NextRequest) {
       patient_phone: body.patient_phone || user.phone || "+91 98765 43210"
     };
 
-    // Atomic reservation & automatic confirmation in SQLite database
+    const backendUrl = getBackendApiUrl();
+
+    // 1. Try FastAPI backend over HTTP (Production on Vercel)
+    try {
+      const docId = bookingPayload.doctor_id || "doc-sankeerthana";
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const apiRes = await fetch(`${backendUrl}/doctors/${docId}/book`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: request.headers.get("authorization") || ""
+        },
+        body: JSON.stringify(bookingPayload),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (apiRes.ok) {
+        const data = await apiRes.json();
+        if (data.appointment) {
+          try {
+            await sendAppointmentConfirmationEmails(data.appointment);
+          } catch (e) {
+            console.error("Non-fatal: Email dispatch failed after confirmed booking:", e);
+          }
+        }
+        return NextResponse.json(data, { status: 201 });
+      } else {
+        const errJson = await apiRes.json().catch(() => ({}));
+        return NextResponse.json(
+          { error: errJson.detail || "Unable to reserve appointment slot." },
+          { status: apiRes.status }
+        );
+      }
+    } catch (netErr: any) {
+      console.warn("[BookAppointment] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+    }
+
+    // 2. Atomic reservation & automatic confirmation in SQLite database fallback (Local dev)
     const res = callDbBridge("book_appointment", [], bookingPayload);
     if (!res || !res.success) {
       return NextResponse.json(

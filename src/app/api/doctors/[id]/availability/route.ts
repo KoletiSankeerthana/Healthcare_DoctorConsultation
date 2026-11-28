@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/pythonBridge";
 import { requireAuth } from "@/lib/server-auth";
+import { getBackendApiUrl } from "@/lib/backendUrl";
 
 export async function GET(
   request: NextRequest,
@@ -12,7 +13,26 @@ export async function GET(
   const targetDate = searchParams.get("date") || new Date().toISOString().split("T")[0];
   const mode = searchParams.get("mode") || "all";
 
-  // Dynamic slot generation from doctor's real saved schedule in database
+  const backendUrl = getBackendApiUrl();
+
+  // 1. Try FastAPI backend over HTTP (Production on Vercel)
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const apiRes = await fetch(`${backendUrl}/doctors/${id}/availability?date=${encodeURIComponent(targetDate)}&mode=${encodeURIComponent(mode)}`, {
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+
+    if (apiRes.ok) {
+      const data = await apiRes.json();
+      return NextResponse.json(data, { status: 200 });
+    }
+  } catch (netErr: any) {
+    console.warn("[DoctorAvailability] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+  }
+
+  // 2. Dynamic slot generation from doctor's real saved schedule in database fallback (Local dev)
   const dynamicData = callDbBridge("get_slots", [id, targetDate, mode]);
 
   if (dynamicData) {
@@ -55,6 +75,34 @@ export async function POST(
   try {
     const body = await request.json();
     const action = body.action || "save_schedule";
+    const backendUrl = getBackendApiUrl();
+
+    // 1. Try FastAPI backend over HTTP
+    try {
+      let targetPath = `/doctors/${id}/schedule`;
+      if (action === "add_leave") targetPath = `/doctors/${id}/leaves`;
+      else if (action === "save_settings") targetPath = `/doctors/${id}/settings`;
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const apiRes = await fetch(`${backendUrl}${targetPath}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: request.headers.get("authorization") || ""
+        },
+        body: JSON.stringify({ doctor_id: id, ...body }),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (apiRes.ok) {
+        const data = await apiRes.json();
+        return NextResponse.json(data, { status: 200 });
+      }
+    } catch (netErr: any) {
+      console.warn("[DoctorAvailabilityUpdate] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+    }
 
     let result: any = null;
 

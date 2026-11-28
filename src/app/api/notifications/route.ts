@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/server-auth";
 import { callDbBridge } from "@/lib/pythonBridge";
+import { getBackendApiUrl } from "@/lib/backendUrl";
 
 export async function GET(request: NextRequest) {
   const { user, error } = requireAuth(request);
@@ -8,13 +9,44 @@ export async function GET(request: NextRequest) {
 
   const { searchParams } = new URL(request.url);
   const role = user.role;
+  const backendUrl = getBackendApiUrl();
 
+  const docId = searchParams.get("doctor_id") || user.doctor_id || user.id;
+  const patId = searchParams.get("patient_id") || user.patient_id || user.id;
+
+  // 1. Try FastAPI backend over HTTP
+  try {
+    const params = new URLSearchParams();
+    params.set("role", role);
+    if (role === "doctor") {
+      params.set("doctor_id", docId);
+    } else {
+      params.set("patient_id", patId);
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const apiRes = await fetch(`${backendUrl}/notifications?${params.toString()}`, {
+      headers: {
+        Authorization: request.headers.get("authorization") || ""
+      },
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+
+    if (apiRes.ok) {
+      const data = await apiRes.json();
+      return NextResponse.json(data, { status: 200 });
+    }
+  } catch (netErr: any) {
+    console.warn("[Notifications] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+  }
+
+  // 2. Local fallback
   let notifications: any[] = [];
   if (role === "doctor") {
-    const docId = searchParams.get("doctor_id") || user.doctor_id || user.id;
     notifications = callDbBridge("doctor_notifications", [docId]) || [];
   } else {
-    const patId = searchParams.get("patient_id") || user.patient_id || user.id;
     notifications = callDbBridge("patient_notifications", [patId]) || [];
   }
 
@@ -32,6 +64,32 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Notification ID is required" }, { status: 400 });
     }
 
+    const backendUrl = getBackendApiUrl();
+
+    // 1. Try FastAPI backend over HTTP
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const apiRes = await fetch(`${backendUrl}/notifications/read`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: request.headers.get("authorization") || ""
+        },
+        body: JSON.stringify({ notification_id: notifId, role: user.role }),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (apiRes.ok) {
+        const data = await apiRes.json();
+        return NextResponse.json(data, { status: 200 });
+      }
+    } catch (netErr: any) {
+      console.warn("[MarkNotification] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+    }
+
+    // 2. Local fallback
     const res = callDbBridge("mark_notification_read", [notifId, user.role]);
     return NextResponse.json({ success: !!res?.success }, { status: 200 });
   } catch (err: any) {

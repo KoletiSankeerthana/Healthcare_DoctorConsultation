@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { requireAuth } from "@/lib/server-auth";
+import { getBackendApiUrl } from "@/lib/backendUrl";
 
 export async function GET(
   request: NextRequest,
@@ -12,7 +13,29 @@ export async function GET(
   try {
     const { id } = await params;
     const patientId = user.patient_id || user.id;
+    const backendUrl = getBackendApiUrl();
 
+    // 1. Try FastAPI backend over HTTP
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const apiRes = await fetch(`${backendUrl}/symptom-assessments/${id}?patient_id=${encodeURIComponent(patientId)}`, {
+        headers: {
+          Authorization: request.headers.get("authorization") || ""
+        },
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (apiRes.ok) {
+        const data = await apiRes.json();
+        return NextResponse.json(data);
+      }
+    } catch (netErr: any) {
+      console.warn("[GetAssessment] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+    }
+
+    // 2. Local fallback
     const result = callDbBridge("get_assessment", [id, patientId]);
 
     if (!result || result.error) {
@@ -41,7 +64,30 @@ export async function DELETE(
   try {
     const { id } = await params;
     const patientId = user.patient_id || user.id;
+    const backendUrl = getBackendApiUrl();
 
+    // 1. Try FastAPI backend over HTTP
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const apiRes = await fetch(`${backendUrl}/symptom-assessments/${id}?patient_id=${encodeURIComponent(patientId)}`, {
+        method: "DELETE",
+        headers: {
+          Authorization: request.headers.get("authorization") || ""
+        },
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (apiRes.ok) {
+        const data = await apiRes.json();
+        return NextResponse.json(data);
+      }
+    } catch (netErr: any) {
+      console.warn("[DeleteAssessment] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+    }
+
+    // 2. Local fallback
     const result = callDbBridge("delete_assessment", [id, patientId]);
 
     if (!result || result.error) {

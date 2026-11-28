@@ -10,7 +10,7 @@ export async function GET(request: NextRequest) {
   try {
     const fastApiUrl = `${backendUrl}/doctors?${searchParams.toString()}`;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 800);
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
     const res = await fetch(fastApiUrl, { signal: controller.signal });
     clearTimeout(timeoutId);
     if (res.ok) {

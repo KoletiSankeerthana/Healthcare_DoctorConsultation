@@ -8,6 +8,7 @@ import {
   sendDoctorRejectionNotification
 } from "@/lib/emailService";
 import { requireAuth } from "@/lib/server-auth";
+import { getBackendApiUrl } from "@/lib/backendUrl";
 
 const PERSISTENT_STORE_FILE = path.join(
   process.cwd(),
@@ -52,6 +53,30 @@ export async function GET(
 ) {
   const { path: routePath } = await params;
   const subpath = routePath.join("/");
+  const backendUrl = getBackendApiUrl();
+
+  try {
+    const queryString = request.nextUrl.search;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const authHeader = request.headers.get("authorization") || "";
+    const cookieHeader = request.headers.get("cookie") || "";
+    const apiRes = await fetch(`${backendUrl}/doctor-verification/${subpath}${queryString}`, {
+      headers: {
+        ...(authHeader ? { Authorization: authHeader } : {}),
+        ...(cookieHeader ? { Cookie: cookieHeader } : {})
+      },
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+
+    if (apiRes.ok) {
+      const data = await apiRes.json();
+      return NextResponse.json(data);
+    }
+  } catch (netErr: any) {
+    console.warn(`[Doctor Verification GET] HTTP to backend failed, using local fallback: ${netErr.message}`);
+  }
 
   const apps = getStoredApplications();
 
@@ -149,8 +174,46 @@ export async function POST(
 ) {
   const { path: routePath } = await params;
   const subpath = routePath.join("/");
-
   const contentType = request.headers.get("content-type") || "";
+  const backendUrl = getBackendApiUrl();
+
+  try {
+    const authHeader = request.headers.get("authorization") || "";
+    const cookieHeader = request.headers.get("cookie") || "";
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+    let fetchOpts: RequestInit = {
+      method: "POST",
+      headers: {
+        ...(authHeader ? { Authorization: authHeader } : {}),
+        ...(cookieHeader ? { Cookie: cookieHeader } : {})
+      },
+      signal: controller.signal
+    };
+
+    if (contentType.includes("multipart/form-data")) {
+      const formData = await request.clone().formData();
+      fetchOpts.body = formData;
+    } else {
+      const jsonBody = await request.clone().json().catch(() => ({}));
+      fetchOpts.headers = {
+        ...fetchOpts.headers,
+        "Content-Type": "application/json"
+      };
+      fetchOpts.body = JSON.stringify(jsonBody);
+    }
+
+    const apiRes = await fetch(`${backendUrl}/doctor-verification/${subpath}`, fetchOpts);
+    clearTimeout(timeoutId);
+
+    if (apiRes.ok) {
+      const data = await apiRes.json();
+      return NextResponse.json(data);
+    }
+  } catch (netErr: any) {
+    console.warn(`[Doctor Verification POST] HTTP to backend failed, using local fallback: ${netErr.message}`);
+  }
 
   // 1. Handle Document Upload: /api/doctor-verification/{app_id}/documents
   if (subpath.endsWith("/documents")) {

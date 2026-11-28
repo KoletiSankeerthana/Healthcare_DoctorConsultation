@@ -6,21 +6,38 @@ from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
-from backend.app.db.database import get_db
-from backend.app.services.scheduling_service import (
-    get_doctor_schedule,
-    save_doctor_schedule,
-    get_doctor_schedule_settings,
-    save_doctor_schedule_settings,
-    get_doctor_leaves,
-    add_doctor_leave,
-    cancel_doctor_leave,
-    get_available_slots,
-    hold_appointment_slot,
-    release_slot_hold,
-    book_appointment_atomic
-)
-from backend.app.services.db_bridge import get_approved_doctors, get_approved_doctor_by_id
+try:
+    from backend.app.db.database import get_db
+    from backend.app.services.scheduling_service import (
+        get_doctor_schedule,
+        save_doctor_schedule,
+        get_doctor_schedule_settings,
+        save_doctor_schedule_settings,
+        get_doctor_leaves,
+        add_doctor_leave,
+        cancel_doctor_leave,
+        get_available_slots,
+        hold_appointment_slot,
+        release_slot_hold,
+        book_appointment_atomic
+    )
+    from backend.app.services.db_bridge import get_approved_doctors, get_approved_doctor_by_id
+except ImportError:
+    from app.db.database import get_db
+    from app.services.scheduling_service import (
+        get_doctor_schedule,
+        save_doctor_schedule,
+        get_doctor_schedule_settings,
+        save_doctor_schedule_settings,
+        get_doctor_leaves,
+        add_doctor_leave,
+        cancel_doctor_leave,
+        get_available_slots,
+        hold_appointment_slot,
+        release_slot_hold,
+        book_appointment_atomic
+    )
+    from app.services.db_bridge import get_approved_doctors, get_approved_doctor_by_id
 
 router = APIRouter(tags=["Doctors & Scheduling"])
 
@@ -155,3 +172,164 @@ def cancel_appointment_endpoint(appointment_id: str, payload: CancelAppointmentR
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail="Internal server error while cancelling appointment.")
+
+
+# -------------------------------------------------------------
+# Notifications Endpoints
+# -------------------------------------------------------------
+@router.get("/notifications")
+def get_notifications(
+    role: str = Query("patient", description="Role: patient or doctor"),
+    patient_id: Optional[str] = Query(None),
+    doctor_id: Optional[str] = Query(None)
+):
+    """Retrieve notifications for patient or doctor."""
+    from backend.app.services.scheduling_service import get_patient_notifications, get_doctor_notifications
+    if role == "doctor" and doctor_id:
+        return get_doctor_notifications(doctor_id)
+    p_id = patient_id or "pat-101"
+    return get_patient_notifications(p_id)
+
+
+@router.post("/notifications/read")
+def mark_notification_read(payload: Dict[str, Any]):
+    """Mark a notification as read."""
+    from backend.app.db.database import SessionLocal
+    from backend.app.db.models import DoctorNotification, PatientNotification
+    notif_id = payload.get("notification_id") or payload.get("id")
+    role = payload.get("role", "patient")
+    if not notif_id:
+        raise HTTPException(status_code=400, detail="Notification ID is required")
+
+    db = SessionLocal()
+    try:
+        if role == "doctor":
+            db.query(DoctorNotification).filter_by(id=notif_id).update({"is_read": True})
+        else:
+            db.query(PatientNotification).filter_by(id=notif_id).update({"is_read": True})
+        db.commit()
+        return {"success": True}
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        db.close()
+
+
+# -------------------------------------------------------------
+# WebRTC Video Consultation Endpoints
+# -------------------------------------------------------------
+class JoinConsultationRequest(BaseModel):
+    user_id: str
+    user_name: str
+    user_role: str = "patient"
+
+
+@router.post("/consultations/{room_id}/join")
+def join_consultation_endpoint(room_id: str, payload: JoinConsultationRequest):
+    """Enforce strict role-based ownership and join WebRTC video consultation room."""
+    from backend.app.services.scheduling_service import join_consultation_session
+    try:
+        res = join_consultation_session(
+            room_id=room_id,
+            user_id=payload.user_id,
+            user_name=payload.user_name,
+            user_role=payload.user_role
+        )
+        return res
+    except ValueError as ve:
+        raise HTTPException(status_code=403, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class EndConsultationRequest(BaseModel):
+    user_id: str
+    notes: Optional[str] = ""
+    diagnosis: Optional[str] = ""
+    prescription: Optional[str] = ""
+
+
+@router.post("/consultations/{room_id}/end")
+def end_consultation_endpoint(room_id: str, payload: EndConsultationRequest):
+    """End a video consultation session and record clinical documentation."""
+    from backend.app.services.scheduling_service import end_consultation_session
+    try:
+        res = end_consultation_session(
+            room_id=room_id,
+            user_id=payload.user_id,
+            notes=payload.notes,
+            diagnosis=payload.diagnosis,
+            prescription=payload.prescription
+        )
+        return res
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/consultations/{room_id}/messages")
+def get_consultation_messages_endpoint(room_id: str):
+    """Retrieve chat transcript for a consultation room."""
+    from backend.app.services.scheduling_service import get_consultation_messages
+    return get_consultation_messages(room_id)
+
+
+class SendMessageRequest(BaseModel):
+    sender_id: str
+    sender_name: str
+    sender_role: str = "patient"
+    message: str
+
+
+@router.post("/consultations/{room_id}/messages")
+def send_consultation_message_endpoint(room_id: str, payload: SendMessageRequest):
+    """Send an encrypted message inside consultation room."""
+    from backend.app.services.scheduling_service import post_consultation_message
+    try:
+        res = post_consultation_message(
+            room_id=room_id,
+            sender_id=payload.sender_id,
+            sender_name=payload.sender_name,
+            sender_role=payload.sender_role,
+            message=payload.message
+        )
+        return res
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/consultations/{room_id}/signal")
+def get_signals_endpoint(
+    room_id: str,
+    target_role: str = Query("doctor"),
+    since: Optional[str] = Query(None)
+):
+    """Retrieve pending WebRTC signaling payloads."""
+    from backend.app.services.scheduling_service import get_webrtc_signals
+    return get_webrtc_signals(room_id, target_role, since)
+
+
+class SendSignalRequest(BaseModel):
+    sender_role: str
+    target_role: str
+    signal_type: str
+    signal_data: Dict[str, Any]
+
+
+@router.post("/consultations/{room_id}/signal")
+def send_signal_endpoint(room_id: str, payload: SendSignalRequest):
+    """Send WebRTC offer/answer/ICE candidate signal."""
+    from backend.app.services.scheduling_service import post_webrtc_signal
+    try:
+        res = post_webrtc_signal(
+            room_id=room_id,
+            sender_role=payload.sender_role,
+            target_role=payload.target_role,
+            signal_type=payload.signal_type,
+            signal_data=payload.signal_data
+        )
+        return res
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))

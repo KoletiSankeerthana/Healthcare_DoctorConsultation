@@ -1,34 +1,33 @@
 import { NextRequest, NextResponse } from "next/server";
-import path from "path";
-import { spawnSync } from "child_process";
-
-function callDbBridge(action: string, args: string[] = [], stdinPayload?: any): any {
-  try {
-    const scriptPath = path.join(process.cwd(), "backend", "app", "services", "db_bridge.py");
-    const cmdArgs = [scriptPath, action, ...args];
-    const opts: any = {
-      encoding: "utf-8",
-      timeout: 10000,
-      maxBuffer: 10 * 1024 * 1024
-    };
-    if (stdinPayload !== undefined) {
-      opts.input = typeof stdinPayload === "string" ? stdinPayload : JSON.stringify(stdinPayload);
-    }
-    const result = spawnSync("python", cmdArgs, opts);
-    if (result.status === 0 && result.stdout) {
-      return JSON.parse(result.stdout.trim());
-    }
-  } catch (err) {
-    console.error(`db_bridge ${action} error:`, err);
-  }
-  return null;
-}
+import { callDbBridge } from "@/lib/pythonBridge";
+import { getBackendApiUrl } from "@/lib/backendUrl";
 
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ roomId: string }> }
 ) {
   const { roomId } = await params;
+  const backendUrl = getBackendApiUrl();
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const apiRes = await fetch(`${backendUrl}/consultations/${roomId}/messages`, {
+      headers: {
+        Authorization: request.headers.get("authorization") || ""
+      },
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+
+    if (apiRes.ok) {
+      const data = await apiRes.json();
+      return NextResponse.json(data, { status: 200 });
+    }
+  } catch (netErr: any) {
+    console.warn("[Consultations Messages GET] Backend HTTP error, falling back to dbBridge:", netErr.message);
+  }
+
   const messages = callDbBridge("get_messages", [roomId]) || [];
   return NextResponse.json(messages, { status: 200 });
 }
@@ -47,6 +46,30 @@ export async function POST(
       sender_role: body.sender_role || "patient",
       message: body.message
     };
+    const backendUrl = getBackendApiUrl();
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const apiRes = await fetch(`${backendUrl}/consultations/${roomId}/messages`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: request.headers.get("authorization") || ""
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (apiRes.ok) {
+        const data = await apiRes.json();
+        return NextResponse.json(data, { status: 201 });
+      }
+    } catch (netErr: any) {
+      console.warn("[Consultations Messages POST] Backend HTTP error, falling back to dbBridge:", netErr.message);
+    }
+
     const res = callDbBridge("send_message", [], payload);
     return NextResponse.json(res || { success: true }, { status: 201 });
   } catch (err: any) {

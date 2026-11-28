@@ -2,8 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthenticatedUser, getAuthenticatedUserAsync } from "@/lib/server-auth";
 import { callDbBridge } from "@/lib/dbBridge";
 import { sendNotificationEmail } from "@/lib/emailService";
-
-const BACKEND_URL = process.env.BACKEND_API_URL || "https://healthcare-doctorconsultation.onrender.com/api/v1";
+import { getBackendApiUrl } from "@/lib/backendUrl";
 
 export async function POST(request: NextRequest) {
   try {
@@ -56,13 +55,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const backendUrl = getBackendApiUrl();
     let result: any = null;
 
     // 1. Try FastAPI backend over HTTP
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 7000);
-      const apiRes = await fetch(`${BACKEND_URL}/auth/change-password`, {
+      const apiRes = await fetch(`${backendUrl}/auth/change-password`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
+import { getBackendApiUrl } from "./backendUrl";
 
 export interface AuthUser {
   id: string;
@@ -48,9 +49,10 @@ export async function getAuthenticatedUserAsync(request: NextRequest): Promise<A
 
     // 2. Fetch from FastAPI backend
     try {
+      const backendUrl = getBackendApiUrl();
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 6000);
-      const res = await fetch(`${BACKEND_URL}/auth/me?token=${encodeURIComponent(sessionToken)}`, {
+      const res = await fetch(`${backendUrl}/auth/me?token=${encodeURIComponent(sessionToken)}`, {
         headers: { Authorization: `Bearer ${sessionToken}` },
         signal: controller.signal
       });

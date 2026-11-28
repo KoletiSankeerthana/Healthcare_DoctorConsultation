@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
-
-const BACKEND_URL = process.env.BACKEND_API_URL || "https://healthcare-doctorconsultation.onrender.com/api/v1";
+import { getBackendApiUrl } from "@/lib/backendUrl";
 
 export async function POST(request: NextRequest) {
   try {
@@ -24,17 +23,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const backendUrl = getBackendApiUrl();
     let result: any = null;
 
-    // 1. Try FastAPI backend over HTTP
+    // 1. Try FastAPI backend over HTTP (Render or Localhost)
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 7000);
-      const apiRes = await fetch(`${BACKEND_URL}/auth/login`, {
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const apiRes = await fetch(`${backendUrl}/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           identifier: identifier.trim(),
+          email: identifier.trim(),
           password,
           expected_role
         }),
@@ -46,8 +47,14 @@ export async function POST(request: NextRequest) {
         result = await apiRes.json();
       } else {
         const errJson = await apiRes.json().catch(() => ({}));
+        const errorMessage =
+          errJson.detail ||
+          errJson.message ||
+          (apiRes.status === 401
+            ? "Invalid email or password. Please check your credentials."
+            : "Authentication failed. Please verify your credentials.");
         return NextResponse.json(
-          { error: errJson.detail || "Invalid credentials. Please verify your email/phone and password." },
+          { error: errorMessage },
           { status: apiRes.status }
         );
       }
@@ -66,7 +73,7 @@ export async function POST(request: NextRequest) {
 
     if (!result || result.error || !result.success) {
       return NextResponse.json(
-        { error: result?.error || "Invalid credentials. Please verify your email/phone and password." },
+        { error: result?.error || "Invalid email or password. Please verify your email/phone and password." },
         { status: 401 }
       );
     }

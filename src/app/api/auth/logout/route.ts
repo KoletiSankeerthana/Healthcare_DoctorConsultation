@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { invalidateSession } from "@/lib/server-auth";
-
-const BACKEND_URL = process.env.BACKEND_API_URL || "https://healthcare-doctorconsultation.onrender.com/api/v1";
+import { getBackendApiUrl } from "@/lib/backendUrl";
 
 export async function POST(request: NextRequest) {
   try {
@@ -13,9 +12,10 @@ export async function POST(request: NextRequest) {
 
       // 1. Try FastAPI backend over HTTP
       try {
+        const backendUrl = getBackendApiUrl();
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 4000);
-        await fetch(`${BACKEND_URL}/auth/logout?token=${encodeURIComponent(sessionToken)}`, {
+        await fetch(`${backendUrl}/auth/logout?token=${encodeURIComponent(sessionToken)}`, {
           method: "POST",
           headers: { Authorization: `Bearer ${sessionToken}` },
           signal: controller.signal

@@ -38,7 +38,10 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 
 class LoginRequest(BaseModel):
-    identifier: str
+    identifier: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    username: Optional[str] = None
     password: str
     expected_role: Optional[str] = None
 
@@ -94,15 +97,32 @@ def api_register(payload: Dict[str, Any] = Body(...)):
 
 @router.post("/login")
 def api_login(payload: LoginRequest):
-    """Authenticates patient or doctor credentials."""
-    res = login_user(
-        identifier=payload.identifier,
-        password=payload.password,
-        expected_role=payload.expected_role
-    )
-    if not res.get("success"):
-        raise HTTPException(status_code=401, detail=res.get("error", "Invalid credentials."))
-    return res
+    """Authenticates patient or doctor credentials with strict error handling."""
+    ident = payload.identifier or payload.email or payload.phone or payload.username
+    if not ident or not ident.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Please provide your registered email address or mobile number."
+        )
+
+    try:
+        res = login_user(
+            identifier=ident.strip(),
+            password=payload.password,
+            expected_role=payload.expected_role
+        )
+        if not res.get("success"):
+            raise HTTPException(
+                status_code=401,
+                detail=res.get("error", "Invalid credentials. Please verify your email/phone and password.")
+            )
+        return res
+    except ValueError as ve:
+        raise HTTPException(status_code=401, detail=str(ve))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Authentication server error: {str(e)}")
 
 
 @router.get("/me")

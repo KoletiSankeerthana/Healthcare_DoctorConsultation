@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/pythonBridge";
-
-const BACKEND_URL = process.env.BACKEND_API_URL || "http://127.0.0.1:8000/api/v1";
+import { getBackendApiUrl } from "@/lib/backendUrl";
 
 export async function GET(
   request: NextRequest,
@@ -13,9 +12,11 @@ export async function GET(
     return NextResponse.json({ error: "Doctor ID is required" }, { status: 400 });
   }
 
+  const backendUrl = getBackendApiUrl();
+
   // 1. Try FastAPI backend over HTTP
   try {
-    const fastApiUrl = `${BACKEND_URL}/doctors/${id}`;
+    const fastApiUrl = `${backendUrl}/doctors/${id}`;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 800);
     const res = await fetch(fastApiUrl, { signal: controller.signal });

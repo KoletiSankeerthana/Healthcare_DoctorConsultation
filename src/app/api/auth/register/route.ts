@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { sendDoctorRegistrationNotification } from "@/lib/emailService";
-
-const BACKEND_URL = process.env.BACKEND_API_URL || "https://healthcare-doctorconsultation.onrender.com/api/v1";
+import { getBackendApiUrl } from "@/lib/backendUrl";
 
 export async function POST(request: NextRequest) {
   try {
@@ -17,13 +16,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const backendUrl = getBackendApiUrl();
     let result: any = null;
 
-    // 1. Try FastAPI backend over HTTP
+    // 1. Try FastAPI backend over HTTP (Render or Localhost)
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
-      const apiRes = await fetch(`${BACKEND_URL}/auth/register`, {
+      const apiRes = await fetch(`${backendUrl}/auth/register`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),

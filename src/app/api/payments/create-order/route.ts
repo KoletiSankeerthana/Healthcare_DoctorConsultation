@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { requireAuth } from "@/lib/server-auth";
 import { getPaymentMode } from "@/lib/paymentConfig";
+import { getBackendApiUrl } from "@/lib/backendUrl";
 
-const BACKEND_URL = process.env.BACKEND_API_URL || "http://127.0.0.1:8000/api/v1";
+const BACKEND_URL = getBackendApiUrl();
 
 export async function POST(request: NextRequest) {
   try {

@@ -764,6 +764,42 @@ def seed_default_accounts():
             )
             db.add(doc_user)
 
+        # 2b. Doctor Dr. Venkatesh Raman
+        venkatesh_email = "dr.venkatesh@mediverse.in"
+        venkatesh_user = db.query(User).filter_by(email=venkatesh_email).first()
+        if not venkatesh_user:
+            venkatesh_user = User(
+                id="usr-doc-venkatesh",
+                email=venkatesh_email,
+                phone="+919845023456",
+                password_hash=hash_password("DoctorPassword@123"),
+                role="doctor",
+                full_name="Dr. Venkatesh Raman",
+                doctor_id="doc-venkatesh",
+                is_active=True,
+                is_verified=True,
+                created_at=datetime.utcnow()
+            )
+            db.add(venkatesh_user)
+
+        # 2c. Doctor Dr. Sankeerthana
+        dr_sankeerthana_email = "koletisankeerthana@gmail.com"
+        dr_sankeerthana_user = db.query(User).filter_by(email=dr_sankeerthana_email).first()
+        if not dr_sankeerthana_user:
+            dr_sankeerthana_user = User(
+                id="usr-doc-sankeerthana",
+                email=dr_sankeerthana_email,
+                phone="+919876543219",
+                password_hash=hash_password("DoctorPassword@123"),
+                role="doctor",
+                full_name="Dr. Sankeerthana",
+                doctor_id="doc-sankeerthana",
+                is_active=True,
+                is_verified=True,
+                created_at=datetime.utcnow()
+            )
+            db.add(dr_sankeerthana_user)
+
         # 3. Sample Patient (Keerthana / pat-101)
         patient_email = "sankeerthana2905@gmail.com"
         pat_user = db.query(User).filter_by(email=patient_email).first()
@@ -799,6 +835,42 @@ def seed_default_accounts():
                     created_at=datetime.utcnow()
                 )
                 db.add(pat_profile)
+
+        # 4. Patient Sankeerthana Koleti
+        koleti_patient_email = "sankeerthanakoleti@gmail.com"
+        koleti_pat_user = db.query(User).filter_by(email=koleti_patient_email).first()
+        if not koleti_pat_user:
+            koleti_pat_user = User(
+                id="usr-pat-65de65b910",
+                email=koleti_patient_email,
+                phone="+919876543211",
+                password_hash=hash_password("PatientPassword@123"),
+                role="patient",
+                full_name="Sankeerthana Koleti",
+                is_active=True,
+                is_verified=True,
+                created_at=datetime.utcnow()
+            )
+            db.add(koleti_pat_user)
+            db.flush()
+
+            koleti_profile = db.query(PatientProfile).filter_by(user_id=koleti_pat_user.id).first()
+            if not koleti_profile:
+                koleti_profile = PatientProfile(
+                    id="pat-65de65b910",
+                    user_id=koleti_pat_user.id,
+                    full_name="Sankeerthana Koleti",
+                    email=koleti_patient_email,
+                    phone="+919876543211",
+                    date_of_birth="1995-05-29",
+                    gender="Female",
+                    address="Anna Nagar, Chennai",
+                    blood_group="B+",
+                    allergies=[],
+                    emergency_contact="+91 98451 98760",
+                    created_at=datetime.utcnow()
+                )
+                db.add(koleti_profile)
 
         db.commit()
         return {"success": True, "message": "Default accounts verified."}

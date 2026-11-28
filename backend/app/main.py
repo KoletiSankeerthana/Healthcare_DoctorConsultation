@@ -114,6 +114,7 @@ def openapi_v1_alias():
 
 # Include API v1 Routers
 app.include_router(auth_router, prefix=settings.API_V1_STR)
+app.include_router(auth_router, prefix="", tags=["Auth Direct Alias"])
 app.include_router(medical_docs_router, prefix=settings.API_V1_STR)
 app.include_router(doctor_verification_router, prefix=f"{settings.API_V1_STR}/doctor-verification", tags=["Doctor Verification"])
 app.include_router(payments_router, prefix=settings.API_V1_STR)

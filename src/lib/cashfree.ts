@@ -161,11 +161,14 @@ export async function openCashfreeCheckout(
       };
     }
 
-    // Modal was closed or resolved
+    // Modal was closed without payment completion
+    const cancelMsg = "Checkout was closed without completing payment.";
+    console.info("[Cashfree]", cancelMsg);
+    if (options.onFailure) options.onFailure({ message: cancelMsg, code: "CANCELLED" });
     return {
-      success: true,
-      status: "COMPLETED",
-      paymentDetails: checkoutResult
+      success: false,
+      status: "CANCELLED",
+      error: cancelMsg
     };
   } catch (err: any) {
     console.error("[Cashfree] Exception during checkout:", err);

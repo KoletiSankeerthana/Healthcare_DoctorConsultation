@@ -147,40 +147,26 @@ def create_cashfree_order_api(
                 f"{base_url}/orders",
                 headers=headers,
                 json=payload,
-                timeout=12
+                timeout=15
             )
             if resp.status_code in (200, 201):
                 data = resp.json()
-                logger.info(f"[Cashfree] Order created successfully: {data.get('order_id')}, session={data.get('payment_session_id')[:20]}...")
+                logger.info(f"[Cashfree] Order created successfully: {data.get('order_id')}, session={data.get('payment_session_id', '')[:20]}...")
                 return data
             else:
                 logger.error(f"[Cashfree] Order creation API failed ({resp.status_code}): {resp.text}")
                 try:
                     err_json = resp.json()
                     raise ValueError(err_json.get("message") or f"Cashfree API Error {resp.status_code}")
-                except Exception:
+                except Exception as inner_e:
+                    if isinstance(inner_e, ValueError):
+                        raise
                     raise ValueError(f"Cashfree API responded with status {resp.status_code}: {resp.text}")
         except requests.RequestException as e:
-            logger.warning(f"[Cashfree] Network exception ({e}). Utilizing fallback simulation if offline.")
-            if app_id.startswith("TEST"):
-                # Fallback sandbox simulation for offline developer environments
-                pass
-            else:
-                raise ValueError(f"Unable to reach Cashfree gateway: {e}")
-
-    # Simulated response for sandbox testing without live outbound network
-    simulated_session_id = f"session_sandbox_{uuid.uuid4().hex}"
-    return {
-        "cf_order_id": f"cf_{uuid.uuid4().hex[:12]}",
-        "order_id": order_id,
-        "entity": "order",
-        "order_currency": currency,
-        "order_amount": round(float(amount), 2),
-        "order_status": "ACTIVE",
-        "payment_session_id": simulated_session_id,
-        "customer_details": payload["customer_details"],
-        "order_note": payload["order_note"]
-    }
+            logger.error(f"[Cashfree] Network exception connecting to gateway: {e}")
+            raise ValueError(f"Unable to reach Cashfree gateway: {e}")
+    else:
+        raise ValueError("Cashfree APP ID or Secret Key not configured in environment.")
 
 
 def get_cashfree_order_api(order_id: str) -> Dict[str, Any]:
@@ -748,11 +734,6 @@ def verify_and_confirm_payment(
                         payment_method = p.get("payment_group") or payment_method
                         break
 
-        # Fallback for sandbox simulation / direct test tokens
-        if not is_verified_paid:
-            if payload.get("sandbox_token") or (cf_payment_id and str(cf_payment_id).startswith("cf_test_")):
-                is_verified_paid = True
-                resolved_payment_id = str(cf_payment_id)
 
         if not is_verified_paid:
             # Check if order is expired or terminated

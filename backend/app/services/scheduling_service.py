@@ -1289,7 +1289,7 @@ def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
             status="confirmed",
             fee=doc.consultation_fee,
             payment_status="paid",
-            payment_reference=f"PAY-RZP-{uuid.uuid4().hex[:8].upper()}",
+            payment_reference=payload.get("payment_reference") or f"CF-PAY-{uuid.uuid4().hex[:8].upper()}",
             symptoms=symptoms,
             notes=notes,
             clinic_name=doc.clinic_name or "MediVerse Medical Sanctuary",

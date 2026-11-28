@@ -269,7 +269,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
     };
 
     try {
-      // 1. Create Order on backend with verified pricing
+      // 1. Create Order on backend with verified pricing & Cashfree payment session
       const orderRes = await fetch("/api/payments/create-order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -288,40 +288,11 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
 
       const orderData = await orderRes.json();
       if (!orderRes.ok || !orderData.success) {
-        throw new Error(orderData.error || "Failed to initialize payment order.");
+        throw new Error(orderData.error || "Failed to initialize Cashfree payment order on gateway.");
       }
 
-      // Check if Dummy / Mock Payment Mode is active
-      const isMockPayment = orderData.payment_mode === "mock" || orderData.is_mock;
-
-      if (isMockPayment) {
-        // Generate unique dummy transaction ID: TEST-PAY-XXXXXXXX
-        const dummyTxnId = `TEST-PAY-${Math.random().toString(36).substring(2, 10).toUpperCase()}`;
-
-        const verifyRes = await fetch("/api/payments/verify", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            order_id: orderData.order_id,
-            cf_order_id: orderData.cf_order_id,
-            payment_mode: "mock",
-            dummy_transaction_id: dummyTxnId,
-            payment_method: paymentMethod || "mock",
-            booking_payload: bookingPayload
-          })
-        });
-
-        const verifyData = await verifyRes.json();
-        if (verifyRes.ok && verifyData.success) {
-          setConfirmedApt(verifyData.appointment);
-          setConfirmedPayment(verifyData.payment);
-          setStep("confirmed");
-          if (onBookingSuccess) onBookingSuccess(verifyData.appointment);
-        } else {
-          setBookingError(verifyData.error || "Dummy payment verification failed.");
-        }
-        setIsSubmitting(false);
-        return;
+      if (!orderData.payment_session_id) {
+        throw new Error("Cashfree did not return an active payment_session_id. Please try again.");
       }
 
       // 2. Open official Cashfree Checkout Modal
@@ -331,12 +302,13 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
         redirectTarget: "_modal",
         onFailure: (err) => {
           setIsSubmitting(false);
-          setBookingError(err?.message || "Payment was declined or cancelled.");
+          const reason = err?.message || "Payment checkout was cancelled or declined.";
+          setBookingError(reason);
         }
       });
 
       if (checkoutResult.success) {
-        // 3. Server-side verification with Cashfree APIs
+        // 3. Cryptographic server-side verification with Cashfree APIs
         try {
           const verifyRes = await fetch("/api/payments/verify", {
             method: "POST",
@@ -357,44 +329,24 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
             setStep("confirmed");
             if (onBookingSuccess) onBookingSuccess(verifyData.appointment);
           } else {
-            setBookingError(verifyData.error || "Cashfree payment verification failed on server.");
+            setBookingError(verifyData.error || "Payment has not yet been confirmed by Cashfree. If you completed payment, please wait a moment and refresh.");
           }
         } catch (e: any) {
-          setBookingError("Error confirming payment verification: " + e.message);
+          setBookingError("Error verifying payment with gateway: " + e.message);
         } finally {
           setIsSubmitting(false);
         }
       } else {
         setIsSubmitting(false);
-        if (checkoutResult.error) {
+        if (checkoutResult.status === "CANCELLED") {
+          setBookingError("Payment checkout was closed without completing payment. Your slot remains temporarily held. Click 'Proceed to Payment' to try again.");
+        } else if (checkoutResult.error) {
           setBookingError(checkoutResult.error);
         }
       }
     } catch (err: any) {
-      // Fallback: Directly confirm appointment atomically via database
-      try {
-        const bookingRes = await fetch("/api/appointments", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(bookingPayload)
-        });
-        const bookData = await bookingRes.json();
-        if (bookingRes.ok && bookData.success) {
-          setConfirmedApt(bookData.appointment);
-          setStep("confirmed");
-          if (onBookingSuccess) onBookingSuccess(bookData.appointment);
-          setIsSubmitting(false);
-          return;
-        } else {
-          setBookingError(bookData.error || "This slot was just reserved by another patient. Please choose another time.");
-          fetchSlots(selectedDate, consultType);
-          setStep("slot");
-          setIsSubmitting(false);
-          return;
-        }
-      } catch (innerErr: any) {
-        setBookingError(innerErr.message || "Failed to confirm appointment. Please retry.");
-      }
+      console.error("[BookingModal] Payment initiation error:", err);
+      setBookingError(err.message || "Failed to connect to Cashfree payment gateway. Please try again.");
       setIsSubmitting(false);
     }
   };
@@ -869,25 +821,18 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
               ))}
             </div>
 
-            {paymentMode === "mock" ? (
-              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-start gap-2.5">
-                <AlertCircle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
-                <div>
-                  <div className="font-bold">Test Mode Active</div>
-                  <div className="text-[11px] text-amber-800">
-                    Test Mode – No real payment will be processed.
-                  </div>
+            <div className="p-3.5 rounded-2xl bg-[#EAF5FC] border border-[#D5E4EF] text-[#163B63] text-xs flex items-center gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-[#258FE5] shrink-0" />
+              <div>
+                <div className="font-semibold text-[#163B63]">Official Cashfree Telemedicine Gateway</div>
+                <div className="text-[11px] text-[#526A82]">
+                  Supports UPI Apps, Dynamic UPI QR Code, Credit/Debit Cards & Net Banking.
                 </div>
               </div>
-            ) : (
-              <div className="p-3 rounded-xl bg-[#EAF5FC] border border-[#D5E4EF] text-[#163B63] text-[11px] flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-[#163B63] shrink-0" />
-                <span>Cashfree Telemedicine Payment Gateway Active • 100% Encrypted & Authenticated</span>
-              </div>
-            )}
+            </div>
 
             <div className="flex items-center justify-between pt-2">
-              <Button variant="ghost" size="md" onClick={() => setStep("details")}>
+              <Button variant="ghost" size="md" onClick={() => setStep("details")} disabled={isSubmitting}>
                 Back
               </Button>
               <Button
@@ -895,10 +840,11 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
                 size="md"
                 disabled={isSubmitting}
                 onClick={handleConfirmAndPay}
-                rightIcon={paymentMode === "mock" ? <Check className="w-4 h-4" /> : <CreditCard className="w-4 h-4" />}
-                className={paymentMode === "mock" ? "bg-[#20B8AD] hover:bg-[#1A9E94] text-white" : ""}
+                leftIcon={isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : undefined}
+                rightIcon={!isSubmitting ? <CreditCard className="w-4 h-4" /> : undefined}
+                className="bg-[#258FE5] hover:bg-[#163B63] text-white"
               >
-                {isSubmitting ? "Securing Slot..." : paymentMode === "mock" ? "Complete Dummy Payment" : `Pay ${formatINR(doctor.consultationFee)} & Confirm`}
+                {isSubmitting ? "Opening Cashfree Checkout..." : `Pay ${formatINR(doctor.consultationFee)} with Cashfree`}
               </Button>
             </div>
           </div>

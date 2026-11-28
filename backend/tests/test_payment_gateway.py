@@ -137,17 +137,21 @@ def test_2_successful_payment_verification_and_booking():
     cf_order_id = order_res["cf_order_id"]
     cf_payment_id = f"cf_test_pay_{uuid.uuid4().hex[:10]}"
 
-    # Verify using Cashfree verification flow
-    verify_res = verify_and_confirm_payment(
-        user_id="usr-test-patient-1",
-        payload={
-            "order_id": order_res["order_id"],
-            "cf_order_id": cf_order_id,
-            "cf_payment_id": cf_payment_id,
-            "payment_method": "upi",
-            "sandbox_token": True
-        }
-    )
+    # Verify using Cashfree verification flow (with gateway mock returning PAID)
+    with patch("backend.app.services.payment_service.get_cashfree_order_api") as mock_order, \
+         patch("backend.app.services.payment_service.get_cashfree_payments_api") as mock_payments:
+        mock_order.return_value = {"order_id": cf_order_id, "order_status": "PAID"}
+        mock_payments.return_value = [{"cf_payment_id": cf_payment_id, "payment_status": "SUCCESS", "payment_group": "upi"}]
+
+        verify_res = verify_and_confirm_payment(
+            user_id="usr-test-patient-1",
+            payload={
+                "order_id": order_res["order_id"],
+                "cf_order_id": cf_order_id,
+                "cf_payment_id": cf_payment_id,
+                "payment_method": "upi"
+            }
+        )
 
     assert verify_res["success"] is True
     assert verify_res["payment"]["payment_status"] == "SUCCESS"
@@ -200,15 +204,19 @@ def test_4_payment_verification_idempotency():
     payload = {
         "order_id": order_res["order_id"],
         "cf_order_id": cf_order_id,
-        "cf_payment_id": cf_payment_id,
-        "sandbox_token": True
+        "cf_payment_id": cf_payment_id
     }
 
-    # First verification
-    res1 = verify_and_confirm_payment("usr-test-patient-1", payload)
-    assert res1["success"] is True
+    # First verification with gateway confirmation
+    with patch("backend.app.services.payment_service.get_cashfree_order_api") as mock_order, \
+         patch("backend.app.services.payment_service.get_cashfree_payments_api") as mock_payments:
+        mock_order.return_value = {"order_id": cf_order_id, "order_status": "PAID"}
+        mock_payments.return_value = [{"cf_payment_id": cf_payment_id, "payment_status": "SUCCESS"}]
 
-    # Second identical verification (idempotent)
+        res1 = verify_and_confirm_payment("usr-test-patient-1", payload)
+        assert res1["success"] is True
+
+    # Second identical verification (idempotent, reads existing confirmed state)
     res2 = verify_and_confirm_payment("usr-test-patient-1", payload)
     assert res2["success"] is True
     assert "already confirmed" in res2["message"].lower()
@@ -329,12 +337,16 @@ def test_8_authorized_refund_flow():
     cf_order_id = order_res["cf_order_id"]
     cf_payment_id = f"cf_test_pay_{uuid.uuid4().hex[:10]}"
 
-    verify_and_confirm_payment("usr-test-patient-1", {
-        "order_id": order_res["order_id"],
-        "cf_order_id": cf_order_id,
-        "cf_payment_id": cf_payment_id,
-        "sandbox_token": True
-    })
+    with patch("backend.app.services.payment_service.get_cashfree_order_api") as mock_order, \
+         patch("backend.app.services.payment_service.get_cashfree_payments_api") as mock_payments:
+        mock_order.return_value = {"order_id": cf_order_id, "order_status": "PAID"}
+        mock_payments.return_value = [{"cf_payment_id": cf_payment_id, "payment_status": "SUCCESS"}]
+
+        verify_and_confirm_payment("usr-test-patient-1", {
+            "order_id": order_res["order_id"],
+            "cf_order_id": cf_order_id,
+            "cf_payment_id": cf_payment_id
+        })
 
     # Initiate refund via Cashfree refund flow
     refund_res = process_payment_refund(
@@ -367,3 +379,74 @@ def test_9_payment_history_query():
     assert "amount" in item
     assert "payment_status" in item
     assert "date" in item
+
+
+def test_10_unverified_payment_does_not_confirm_appointment():
+    """Scenario 10: Unverified or active/pending order status strictly rejects confirmation."""
+    order_res = create_payment_order(
+        user_id="usr-test-patient-1",
+        payload={
+            "service_type": "doctor_consultation",
+            "doctor_id": "doc-chn-gen-01",
+            "metadata": {
+                "booking_payload": {
+                    "doctor_id": "doc-chn-gen-01",
+                    "date": "2029-12-01",
+                    "time": "11:00 - 11:30",
+                    "start_time": "11:00",
+                    "end_time": "11:30",
+                    "type": "online"
+                }
+            }
+        }
+    )
+
+    cf_order_id = order_res["cf_order_id"]
+
+    # When Cashfree reports order is still ACTIVE (unpaid)
+    with patch("backend.app.services.payment_service.get_cashfree_order_api") as mock_order:
+        mock_order.return_value = {"order_id": cf_order_id, "order_status": "ACTIVE"}
+
+        res = verify_and_confirm_payment(
+            user_id="usr-test-patient-1",
+            payload={
+                "order_id": order_res["order_id"],
+                "cf_order_id": cf_order_id
+            }
+        )
+
+        assert res["success"] is False
+        assert res["status"] == "PENDING"
+        assert "not yet been confirmed" in res["error"].lower()
+
+    # Verify no appointment was created or confirmed in DB
+    db = SessionLocal()
+    order = db.query(Order).filter_by(id=order_res["order_id"]).first()
+    assert order.booking_id is None
+    assert order.payment_status == "PENDING"
+    db.close()
+
+
+def test_11_expired_order_transitions_to_failed():
+    """Scenario 11: Expired order transitions payment and order records to FAILED."""
+    order_res = create_payment_order("usr-test-patient-1", {"amount": 750.0})
+    cf_order_id = order_res["cf_order_id"]
+
+    with patch("backend.app.services.payment_service.get_cashfree_order_api") as mock_order:
+        mock_order.return_value = {"order_id": cf_order_id, "order_status": "EXPIRED"}
+
+        res = verify_and_confirm_payment(
+            user_id="usr-test-patient-1",
+            payload={
+                "order_id": order_res["order_id"],
+                "cf_order_id": cf_order_id
+            }
+        )
+
+        assert res["success"] is False
+        assert res["status"] == "FAILED"
+
+    db = SessionLocal()
+    payment = db.query(Payment).filter_by(id=order_res["payment_id"]).first()
+    assert payment.payment_status == "FAILED"
+    db.close()

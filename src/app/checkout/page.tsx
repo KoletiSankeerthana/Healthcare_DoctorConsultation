@@ -266,16 +266,8 @@ function CheckoutContent() {
       createdOrderData = orderData;
       currentOrderDataRef.current = orderData;
 
-      // Step 1.5: If in Dummy / Mock Payment Mode, bypass modal and confirm payment directly
-      if (orderData.payment_mode === "mock" || orderData.is_mock || paymentMode === "mock") {
-        console.info("[Checkout] Dummy Payment Mode (PAYMENT_MODE=mock) detected. Completing dummy payment directly...");
-        setPaymentState("VERIFYING_PAYMENT");
-        const dummyTxnId = `TEST-PAY-${Math.random().toString(36).substring(2, 10).toUpperCase()}`;
-        await verifyPaymentOnServer(orderData, {
-          dummy_transaction_id: dummyTxnId,
-          payment_mode: "mock"
-        });
-        return;
+      if (!orderData.payment_session_id) {
+        throw new Error("Cashfree did not return a valid payment_session_id for checkout.");
       }
 
       // Step 2: Prepare Gateway Initialization

@@ -110,10 +110,12 @@ def test_1_create_payment_order_with_server_calculation():
 
 def test_2_successful_payment_verification_and_booking():
     """Scenario 2: Successful Cashfree payment verification and atomic booking confirmation."""
-    unique_date = f"2029-{(uuid.uuid4().int % 11) + 1:02d}-{(uuid.uuid4().int % 27) + 1:02d}"
-    unique_min = (uuid.uuid4().int % 30) + 10
-    start_time_str = f"14:{unique_min:02d}"
-    end_time_str = f"14:{unique_min + 15:02d}"
+    import datetime
+    # Find a Wednesday in future to ensure doctor availability weekday and avoid break overlap
+    future_date = datetime.date(2032, 1, 7) + datetime.timedelta(days=(uuid.uuid4().int % 50) * 7)
+    unique_date = future_date.strftime("%Y-%m-%d")
+    start_time_str = "10:00"
+    end_time_str = "10:15"
     order_res = create_payment_order(
         user_id="usr-test-patient-1",
         payload={

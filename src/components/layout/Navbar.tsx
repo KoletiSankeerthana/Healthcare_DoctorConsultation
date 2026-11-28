@@ -437,24 +437,18 @@ export const Navbar: React.FC = () => {
             ) : (
               // LOGGED-OUT STATE: Login and Get Started Buttons
               <div className="flex items-center gap-2 xl:gap-3 shrink-0">
-                <Link href="/login" className="shrink-0">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="text-xs font-serif font-medium text-white hover:text-[#2196E3] hover:bg-white/10 whitespace-nowrap shrink-0 px-3 py-1.5"
-                  >
-                    Login
-                  </Button>
+                <Link
+                  href="/login"
+                  className="text-xs font-serif font-medium text-white hover:text-[#2196E3] hover:bg-white/10 whitespace-nowrap shrink-0 px-3.5 py-2 rounded-full transition-all cursor-pointer inline-flex items-center justify-center"
+                >
+                  Login
                 </Link>
-                <Link href="/register" className="shrink-0">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    className="bg-gradient-to-r from-[#1677C8] to-[#18B7AE] hover:brightness-110 text-white text-xs font-serif font-semibold shadow-md px-4 xl:px-5 py-2 rounded-full border border-teal-300/30 whitespace-nowrap shrink-0"
-                    rightIcon={<ArrowRight className="w-3.5 h-3.5 shrink-0" />}
-                  >
-                    Get Started
-                  </Button>
+                <Link
+                  href="/register"
+                  className="bg-gradient-to-r from-[#1677C8] to-[#18B7AE] hover:brightness-110 text-white text-xs font-serif font-semibold shadow-md px-4 xl:px-5 py-2 rounded-full border border-teal-300/30 whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <span>Get Started</span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                 </Link>
               </div>
             )}
@@ -463,10 +457,11 @@ export const Navbar: React.FC = () => {
           {/* Mobile Menu Toggle */}
           <div className="flex xl:hidden items-center gap-2">
             {!isLoading && !isAuthenticated && (
-              <Link href="/login">
-                <Button variant="ghost" size="sm" className="text-xs px-2.5 py-1.5 text-white font-serif font-medium hover:bg-white/10 whitespace-nowrap">
-                  Login
-                </Button>
+              <Link
+                href="/login"
+                className="text-xs px-3 py-1.5 text-white font-serif font-medium hover:bg-white/10 whitespace-nowrap rounded-full inline-flex items-center justify-center"
+              >
+                Login
               </Link>
             )}
             <button
@@ -563,35 +558,29 @@ export const Navbar: React.FC = () => {
                 <div className="pt-5 flex flex-col gap-2.5">
                   {isAuthenticated && user ? (
                     <>
-                      <Link href={getUserDashboardPath()} onClick={() => setMobileMenuOpen(false)} className="w-full">
-                        <Button
-                          variant="primary"
-                          size="md"
-                          className="w-full justify-center bg-gradient-to-r from-[#1677C8] to-[#18B7AE] font-serif text-white shadow-md"
-                          leftIcon={<LayoutDashboard className="w-4 h-4 text-white" />}
-                        >
-                          Open My Dashboard
-                        </Button>
+                      <Link
+                        href={getUserDashboardPath()}
+                        onClick={() => setMobileMenuOpen(false)}
+                        className="w-full py-2.5 px-4 rounded-full flex items-center justify-center gap-2 bg-gradient-to-r from-[#1677C8] to-[#18B7AE] font-serif text-white text-xs font-semibold shadow-md"
+                      >
+                        <LayoutDashboard className="w-4 h-4 text-white" />
+                        <span>Open My Dashboard</span>
                       </Link>
-                      <Link href="/patient/profile" onClick={() => setMobileMenuOpen(false)} className="w-full">
-                        <Button
-                          variant="outline"
-                          size="md"
-                          className="w-full justify-center font-serif text-white border-white/30 hover:bg-white/10"
-                          leftIcon={<User className="w-4 h-4 text-[#18B7AE]" />}
-                        >
-                          My Profile
-                        </Button>
+                      <Link
+                        href="/patient/profile"
+                        onClick={() => setMobileMenuOpen(false)}
+                        className="w-full py-2.5 px-4 rounded-full flex items-center justify-center gap-2 font-serif text-white text-xs font-medium border border-white/30 hover:bg-white/10"
+                      >
+                        <User className="w-4 h-4 text-[#18B7AE]" />
+                        <span>My Profile</span>
                       </Link>
-                      <Link href="/account/settings" onClick={() => setMobileMenuOpen(false)} className="w-full">
-                        <Button
-                          variant="outline"
-                          size="md"
-                          className="w-full justify-center font-serif text-white border-white/30 hover:bg-white/10"
-                          leftIcon={<Settings className="w-4 h-4 text-[#18B7AE]" />}
-                        >
-                          Account Settings &amp; Security
-                        </Button>
+                      <Link
+                        href="/account/settings"
+                        onClick={() => setMobileMenuOpen(false)}
+                        className="w-full py-2.5 px-4 rounded-full flex items-center justify-center gap-2 font-serif text-white text-xs font-medium border border-white/30 hover:bg-white/10"
+                      >
+                        <Settings className="w-4 h-4 text-[#18B7AE]" />
+                        <span>Account Settings &amp; Security</span>
                       </Link>
                       <button
                         type="button"
@@ -603,15 +592,20 @@ export const Navbar: React.FC = () => {
                     </>
                   ) : (
                     <>
-                      <Link href="/register" onClick={() => setMobileMenuOpen(false)} className="w-full">
-                        <Button variant="primary" size="md" className="w-full justify-center bg-gradient-to-r from-[#1677C8] to-[#18B7AE] font-serif text-white shadow-md">
-                          Get Started (Create Free Account)
-                        </Button>
+                      <Link
+                        href="/register"
+                        onClick={() => setMobileMenuOpen(false)}
+                        className="w-full py-2.5 px-4 rounded-full flex items-center justify-center gap-2 bg-gradient-to-r from-[#1677C8] to-[#18B7AE] font-serif text-white text-xs font-semibold shadow-md"
+                      >
+                        <span>Get Started (Create Free Account)</span>
+                        <ArrowRight className="w-4 h-4" />
                       </Link>
-                      <Link href="/login" onClick={() => setMobileMenuOpen(false)} className="w-full">
-                        <Button variant="outline" size="md" className="w-full justify-center font-serif text-white border-white/30 hover:bg-white/10">
-                          Sign In to Account
-                        </Button>
+                      <Link
+                        href="/login"
+                        onClick={() => setMobileMenuOpen(false)}
+                        className="w-full py-2.5 px-4 rounded-full flex items-center justify-center gap-2 font-serif text-white text-xs font-medium border border-white/30 hover:bg-white/10"
+                      >
+                        <span>Sign In to Account</span>
                       </Link>
                     </>
                   )}

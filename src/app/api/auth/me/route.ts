@@ -9,7 +9,10 @@ export async function GET(request: NextRequest) {
     }
 
     if (!user) {
-      return NextResponse.json({ authenticated: false, user: null }, { status: 401 });
+      const response = NextResponse.json({ authenticated: false, user: null }, { status: 401 });
+      response.cookies.delete("mediverse_session");
+      response.cookies.delete("mediverse_role");
+      return response;
     }
 
     return NextResponse.json(

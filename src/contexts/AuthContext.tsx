@@ -61,6 +61,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setIsAuthenticated(false);
         try {
           localStorage.removeItem(USER_STORAGE_KEY);
+          document.cookie = "mediverse_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT;";
+          document.cookie = "mediverse_role=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT;";
         } catch (e) {}
         return;
       }

@@ -79,23 +79,7 @@ export function middleware(request: NextRequest) {
     }
   }
 
-  // 5. Redirect already authenticated users away from /login and /register
-  if ((pathname === "/login" || pathname === "/register") && sessionToken && userRole) {
-    // If a redirect param is explicitly present, follow it
-    const redirectParam = request.nextUrl.searchParams.get("redirect");
-    if (redirectParam && !redirectParam.startsWith("/login") && !redirectParam.startsWith("/register")) {
-      return NextResponse.redirect(new URL(redirectParam, request.url));
-    }
-
-    if (userRole === "admin") {
-      return NextResponse.redirect(new URL("/admin/dashboard", request.url));
-    }
-    if (userRole === "doctor") {
-      return NextResponse.redirect(new URL("/doctor/dashboard", request.url));
-    }
-    return NextResponse.redirect(new URL("/patient/dashboard", request.url));
-  }
-
+  // Allow /login and /register to always be accessible so users can authenticate or switch accounts without edge redirects
   return NextResponse.next();
 }
 

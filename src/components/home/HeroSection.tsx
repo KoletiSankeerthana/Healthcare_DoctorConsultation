@@ -135,24 +135,18 @@ export const HeroSection: React.FC = () => {
                 transition={{ duration: 0.45, delay: 0.26 }}
                 className="flex flex-wrap items-center gap-3 pt-0.5"
               >
-                <Link href="/doctors">
-                  <Button
-                    variant="primary"
-                    size="md"
-                    className="bg-[#20B8AD] hover:bg-[#1A9E94] text-white shadow-lg shadow-teal-950/20 text-xs sm:text-sm font-serif font-semibold px-6 py-2.5 sm:py-3 rounded-full border border-teal-300/30"
-                    rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
-                  >
-                    Explore Healthcare Services
-                  </Button>
+                <Link
+                  href="/doctors"
+                  className="bg-[#20B8AD] hover:bg-[#1A9E94] text-white shadow-lg shadow-teal-950/20 text-xs sm:text-sm font-serif font-semibold px-6 py-2.5 sm:py-3 rounded-full border border-teal-300/30 inline-flex items-center gap-2 transition-all cursor-pointer"
+                >
+                  <span>Explore Healthcare Services</span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
                 </Link>
-                <Link href="/register">
-                  <Button
-                    variant="outline"
-                    size="md"
-                    className="border-white/40 bg-white/10 hover:bg-white/20 text-white backdrop-blur-xs text-xs sm:text-sm font-serif font-semibold px-6 py-2.5 sm:py-3 rounded-full"
-                  >
-                    Get Started
-                  </Button>
+                <Link
+                  href="/register"
+                  className="border border-white/40 bg-white/10 hover:bg-white/20 text-white backdrop-blur-xs text-xs sm:text-sm font-serif font-semibold px-6 py-2.5 sm:py-3 rounded-full inline-flex items-center justify-center transition-all cursor-pointer"
+                >
+                  Get Started
                 </Link>
               </motion.div>
 

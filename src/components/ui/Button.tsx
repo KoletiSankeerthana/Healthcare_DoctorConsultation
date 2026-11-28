@@ -1,6 +1,7 @@
 "use client";
 
 import React, { forwardRef } from "react";
+import Link from "next/link";
 import { cn } from "@/lib/utils";
 import { motion, HTMLMotionProps } from "framer-motion";
 import { Loader2 } from "lucide-react";
@@ -13,6 +14,7 @@ export interface ButtonProps
   leftIcon?: React.ReactNode;
   rightIcon?: React.ReactNode;
   children?: React.ReactNode;
+  href?: string;
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
@@ -26,12 +28,14 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
       rightIcon,
       children,
       disabled,
+      href,
+      type = "button",
       ...props
     },
     ref
   ) => {
     const baseStyles =
-      "inline-flex items-center justify-center font-serif font-medium rounded-full transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2 disabled:opacity-50 disabled:pointer-events-none select-none tracking-tight";
+      "inline-flex items-center justify-center font-serif font-medium rounded-full transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2 disabled:opacity-50 disabled:pointer-events-none select-none tracking-tight cursor-pointer";
 
     const variants = {
       primary:
@@ -58,9 +62,23 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
       lg: "text-sm sm:text-base px-6 py-3 gap-2.5 h-12",
     };
 
+    if (href) {
+      return (
+        <Link
+          href={href}
+          className={cn(baseStyles, variants[variant], sizes[size], className)}
+        >
+          {leftIcon && <span className="inline-flex shrink-0">{leftIcon}</span>}
+          {children && <span>{children}</span>}
+          {rightIcon && <span className="inline-flex shrink-0">{rightIcon}</span>}
+        </Link>
+      );
+    }
+
     return (
       <motion.button
         ref={ref}
+        type={type as any}
         whileTap={{ scale: disabled || isLoading ? 1 : 0.985 }}
         className={cn(baseStyles, variants[variant], sizes[size], className)}
         disabled={disabled || isLoading}

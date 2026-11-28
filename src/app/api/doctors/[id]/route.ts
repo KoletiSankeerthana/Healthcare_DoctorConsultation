@@ -12,11 +12,12 @@ export async function GET(
     return NextResponse.json({ error: "Doctor ID is required" }, { status: 400 });
   }
 
+  const isWorkspace = request.nextUrl.searchParams.get("workspace") === "true";
   const backendUrl = getBackendApiUrl();
 
   // 1. Try FastAPI backend over HTTP
   try {
-    const fastApiUrl = `${backendUrl}/doctors/${id}`;
+    const fastApiUrl = `${backendUrl}/doctors/${id}${isWorkspace ? "?workspace=true" : ""}`;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
     const res = await fetch(fastApiUrl, { signal: controller.signal });
@@ -28,7 +29,8 @@ export async function GET(
   } catch (e) {}
 
   // 2. Direct fallback to SQLite database via pythonBridge
-  const doctor = callDbBridge("doctor_detail", [id]);
+  const bridgeAction = isWorkspace ? "doctor_workspace_detail" : "doctor_detail";
+  const doctor = callDbBridge(bridgeAction, [id]);
 
   if (!doctor || doctor.error || doctor.status === 404) {
     return NextResponse.json(

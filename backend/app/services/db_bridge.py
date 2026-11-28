@@ -10,6 +10,7 @@ import json
 import uuid
 import base64
 from datetime import datetime
+from sqlalchemy import func, or_
 
 # Add project root to sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
@@ -36,6 +37,7 @@ from backend.app.db.models import (
 )
 
 from backend.app.services.scheduling_service import (
+    get_or_create_default_availability,
     get_available_slots,
     hold_appointment_slot,
     release_slot_hold,
@@ -68,6 +70,8 @@ from backend.app.services.scheduling_service import (
 )
 
 from backend.app.services.auth_service import (
+    hash_password,
+    register_doctor_account,
     register_patient as auth_register_patient,
     login_user as auth_login_user,
     get_user_by_session as auth_get_user_by_session,
@@ -388,6 +392,29 @@ def register_doctor(data):
         )
         db.add(notification)
 
+        # Ensure linked User account is created for doctor authentication
+        doc_email = (p_info.get("email") or "").strip().lower()
+        password = data.get("password") or p_info.get("password")
+        if doc_email and password:
+            existing_user = db.query(User).filter_by(email=doc_email).first()
+            if not existing_user:
+                new_user = User(
+                    id=f"usr-doc-{uuid.uuid4().hex[:10]}",
+                    email=doc_email,
+                    phone=p_info.get("phone"),
+                    password_hash=hash_password(password),
+                    role="doctor",
+                    full_name=full_name,
+                    is_active=True,
+                    is_verified=False,
+                    doctor_id=doctor_id,
+                    created_at=datetime.utcnow()
+                )
+                db.add(new_user)
+            elif not existing_user.doctor_id:
+                existing_user.doctor_id = doctor_id
+                existing_user.role = "doctor"
+
         db.commit()
 
         return {
@@ -515,6 +542,12 @@ def make_decision(app_id, action, reason_category=None, justification=None, admi
                 if usr:
                     usr.is_verified = True
 
+                # Auto-generate default availability in doctor_availabilities table
+                try:
+                    get_or_create_default_availability(db, app.doctor_id)
+                except Exception as avail_err:
+                    pass
+
                 # In-app notification to doctor
                 notif = DoctorNotification(
                     id=f"dn-{uuid.uuid4().hex[:12]}",
@@ -539,6 +572,13 @@ def make_decision(app_id, action, reason_category=None, justification=None, admi
                 usr = db.query(User).filter_by(doctor_id=app.doctor_id).first()
                 if usr:
                     usr.is_verified = False
+
+                # Deactivate doctor availability schedules
+                try:
+                    for av in db.query(DoctorAvailability).filter_by(doctor_id=app.doctor_id).all():
+                        av.is_active = False
+                except Exception:
+                    pass
 
                 notif = DoctorNotification(
                     id=f"dn-{uuid.uuid4().hex[:12]}",
@@ -701,7 +741,7 @@ def safe_list(val, default):
     return default
 
 
-def format_doctor_profile(doc: DoctorProfile) -> dict:
+def format_doctor_profile(doc: DoctorProfile, verified_override: bool = None) -> dict:
     qual = safe_list(doc.qualifications, ["MBBS"])
     ctypes = safe_list(doc.consultation_types, ["online", "in-person"])
     langs = safe_list(doc.languages, ["English", "Hindi"])
@@ -761,7 +801,7 @@ def format_doctor_profile(doc: DoctorProfile) -> dict:
         "about": doc.about or f"Senior specialist in {doc.specialty} with comprehensive clinical background.",
         "expertise": exp,
         "availability": avail,
-        "verified": True,
+        "verified": verified_override if verified_override is not None else bool(doc.verified),
         "featured": bool(doc.featured)
     }
 
@@ -872,18 +912,98 @@ def get_approved_doctor_by_id(doctor_id: str) -> dict | None:
     """
     db = SessionLocal()
     try:
-        doc = db.query(DoctorProfile).filter_by(id=doctor_id, verified=True).first()
-        if not doc:
+        clean_id = (doctor_id or "").strip()
+        doc = db.query(DoctorProfile).filter(
+            (DoctorProfile.id == clean_id) | (func.lower(DoctorProfile.id) == clean_id.lower())
+        ).first()
+        if not doc or not doc.verified:
             return None
 
-        latest_app = db.query(DoctorVerificationApplication).filter_by(
-            doctor_id=doc.id
+        latest_app = db.query(DoctorVerificationApplication).filter(
+            (DoctorVerificationApplication.doctor_id == doc.id) |
+            (func.lower(DoctorVerificationApplication.doctor_id) == doc.id.lower())
         ).order_by(DoctorVerificationApplication.created_at.desc()).first()
 
-        if not latest_app or latest_app.status != "approved":
+        # If an application exists, it MUST be approved (cannot be pending, under_review, rejected, etc.)
+        if latest_app and latest_app.status != "approved":
             return None
 
-        return format_doctor_profile(doc)
+        return format_doctor_profile(doc, verified_override=True)
+    finally:
+        db.close()
+
+
+def get_doctor_workspace_profile(doctor_id: str) -> dict | None:
+    """
+    Returns doctor profile for the authenticated doctor workspace.
+    Returns the profile even if verification is pending/under-review so that
+    the practitioner can view their dashboard, check verification status,
+    and upload documents.
+    """
+    db = SessionLocal()
+    try:
+        clean_id = (doctor_id or "").strip()
+        doc = db.query(DoctorProfile).filter(
+            (DoctorProfile.id == clean_id) | (func.lower(DoctorProfile.id) == clean_id.lower())
+        ).first()
+
+        latest_app = None
+        if doc:
+            latest_app = db.query(DoctorVerificationApplication).filter(
+                (DoctorVerificationApplication.doctor_id == doc.id) |
+                (func.lower(DoctorVerificationApplication.doctor_id) == doc.id.lower())
+            ).order_by(DoctorVerificationApplication.created_at.desc()).first()
+
+        if not doc:
+            # Check if doctor_id matches an application
+            app = db.query(DoctorVerificationApplication).filter(
+                (DoctorVerificationApplication.doctor_id == clean_id) |
+                (func.lower(DoctorVerificationApplication.doctor_id) == clean_id.lower()) |
+                (DoctorVerificationApplication.id == clean_id) |
+                (DoctorVerificationApplication.application_reference == clean_id)
+            ).first()
+            if app:
+                p_info = json.loads(app.personal_info) if isinstance(app.personal_info, str) else (app.personal_info or {})
+                prof_info = json.loads(app.professional_info) if isinstance(app.professional_info, str) else (app.professional_info or {})
+                reg_info = json.loads(app.registration_info) if isinstance(app.registration_info, str) else (app.registration_info or {})
+                return {
+                    "id": app.doctor_id,
+                    "name": p_info.get("full_name") or "Dr. Practitioner",
+                    "title": f"Dr. {p_info.get('full_name', 'Practitioner')}",
+                    "avatar": p_info.get("photo_url") or "https://images.unsplash.com/photo-1559839734-2b71ea197ec2?auto=format&fit=crop&w=600&q=80",
+                    "specialty": prof_info.get("specialty") or "General Medicine",
+                    "specialtySlug": (prof_info.get("specialty") or "general-medicine").lower().replace(" ", "-"),
+                    "qualifications": [prof_info.get("highest_qualification") or "MBBS"],
+                    "experienceYears": int(prof_info.get("experience_years") or 1),
+                    "rating": 5.0,
+                    "reviewCount": 0,
+                    "consultationFee": float(prof_info.get("consultation_fee") or 800.0),
+                    "consultationTypes": prof_info.get("consultation_modes") or ["online", "in-person"],
+                    "languages": prof_info.get("languages") or ["English"],
+                    "clinic": {
+                        "name": prof_info.get("current_hospital") or "Private Practice",
+                        "address": p_info.get("residential_address") or "Medical Center",
+                        "city": "Bangalore",
+                        "pincode": "560001"
+                    },
+                    "registrationNumber": reg_info.get("registration_number") or "Pending Verification",
+                    "about": prof_info.get("biography") or "Experienced healthcare practitioner.",
+                    "expertise": [prof_info.get("specialty") or "General Medicine"],
+                    "availability": {
+                        "nextAvailable": "Under Review",
+                        "days": ["Mon", "Tue", "Wed", "Thu", "Fri"],
+                        "slots": []
+                    },
+                    "verified": app.status == "approved",
+                    "verification_status": app.status,
+                    "featured": False
+                }
+            return None
+
+        is_verified = bool(doc.verified and (not latest_app or latest_app.status == "approved"))
+        res = format_doctor_profile(doc, verified_override=is_verified)
+        res["verification_status"] = latest_app.status if latest_app else ("approved" if doc.verified else "pending_review")
+        return res
     finally:
         db.close()
 
@@ -1105,6 +1225,13 @@ if __name__ == "__main__":
             res = get_approved_doctor_by_id(doc_id)
             if res is None:
                 print(json.dumps({"error": "Doctor not found or not approved", "status": 404}))
+            else:
+                print(json.dumps(res))
+        elif action == "doctor_workspace_detail":
+            doc_id = sys.argv[2]
+            res = get_doctor_workspace_profile(doc_id)
+            if res is None:
+                print(json.dumps({"error": "Doctor profile not found", "status": 404}))
             else:
                 print(json.dumps(res))
         elif action == "book_appointment":

@@ -21,7 +21,11 @@ try:
         release_slot_hold,
         book_appointment_atomic
     )
-    from backend.app.services.db_bridge import get_approved_doctors, get_approved_doctor_by_id
+    from backend.app.services.db_bridge import (
+        get_approved_doctors,
+        get_approved_doctor_by_id,
+        get_doctor_workspace_profile
+    )
 except ImportError:
     from app.db.database import get_db
     from app.services.scheduling_service import (
@@ -37,7 +41,11 @@ except ImportError:
         release_slot_hold,
         book_appointment_atomic
     )
-    from app.services.db_bridge import get_approved_doctors, get_approved_doctor_by_id
+    from app.services.db_bridge import (
+        get_approved_doctors,
+        get_approved_doctor_by_id,
+        get_doctor_workspace_profile
+    )
 
 router = APIRouter(tags=["Doctors & Scheduling"])
 
@@ -88,11 +96,15 @@ def list_doctors(
     return get_approved_doctors(**filters)
 
 @router.get("/doctors/{doctor_id}")
-def get_doctor_details(doctor_id: str):
+@router.get("/{doctor_id}")
+def get_doctor_details(doctor_id: str, workspace: bool = Query(False)):
     """Retrieve comprehensive physician credentials, verification status, and practice details."""
-    doctor = get_approved_doctor_by_id(doctor_id)
+    if workspace:
+        doctor = get_doctor_workspace_profile(doctor_id)
+    else:
+        doctor = get_approved_doctor_by_id(doctor_id)
     if not doctor:
-        raise HTTPException(status_code=404, detail="Doctor not found")
+        raise HTTPException(status_code=404, detail="Doctor not found or under review")
     return doctor
 
 @router.get("/doctors/{doctor_id}/availability")

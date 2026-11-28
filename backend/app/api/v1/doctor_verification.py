@@ -11,6 +11,8 @@ from sqlalchemy import or_
 
 from backend.app.db.database import get_db
 from backend.app.db.models import (
+    User,
+    DoctorAvailability,
     DoctorProfile,
     DoctorVerificationApplication,
     DoctorCredentialDocument,
@@ -138,6 +140,33 @@ def register_doctor(
         created_at=datetime.utcnow()
     )
     db.add(notification)
+
+    # Ensure linked User account is created for doctor authentication
+    if request.personal_info.email and request.password:
+        clean_email = request.personal_info.email.strip().lower()
+        existing_user = db.query(User).filter_by(email=clean_email).first()
+        if not existing_user:
+            try:
+                from backend.app.services.auth_service import hash_password
+            except ImportError:
+                from app.services.auth_service import hash_password
+            new_user = User(
+                id=f"usr-doc-{uuid.uuid4().hex[:10]}",
+                email=clean_email,
+                phone=request.personal_info.phone,
+                password_hash=hash_password(request.password),
+                role="doctor",
+                full_name=request.personal_info.full_name,
+                is_active=True,
+                is_verified=False,
+                doctor_id=doctor_id,
+                created_at=datetime.utcnow()
+            )
+            db.add(new_user)
+        elif not existing_user.doctor_id:
+            existing_user.doctor_id = doctor_id
+            existing_user.role = "doctor"
+
     db.commit()
     db.refresh(application)
 
@@ -446,6 +475,22 @@ def make_application_decision(
         if doc:
             doc.verified = True
 
+        # Activate user login verification
+        usr = db.query(User).filter_by(doctor_id=app.doctor_id).first()
+        if usr:
+            usr.is_verified = True
+
+        # Generate default availability in doctor_availabilities table
+        try:
+            from backend.app.services.scheduling_service import get_or_create_default_availability
+            get_or_create_default_availability(db, app.doctor_id)
+        except Exception:
+            try:
+                from app.services.scheduling_service import get_or_create_default_availability
+                get_or_create_default_availability(db, app.doctor_id)
+            except Exception:
+                pass
+
         # Notification for doctor
         db.add(DoctorNotification(
             doctor_id=app.doctor_id,
@@ -478,6 +523,16 @@ def make_application_decision(
         doc = db.query(DoctorProfile).filter_by(id=app.doctor_id).first()
         if doc:
             doc.verified = False
+
+        # Deactivate user verification and schedule availability
+        usr = db.query(User).filter_by(doctor_id=app.doctor_id).first()
+        if usr:
+            usr.is_verified = False
+        try:
+            for av in db.query(DoctorAvailability).filter_by(doctor_id=app.doctor_id).all():
+                av.is_active = False
+        except Exception:
+            pass
 
         # Notification for doctor
         db.add(DoctorNotification(
@@ -574,3 +629,19 @@ def get_doctor_notifications(doctor_id: str, db: Session = Depends(get_db)):
         .limit(20)
         .all()
     )
+
+
+@router.get("/doctor/{doctor_id}/profile")
+def get_doctor_verification_workspace_profile(doctor_id: str):
+    """
+    Returns workspace profile for doctor verification portal.
+    Accessible to the practitioner even when status is pending or under review.
+    """
+    try:
+        from backend.app.services.db_bridge import get_doctor_workspace_profile
+    except ImportError:
+        from app.services.db_bridge import get_doctor_workspace_profile
+    profile = get_doctor_workspace_profile(doctor_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Doctor profile not found")
+    return profile

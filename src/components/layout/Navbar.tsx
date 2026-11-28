@@ -199,13 +199,13 @@ export const Navbar: React.FC = () => {
           isScrolled ? "py-3" : "py-3.5"
         )}
       >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-5 lg:px-6 xl:px-8 flex items-center justify-between gap-2 xl:gap-4">
           {/* Brand Logo & Sanctuary Title */}
           <Link
             href="/"
-            className="flex items-center gap-3 group focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2196E3] rounded-xl"
+            className="flex items-center gap-2.5 sm:gap-3 group focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2196E3] rounded-xl shrink-0"
           >
-            <div className="w-10 h-10 rounded-full overflow-hidden flex items-center justify-center shadow-md group-hover:scale-105 transition-all duration-300 border border-white/30 shrink-0 bg-white">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full overflow-hidden flex items-center justify-center shadow-md group-hover:scale-105 transition-all duration-300 border border-white/30 shrink-0 bg-white">
               <Image
                 src={BRAND.logo}
                 alt={`${BRAND.displayName} Logo`}
@@ -216,17 +216,17 @@ export const Navbar: React.FC = () => {
               />
             </div>
             <div className="flex flex-col text-left">
-              <span className="text-xl font-serif font-normal tracking-tight text-white drop-shadow-xs">
+              <span className="text-lg xl:text-xl font-serif font-normal tracking-tight text-white drop-shadow-xs whitespace-nowrap">
                 {BRAND.displayName}
               </span>
-              <span className="text-[9px] uppercase tracking-[0.18em] font-sans font-semibold text-[#18B7AE] -mt-0.5">
+              <span className="text-[8px] xl:text-[9px] uppercase tracking-[0.14em] xl:tracking-[0.18em] font-sans font-semibold text-[#18B7AE] -mt-0.5 whitespace-nowrap">
                 {BRAND.tagline}
               </span>
             </div>
           </Link>
 
           {/* Desktop Navigation Links - ALWAYS VISIBLE */}
-          <nav className="hidden lg:flex items-center gap-1 text-[13px] font-medium text-[#EAF5FC]/90">
+          <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 text-xs xl:text-[13px] font-medium text-[#EAF5FC]/90 shrink-0">
             {navLinks.map((link) => {
               const isActive =
                 link.href === "/"
@@ -243,15 +243,15 @@ export const Navbar: React.FC = () => {
                     }
                   }}
                   className={cn(
-                    "px-3.5 py-2 rounded-full transition-all duration-200 flex items-center gap-1.5",
+                    "px-2.5 xl:px-3.5 py-1.5 xl:py-2 rounded-full transition-all duration-200 flex items-center gap-1 xl:gap-1.5 whitespace-nowrap shrink-0",
                     isActive
                       ? "text-white font-semibold bg-white/15 border border-white/25 shadow-xs"
                       : "text-[#EAF5FC]/85 hover:text-white hover:bg-white/10 border border-transparent"
                   )}
                 >
-                  <span>{link.label}</span>
+                  <span className="whitespace-nowrap">{link.label}</span>
                   {link.isBadge && (
-                    <span className="flex items-center gap-1 px-2 py-0.5 text-[9px] font-bold tracking-wider uppercase rounded-full bg-[#18B7AE] text-white shadow-2xs">
+                    <span className="flex items-center gap-0.5 xl:gap-1 px-1.5 xl:px-2 py-0.5 text-[8.5px] xl:text-[9px] font-bold tracking-wider uppercase rounded-full bg-[#18B7AE] text-white shadow-2xs whitespace-nowrap shrink-0">
                       <Sparkles className="w-2.5 h-2.5 text-white" />
                       AI
                     </span>
@@ -261,20 +261,20 @@ export const Navbar: React.FC = () => {
             })}
 
             {/* Portals Dropdown - ALWAYS VISIBLE */}
-            <div className="relative ml-1">
+            <div className="relative ml-0.5 xl:ml-1 shrink-0">
               <button
                 type="button"
                 onClick={() => setPortalDropdownOpen(!portalDropdownOpen)}
                 onBlur={() => setTimeout(() => setPortalDropdownOpen(false), 220)}
                 className={cn(
-                  "px-3.5 py-2 rounded-full transition-all duration-200 flex items-center gap-1 text-[#EAF5FC]/85 hover:text-white hover:bg-white/10 border border-transparent cursor-pointer",
+                  "px-2.5 xl:px-3.5 py-1.5 xl:py-2 rounded-full transition-all duration-200 flex items-center gap-1 text-[#EAF5FC]/85 hover:text-white hover:bg-white/10 border border-transparent cursor-pointer whitespace-nowrap shrink-0",
                   pathname.includes("dashboard") && "text-white font-semibold bg-white/15 border-white/25"
                 )}
               >
-                <span>Portals</span>
+                <span className="whitespace-nowrap">Portals</span>
                 <ChevronDown
                   className={cn(
-                    "w-3.5 h-3.5 transition-transform duration-200 opacity-80",
+                    "w-3.5 h-3.5 transition-transform duration-200 opacity-80 shrink-0",
                     portalDropdownOpen && "rotate-180"
                   )}
                 />
@@ -332,40 +332,40 @@ export const Navbar: React.FC = () => {
           </nav>
 
           {/* Desktop Dynamic Authentication Header Actions */}
-          <div className="hidden lg:flex items-center gap-3">
+          <div className="hidden lg:flex items-center gap-2 xl:gap-3 shrink-0">
             {isLoading ? (
               // Subtle loading skeleton placeholder
-              <div className="w-32 h-9 rounded-2xl bg-white/10 animate-pulse" />
+              <div className="w-28 xl:w-32 h-9 rounded-2xl bg-white/10 animate-pulse shrink-0" />
             ) : isAuthenticated && user ? (
               // LOGGED-IN STATE: My Dashboard + User Profile/Avatar with Dropdown
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2 xl:gap-3 shrink-0">
                 {/* 1. My Dashboard Button */}
                 <Link
                   href={getUserDashboardPath()}
-                  className="px-4 py-2 rounded-2xl bg-white/15 border border-white/25 text-white text-xs font-serif font-semibold hover:bg-white/25 transition-all flex items-center gap-2 shadow-xs"
+                  className="px-3 xl:px-4 py-1.5 xl:py-2 rounded-2xl bg-white/15 border border-white/25 text-white text-[11px] xl:text-xs font-serif font-semibold hover:bg-white/25 transition-all flex items-center gap-1.5 xl:gap-2 shadow-xs whitespace-nowrap shrink-0"
                 >
-                  <LayoutDashboard className="w-3.5 h-3.5 text-[#18B7AE]" />
-                  <span>My Dashboard</span>
+                  <LayoutDashboard className="w-3.5 h-3.5 text-[#18B7AE] shrink-0" />
+                  <span className="whitespace-nowrap">My Dashboard</span>
                 </Link>
 
                 {/* 2. User Avatar & Profile Dropdown */}
-                <div className="relative">
+                <div className="relative shrink-0">
                   <button
                     type="button"
                     onClick={() => setUserDropdownOpen(!userDropdownOpen)}
                     onBlur={() => setTimeout(() => setUserDropdownOpen(false), 220)}
-                    className="flex items-center gap-2 p-1.5 pr-3 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white transition-all cursor-pointer focus:outline-none"
+                    className="flex items-center gap-1.5 xl:gap-2 p-1 xl:p-1.5 pr-2.5 xl:pr-3 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white transition-all cursor-pointer focus:outline-none whitespace-nowrap shrink-0"
                     aria-label="User Account Menu"
                   >
-                    <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#2196E3] to-[#18B7AE] flex items-center justify-center text-white text-xs font-bold shadow-xs">
+                    <div className="w-7 h-7 xl:w-8 xl:h-8 rounded-full bg-gradient-to-br from-[#2196E3] to-[#18B7AE] flex items-center justify-center text-white text-xs font-bold shadow-xs shrink-0">
                       {getUserInitials(user.full_name)}
                     </div>
-                    <span className="text-xs font-serif font-medium max-w-[130px] truncate text-white">
+                    <span className="text-[11px] xl:text-xs font-serif font-medium max-w-[85px] xl:max-w-[130px] truncate text-white whitespace-nowrap">
                       {user.full_name}
                     </span>
                     <ChevronDown
                       className={cn(
-                        "w-3.5 h-3.5 text-white/80 transition-transform duration-200",
+                        "w-3.5 h-3.5 text-white/80 transition-transform duration-200 shrink-0",
                         userDropdownOpen && "rotate-180"
                       )}
                     />
@@ -436,22 +436,22 @@ export const Navbar: React.FC = () => {
               </div>
             ) : (
               // LOGGED-OUT STATE: Login and Get Started Buttons
-              <div className="flex items-center gap-3">
-                <Link href="/login">
+              <div className="flex items-center gap-2 xl:gap-3 shrink-0">
+                <Link href="/login" className="shrink-0">
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="text-xs font-serif font-medium text-white hover:text-[#2196E3] hover:bg-white/10"
+                    className="text-xs font-serif font-medium text-white hover:text-[#2196E3] hover:bg-white/10 whitespace-nowrap shrink-0 px-3 py-1.5"
                   >
                     Login
                   </Button>
                 </Link>
-                <Link href="/register">
+                <Link href="/register" className="shrink-0">
                   <Button
                     variant="primary"
                     size="sm"
-                    className="bg-gradient-to-r from-[#1677C8] to-[#18B7AE] hover:brightness-110 text-white text-xs font-serif font-semibold shadow-md px-5 py-2 rounded-full border border-teal-300/30"
-                    rightIcon={<ArrowRight className="w-3.5 h-3.5" />}
+                    className="bg-gradient-to-r from-[#1677C8] to-[#18B7AE] hover:brightness-110 text-white text-xs font-serif font-semibold shadow-md px-4 xl:px-5 py-2 rounded-full border border-teal-300/30 whitespace-nowrap shrink-0"
+                    rightIcon={<ArrowRight className="w-3.5 h-3.5 shrink-0" />}
                   >
                     Get Started
                   </Button>

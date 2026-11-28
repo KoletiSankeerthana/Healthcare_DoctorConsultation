@@ -176,70 +176,72 @@ export default function DoctorProfilePage() {
         </div>
 
         {/* Large Editorial Profile Header Card */}
-        <div className="rounded-[36px] bg-white border border-[#D5E4EF] p-7 sm:p-10 shadow-editorial">
-          <div className="flex flex-col sm:flex-row gap-8 sm:gap-10 items-start">
-            {/* Portrait */}
-            <div className="relative w-32 h-32 sm:w-44 sm:h-44 rounded-3xl overflow-hidden shrink-0 border border-[#D5E4EF] shadow-luxury">
-              <Image
-                src={doctor.avatar}
-                alt={doctor.name}
-                fill
-                className="object-cover object-top"
-                priority
-              />
-            </div>
-
-            {/* Main Info */}
-            <div className="flex-1 space-y-3.5">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="text-[11px] font-semibold tracking-wider uppercase px-3 py-1 rounded-full bg-[#EAF5FC] text-[#258FE5] border border-[#20B8AD]/30">
-                  {doctor.specialty}
-                </span>
-                <div className="flex items-center gap-1 text-xs font-bold text-[#163B63] bg-[#EAF5FC] px-3 py-1 rounded-full border border-[#D5E4EF]/50">
-                  <Star className="w-3.5 h-3.5 fill-[#DCE6EF] text-[#DCE6EF]" />
-                  <span>{doctor.rating}</span>
-                  <span className="text-[#526A82] font-normal">({doctor.reviewCount} verified consults)</span>
-                </div>
+        <div className="rounded-2xl sm:rounded-[36px] bg-white border border-[#D5E4EF] p-5 sm:p-7 lg:p-10 shadow-editorial">
+          <div className="flex flex-col xl:flex-row gap-6 lg:gap-8 xl:gap-10 items-start justify-between">
+            <div className="flex flex-col sm:flex-row gap-5 sm:gap-8 items-start flex-1 min-w-0">
+              {/* Portrait */}
+              <div className="relative w-28 h-28 sm:w-40 sm:h-40 rounded-3xl overflow-hidden shrink-0 border border-[#D5E4EF] shadow-luxury bg-[#EDF5FA]">
+                <Image
+                  src={doctor.avatar}
+                  alt={doctor.name}
+                  fill
+                  className="object-cover object-top"
+                  priority
+                />
               </div>
 
-              <div className="flex items-center gap-2.5">
-                <h1 className="text-3xl sm:text-4xl font-serif font-normal text-[#163B63]">
-                  {doctor.name}
-                </h1>
-                {doctor.verified && (
-                  <CheckCircle2 className="w-6 h-6 text-[#258FE5] shrink-0" />
-                )}
-              </div>
-
-              <p className="text-sm text-[#526A82] font-light">
-                {doctor.title} • {doctor.qualifications.join(", ")}
-              </p>
-
-              <div className="flex flex-wrap gap-5 pt-1 text-xs text-[#526A82]">
-                <div className="flex items-center gap-1.5 font-medium text-[#163B63]">
-                  <Award className="w-4 h-4 text-[#258FE5]" />
-                  <span>{doctor.experienceYears} Years Clinical Practice</span>
+              {/* Main Info */}
+              <div className="flex-1 space-y-3.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="text-[11px] font-semibold tracking-wider uppercase px-3 py-1 rounded-full bg-[#EAF5FC] text-[#258FE5] border border-[#20B8AD]/30">
+                    {doctor.specialty}
+                  </span>
+                  <div className="flex items-center gap-1 text-xs font-bold text-[#163B63] bg-[#EAF5FC] px-3 py-1 rounded-full border border-[#D5E4EF]/50">
+                    <Star className="w-3.5 h-3.5 fill-[#DCE6EF] text-[#DCE6EF]" />
+                    <span>{doctor.rating}</span>
+                    <span className="text-[#526A82] font-normal">({doctor.reviewCount} verified consults)</span>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <MapPin className="w-4 h-4 text-[#258FE5]" />
-                  <span>{doctor.clinic.city}</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Languages className="w-4 h-4 text-[#258FE5]" />
-                  <span>{doctor.languages.join(", ")}</span>
-                </div>
-              </div>
 
-              <div className="pt-2 flex items-center gap-2 text-xs text-[#526A82]">
-                <FileText className="w-4 h-4 text-[#258FE5]" />
-                <span>
-                  Medical Council Registration: <strong className="text-[#163B63] font-mono">{doctor.registrationNumber}</strong> (Verified)
-                </span>
+                <div className="flex items-center gap-2.5">
+                  <h1 className="text-2xl sm:text-3xl lg:text-4xl font-serif font-normal text-[#163B63] break-words">
+                    {doctor.name}
+                  </h1>
+                  {doctor.verified && (
+                    <CheckCircle2 className="w-5 h-5 sm:w-6 sm:h-6 text-[#258FE5] shrink-0" />
+                  )}
+                </div>
+
+                <p className="text-xs sm:text-sm text-[#526A82] font-light">
+                  {doctor.title} • {doctor.qualifications.join(", ")}
+                </p>
+
+                <div className="flex flex-wrap gap-4 sm:gap-5 pt-1 text-xs text-[#526A82]">
+                  <div className="flex items-center gap-1.5 font-medium text-[#163B63]">
+                    <Award className="w-4 h-4 text-[#258FE5] shrink-0" />
+                    <span>{doctor.experienceYears} Years Clinical Practice</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4 text-[#258FE5] shrink-0" />
+                    <span>{doctor.clinic.city}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Languages className="w-4 h-4 text-[#258FE5] shrink-0" />
+                    <span>{doctor.languages.join(", ")}</span>
+                  </div>
+                </div>
+
+                <div className="pt-2 flex flex-wrap items-center gap-2 text-xs text-[#526A82]">
+                  <FileText className="w-4 h-4 text-[#258FE5] shrink-0" />
+                  <span>
+                    Medical Council Registration: <strong className="text-[#163B63] font-mono">{doctor.registrationNumber}</strong> (Verified)
+                  </span>
+                </div>
               </div>
             </div>
 
             {/* Quick Consultation Fee & Booking Panel */}
-            <div className="w-full sm:w-72 p-5 rounded-3xl bg-[#FFFFFF] border border-[#D5E4EF] space-y-4 shrink-0 text-left">
+            <div className="w-full xl:w-72 p-5 rounded-3xl bg-[#FFFFFF] border border-[#D5E4EF] space-y-4 shrink-0 text-left">
               <div>
                 <span className="text-[10px] font-semibold text-[#94A3B8] uppercase tracking-wider block">
                   Consultation Fee

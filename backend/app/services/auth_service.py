@@ -540,6 +540,13 @@ def request_password_reset_otp(email: str, role: Optional[str] = None) -> Dict[s
         user = query.first()
 
         if not user:
+            # Check if this email exists under another role to assist the user
+            other_role_user = db.query(User).filter_by(email=clean_email).first()
+            if other_role_user and role and other_role_user.role.lower() != role.lower():
+                return {
+                    "success": False,
+                    "error": f"This email address is registered as a {other_role_user.role.title()} Account. Please switch to the '{other_role_user.role.title()} Account' tab above."
+                }
             role_label = f" {role.lower()}" if role else ""
             return {
                 "success": False,

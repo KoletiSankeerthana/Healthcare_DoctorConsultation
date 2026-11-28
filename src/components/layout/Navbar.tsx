@@ -225,8 +225,8 @@ export const Navbar: React.FC = () => {
             </div>
           </Link>
 
-          {/* Desktop Navigation Links - ALWAYS VISIBLE */}
-          <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 text-xs xl:text-[13px] font-medium text-[#EAF5FC]/90 shrink-0">
+          {/* Desktop Navigation Links - ALWAYS VISIBLE ON DESKTOP */}
+          <nav className="hidden xl:flex items-center gap-0.5 xl:gap-1 text-xs xl:text-[13px] font-medium text-[#EAF5FC]/90 shrink-0">
             {navLinks.map((link) => {
               const isActive =
                 link.href === "/"
@@ -332,7 +332,7 @@ export const Navbar: React.FC = () => {
           </nav>
 
           {/* Desktop Dynamic Authentication Header Actions */}
-          <div className="hidden lg:flex items-center gap-2 xl:gap-3 shrink-0">
+          <div className="hidden xl:flex items-center gap-2 xl:gap-3 shrink-0">
             {isLoading ? (
               // Subtle loading skeleton placeholder
               <div className="w-28 xl:w-32 h-9 rounded-2xl bg-white/10 animate-pulse shrink-0" />
@@ -461,10 +461,10 @@ export const Navbar: React.FC = () => {
           </div>
 
           {/* Mobile Menu Toggle */}
-          <div className="flex lg:hidden items-center gap-2">
+          <div className="flex xl:hidden items-center gap-2">
             {!isLoading && !isAuthenticated && (
               <Link href="/login">
-                <Button variant="ghost" size="sm" className="text-xs px-2.5 py-1.5 text-white font-serif font-medium hover:bg-white/10">
+                <Button variant="ghost" size="sm" className="text-xs px-2.5 py-1.5 text-white font-serif font-medium hover:bg-white/10 whitespace-nowrap">
                   Login
                 </Button>
               </Link>
@@ -472,7 +472,7 @@ export const Navbar: React.FC = () => {
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               aria-label="Toggle Navigation Menu"
-              className="p-2 rounded-xl text-white hover:bg-white/10 transition-colors"
+              className="p-2 rounded-xl text-white hover:bg-white/10 transition-colors shrink-0"
             >
               {mobileMenuOpen ? <X className="w-5 h-5 text-white" /> : <Menu className="w-5 h-5 text-white" />}
             </button>
@@ -488,7 +488,7 @@ export const Navbar: React.FC = () => {
               exit={{ opacity: 0, height: 0 }}
               transition={{ duration: 0.25 }}
               style={{ backgroundColor: "#123D68" }}
-              className="lg:hidden border-b border-white/20 bg-[#123D68] backdrop-blur-2xl px-5 pt-3 pb-8 shadow-2xl overflow-hidden text-left text-white"
+              className="xl:hidden max-h-[85vh] overflow-y-auto overscroll-contain border-b border-white/20 bg-[#123D68] backdrop-blur-2xl px-5 pt-3 pb-8 shadow-2xl text-left text-white"
             >
               <div className="space-y-1">
                 {/* User Info Bar if Logged In */}
@@ -515,6 +515,7 @@ export const Navbar: React.FC = () => {
                       key={link.label}
                       href={link.href}
                       onClick={(e) => {
+                        setMobileMenuOpen(false);
                         if (link.protected) {
                           handleProtectedClick(e, link.featureName || link.label, link.href);
                         }
@@ -546,7 +547,10 @@ export const Navbar: React.FC = () => {
                     <Link
                       key={item.label}
                       href={item.href}
-                      onClick={(e) => handleProtectedClick(e, item.featureName, item.href)}
+                      onClick={(e) => {
+                        setMobileMenuOpen(false);
+                        handleProtectedClick(e, item.featureName, item.href);
+                      }}
                       className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-serif font-medium text-[#EAF5FC] hover:bg-white/10"
                     >
                       <item.icon className="w-4 h-4 text-[#18B7AE]" />
@@ -559,7 +563,7 @@ export const Navbar: React.FC = () => {
                 <div className="pt-5 flex flex-col gap-2.5">
                   {isAuthenticated && user ? (
                     <>
-                      <Link href={getUserDashboardPath()} className="w-full">
+                      <Link href={getUserDashboardPath()} onClick={() => setMobileMenuOpen(false)} className="w-full">
                         <Button
                           variant="primary"
                           size="md"
@@ -569,7 +573,7 @@ export const Navbar: React.FC = () => {
                           Open My Dashboard
                         </Button>
                       </Link>
-                      <Link href="/patient/profile" className="w-full">
+                      <Link href="/patient/profile" onClick={() => setMobileMenuOpen(false)} className="w-full">
                         <Button
                           variant="outline"
                           size="md"
@@ -579,7 +583,7 @@ export const Navbar: React.FC = () => {
                           My Profile
                         </Button>
                       </Link>
-                      <Link href="/account/settings" className="w-full">
+                      <Link href="/account/settings" onClick={() => setMobileMenuOpen(false)} className="w-full">
                         <Button
                           variant="outline"
                           size="md"
@@ -599,12 +603,12 @@ export const Navbar: React.FC = () => {
                     </>
                   ) : (
                     <>
-                      <Link href="/register" className="w-full">
+                      <Link href="/register" onClick={() => setMobileMenuOpen(false)} className="w-full">
                         <Button variant="primary" size="md" className="w-full justify-center bg-gradient-to-r from-[#1677C8] to-[#18B7AE] font-serif text-white shadow-md">
                           Get Started (Create Free Account)
                         </Button>
                       </Link>
-                      <Link href="/login" className="w-full">
+                      <Link href="/login" onClick={() => setMobileMenuOpen(false)} className="w-full">
                         <Button variant="outline" size="md" className="w-full justify-center font-serif text-white border-white/30 hover:bg-white/10">
                           Sign In to Account
                         </Button>

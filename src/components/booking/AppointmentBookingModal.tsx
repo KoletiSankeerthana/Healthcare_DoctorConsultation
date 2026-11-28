@@ -715,8 +715,8 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
               )}
             </div>
 
-            <div className="flex items-center justify-between pt-2">
-              <Button variant="ghost" size="md" onClick={() => setStep("mode")}>
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-2">
+              <Button variant="ghost" size="md" onClick={() => setStep("mode")} className="w-full sm:w-auto">
                 Back
               </Button>
               <Button
@@ -724,7 +724,8 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
                 size="md"
                 disabled={!selectedSlot || availabilityState !== "AVAILABLE"}
                 onClick={() => setStep("details")}
-                rightIcon={<ChevronRight className="w-4 h-4" />}
+                rightIcon={<ChevronRight className="w-4 h-4 shrink-0" />}
+                className="w-full sm:w-auto text-xs sm:text-sm whitespace-nowrap"
               >
                 {selectedSlot ? `Continue with ${selectedSlot.start_time_12h}` : "Select a Time Slot to Continue"}
               </Button>

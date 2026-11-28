@@ -134,7 +134,7 @@ function RegisterContent() {
         </div>
 
         {/* Card */}
-        <div className="rounded-[36px] bg-white border border-[#D5E4EF] p-8 sm:p-10 shadow-editorial space-y-6">
+        <div className="rounded-2xl sm:rounded-[36px] bg-white border border-[#D5E4EF] p-5 sm:p-8 md:p-10 shadow-editorial space-y-6">
           {generalError && (
             <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium">
               {generalError}

@@ -189,7 +189,7 @@ export default function PatientAppointmentsPage() {
     <div className="min-h-screen bg-[#EDF5FA] py-10 lg:py-14 text-left font-serif">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
         {/* Navigation & Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-8 rounded-[32px] border border-[#D5E4EF] shadow-subtle">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-4 sm:p-6 lg:p-8 rounded-2xl sm:rounded-[32px] border border-[#D5E4EF] shadow-subtle">
           <div className="space-y-1.5">
             <div className="flex items-center gap-2">
               <Link href="/patient/dashboard" className="text-xs font-semibold text-[#258FE5] hover:underline flex items-center gap-1">

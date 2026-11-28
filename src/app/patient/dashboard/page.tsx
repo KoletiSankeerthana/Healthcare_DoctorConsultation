@@ -138,12 +138,12 @@ export default function PatientDashboardPage() {
   const displayCity = patientProfile?.city || patientProfile?.registered_city || "Not Recorded";
 
   return (
-    <div className="min-h-screen bg-[#EDF5FA] py-10 lg:py-14 text-left font-serif">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+    <div className="min-h-screen bg-[#EDF5FA] py-8 sm:py-10 lg:py-14 text-left font-serif">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6 sm:space-y-8">
         {/* Welcome Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6 bg-white p-8 rounded-[32px] border border-[#D5E4EF] shadow-subtle">
-          <div className="flex items-start gap-4">
-            <div className="relative w-14 h-14 rounded-full overflow-hidden border border-[#D5E4EF] shadow-xs flex-shrink-0 bg-white">
+        <div className="flex flex-col xl:flex-row items-start xl:items-center justify-between gap-6 bg-white p-4 sm:p-6 lg:p-8 rounded-2xl sm:rounded-[32px] border border-[#D5E4EF] shadow-subtle">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 min-w-0 max-w-full">
+            <div className="relative w-14 h-14 rounded-full overflow-hidden border border-[#D5E4EF] shadow-xs shrink-0 bg-white">
               <Image
                 src={BRAND.logo}
                 alt={BRAND.displayName}
@@ -151,25 +151,25 @@ export default function PatientDashboardPage() {
                 className="object-contain p-0.5"
               />
             </div>
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold uppercase tracking-[0.2em] text-[#258FE5]">
                   {BRAND.displayName} Patient Sanctuary
                 </span>
-                <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-[#DCECF8] text-[#258FE5] font-semibold border border-[#20B8AD]/30">
+                <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-[#DCECF8] text-[#258FE5] font-semibold border border-[#20B8AD]/30 whitespace-nowrap">
                   Active Member
                 </span>
               </div>
-              <h1 className="text-3xl sm:text-4xl font-serif font-normal text-[#163B63]">
+              <h1 className="text-2xl sm:text-3xl lg:text-4xl font-serif font-normal text-[#163B63] break-words">
                 Welcome back, {displayName}
               </h1>
-              <p className="text-xs sm:text-sm text-[#526A82] font-light">
+              <p className="text-xs sm:text-sm text-[#526A82] font-light break-words">
                 Email: <strong className="text-[#163B63] font-medium">{displayEmail}</strong> • Blood Group: <strong className="text-[#163B63] font-medium">{displayBloodGroup}</strong> • Age: {displayAge} • City: <strong className="text-[#163B63] font-medium">{displayCity}</strong>
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full xl:w-auto shrink-0">
             {/* Notification Center */}
             <div className="relative">
               <Button
@@ -187,7 +187,7 @@ export default function PatientDashboardPage() {
               </Button>
 
               {showNotifications && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-white border border-[#D5E4EF] shadow-xl p-4 z-50 space-y-3">
+                <div className="absolute right-0 mt-2 w-72 sm:w-80 md:w-96 rounded-2xl bg-white border border-[#D5E4EF] shadow-xl p-4 z-50 space-y-3">
                   <div className="flex items-center justify-between pb-2 border-b border-[#D5E4EF]">
                     <span className="font-semibold text-xs text-[#163B63]">Patient Notifications</span>
                     <span className="text-[10px] text-[#526A82]">{notifications.length} updates</span>
@@ -216,39 +216,40 @@ export default function PatientDashboardPage() {
               <Button
                 variant="outline"
                 size="md"
-                leftIcon={<Edit3 className="w-4 h-4 text-[#258FE5]" />}
-                className="border-[#CBD5E1] text-[#163B63] hover:bg-[#F5F9FC] font-medium"
+                leftIcon={<Edit3 className="w-4 h-4 text-[#258FE5] shrink-0" />}
+                className="border-[#CBD5E1] text-[#163B63] hover:bg-[#F5F9FC] font-medium whitespace-nowrap text-xs"
               >
-                Edit Health Profile
+                Edit Profile
               </Button>
             </Link>
             <Link href="/ai-assistant">
               <Button
                 variant="sage"
                 size="md"
-                leftIcon={<Activity className="w-4 h-4 text-[#258FE5]" />}
-                className="bg-[#F5F9FC] text-[#258FE5] hover:bg-[#20B8AD]/20 border border-[#20B8AD]/40 font-semibold"
+                leftIcon={<Activity className="w-4 h-4 text-[#258FE5] shrink-0" />}
+                className="bg-[#F5F9FC] text-[#258FE5] hover:bg-[#20B8AD]/20 border border-[#20B8AD]/40 font-semibold whitespace-nowrap text-xs"
               >
-                Check Your Symptoms
+                Check Symptoms
               </Button>
             </Link>
             <Link href="/patient/payments">
               <Button
                 variant="outline"
                 size="md"
-                leftIcon={<CreditCard className="w-4 h-4 text-[#258FE5]" />}
-                className="border-[#CBD5E1] text-[#163B63] hover:bg-[#F5F9FC] font-medium"
+                leftIcon={<CreditCard className="w-4 h-4 text-[#258FE5] shrink-0" />}
+                className="border-[#CBD5E1] text-[#163B63] hover:bg-[#F5F9FC] font-medium whitespace-nowrap text-xs"
               >
-                Payment History
+                Payments
               </Button>
             </Link>
             <Link href="/doctors">
               <Button
                 variant="primary"
                 size="md"
-                leftIcon={<Plus className="w-4 h-4" />}
+                leftIcon={<Plus className="w-4 h-4 shrink-0" />}
+                className="whitespace-nowrap text-xs"
               >
-                Find a Doctor
+                Find Doctor
               </Button>
             </Link>
           </div>

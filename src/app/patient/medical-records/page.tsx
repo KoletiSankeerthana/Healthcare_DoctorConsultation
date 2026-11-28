@@ -201,7 +201,7 @@ export default function MedicalRecordsOverviewPage() {
         )}
 
         {/* Header Section */}
-        <div className="bg-white rounded-[32px] p-8 lg:p-10 border border-[#D5E4EF] shadow-subtle flex flex-col md:flex-row md:items-center justify-between gap-6 relative overflow-hidden">
+        <div className="bg-white rounded-2xl sm:rounded-[32px] p-5 sm:p-8 lg:p-10 border border-[#D5E4EF] shadow-subtle flex flex-col md:flex-row md:items-center justify-between gap-6 relative overflow-hidden">
           <div className="space-y-3 max-w-2xl">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#EAF5FC] border border-[#20B8AD]/30 text-[#258FE5] text-xs font-semibold uppercase tracking-wider">
               <Sparkles className="w-3.5 h-3.5" />

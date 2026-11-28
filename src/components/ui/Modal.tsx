@@ -48,7 +48,7 @@ export const Modal: React.FC<ModalProps> = ({
   return (
     <AnimatePresence>
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 md:p-6 overflow-y-auto">
           {/* Backdrop with Deep Medical Blue tint and subtle blur */}
           <motion.div
             initial={{ opacity: 0 }}
@@ -66,7 +66,7 @@ export const Modal: React.FC<ModalProps> = ({
             exit={{ opacity: 0, scale: 0.97, y: 12 }}
             transition={{ type: "spring", damping: 28, stiffness: 320 }}
             className={cn(
-              "relative w-full rounded-3xl bg-[#FFFFFF] p-6 sm:p-8 shadow-float border border-[#DCE6EF] z-10 my-8 max-h-[90vh] overflow-y-auto",
+              "relative w-full max-w-[calc(100vw-24px)] rounded-2xl sm:rounded-3xl bg-[#FFFFFF] p-4 sm:p-6 lg:p-8 shadow-float border border-[#DCE6EF] z-10 my-4 sm:my-8 max-h-[90vh] overflow-y-auto",
               sizes[size],
               className
             )}

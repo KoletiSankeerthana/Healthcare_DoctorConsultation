@@ -443,7 +443,7 @@ export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({
   }
 
   return (
-    <div className="rounded-[32px] bg-white border border-[#DCE6EF] p-6 sm:p-8 shadow-subtle space-y-6 text-left">
+    <div className="rounded-2xl sm:rounded-[32px] bg-white border border-[#DCE6EF] p-4 sm:p-6 lg:p-8 shadow-subtle space-y-6 text-left">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#DCE6EF]">
         <div>
@@ -454,7 +454,7 @@ export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({
             </span>
           </div>
           <h3 className="text-xl sm:text-2xl font-serif text-[#163B63] mt-1">
-            Availability & Schedule Management
+            Availability &amp; Schedule Management
           </h3>
           <p className="text-xs text-[#64748B]">
             Configure multi-session daily hours, buffer intervals, leaves, and notice windows for Dr. {doctorName}.
@@ -537,9 +537,9 @@ export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({
          ========================================================================= */}
       {activeTab === "weekly" && (
         <div className="space-y-6">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-xs text-[#64748B]">
-              Define weekly recurring availability with multiple working sessions per day (e.g. morning OPD & evening telehealth).
+              Define weekly recurring availability with multiple working sessions per day (e.g. morning OPD &amp; evening telehealth).
             </p>
             <Button
               variant="primary"
@@ -547,7 +547,7 @@ export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({
               isLoading={saving}
               onClick={handleSaveWeeklySchedule}
               leftIcon={<Save className="w-3.5 h-3.5" />}
-              className="bg-[#258FE5] hover:bg-[#163B63] text-white text-xs"
+              className="bg-[#258FE5] hover:bg-[#163B63] text-white text-xs whitespace-nowrap shrink-0"
             >
               Save Weekly Schedule
             </Button>
@@ -564,7 +564,7 @@ export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({
                 }`}
               >
                 {/* Day Header & Toggle */}
-                <div className="flex items-center justify-between pb-3 border-b border-[#F5F9FC]">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-3 border-b border-[#F5F9FC]">
                   <div className="flex items-center gap-3">
                     <label className="relative inline-flex items-center cursor-pointer">
                       <input

@@ -143,7 +143,7 @@ function LoginForm() {
         </div>
 
         {/* Card Container */}
-        <div className="rounded-[36px] bg-white border border-[#D5E4EF] p-8 sm:p-9 shadow-editorial space-y-6">
+        <div className="rounded-2xl sm:rounded-[36px] bg-white border border-[#D5E4EF] p-5 sm:p-8 md:p-9 shadow-editorial space-y-6">
           {/* Role Switcher */}
           <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-[#F5F9FC] border border-[#D5E4EF]">
             <button
@@ -152,13 +152,13 @@ function LoginForm() {
                 setRole("patient");
                 setError("");
               }}
-              className={`py-2 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-all ${
+              className={`py-2 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
                 role === "patient"
                   ? "bg-[#258FE5] text-white shadow-xs font-bold"
                   : "text-[#526A82] hover:text-[#163B63]"
               }`}
             >
-              <User className="w-3.5 h-3.5" />
+              <User className="w-3.5 h-3.5 shrink-0" />
               <span>Patient</span>
             </button>
             <button
@@ -167,13 +167,13 @@ function LoginForm() {
                 setRole("doctor");
                 setError("");
               }}
-              className={`py-2 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-all ${
+              className={`py-2 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
                 role === "doctor"
                   ? "bg-[#258FE5] text-white shadow-xs font-bold"
                   : "text-[#526A82] hover:text-[#163B63]"
               }`}
             >
-              <Stethoscope className="w-3.5 h-3.5" />
+              <Stethoscope className="w-3.5 h-3.5 shrink-0" />
               <span>Doctor</span>
             </button>
             <button
@@ -182,13 +182,13 @@ function LoginForm() {
                 setRole("admin");
                 setError("");
               }}
-              className={`py-2 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-all ${
+              className={`py-2 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
                 role === "admin"
                   ? "bg-[#258FE5] text-white shadow-xs font-bold"
                   : "text-[#526A82] hover:text-[#163B63]"
               }`}
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
               <span>Admin</span>
             </button>
           </div>

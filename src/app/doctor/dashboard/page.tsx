@@ -378,13 +378,13 @@ function DoctorDashboardContent() {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
 
         {/* Practitioner Portal Banner */}
-        <div className="p-3.5 rounded-2xl bg-white border border-[#D5E4EF] shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2.5 text-[#258FE5] font-semibold">
+        <div className="p-3 sm:p-3.5 rounded-2xl bg-white border border-[#D5E4EF] shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-[#258FE5] font-semibold min-w-0">
             <div className="relative w-6 h-6 rounded-full overflow-hidden border border-[#D5E4EF] flex-shrink-0 bg-white">
               <Image src={BRAND.logo} alt={BRAND.displayName} fill className="object-contain" />
             </div>
-            <span>{BRAND.displayName} Practitioner Sanctuary: <strong>{activeDoctor.name}</strong></span>
-            <span className="font-mono text-[10px] bg-[#F1EFE7] px-2 py-0.5 rounded text-[#244C3B] border border-[#9CAF96]/30">
+            <span className="truncate">{BRAND.displayName} Practitioner Sanctuary: <strong>{activeDoctor.name}</strong></span>
+            <span className="font-mono text-[10px] bg-[#F1EFE7] px-2 py-0.5 rounded text-[#244C3B] border border-[#9CAF96]/30 shrink-0">
               {activeDoctor.id}
             </span>
           </div>
@@ -398,7 +398,7 @@ function DoctorDashboardContent() {
                   key={doc.id}
                   type="button"
                   onClick={() => handleSwitchDoctor(doc.id)}
-                  className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${currentDoctorId === doc.id
+                  className={`px-3 py-1 rounded-full text-xs font-medium transition-all whitespace-nowrap ${currentDoctorId === doc.id
                     ? "bg-[#244C3B] text-white shadow-xs"
                     : "bg-[#F8F7F2] text-[#18372B] hover:bg-[#E8E8DF] border border-[#CBD5E1]"
                     }`}
@@ -412,15 +412,15 @@ function DoctorDashboardContent() {
 
         {uploadSuccessFeedback && (
           <div className="p-4 rounded-2xl bg-[#EFF4ED] border border-[#9CAF96]/40 text-xs text-[#244C3B] font-medium flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-[#244C3B]" />
+            <CheckCircle2 className="w-4 h-4 text-[#244C3B] shrink-0" />
             <span>{uploadSuccessFeedback}</span>
           </div>
         )}
 
         {/* Doctor Header Banner */}
-        <div className="rounded-[32px] bg-white border border-[#D5E4EF] p-8 shadow-editorial flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
-          <div className="flex items-center gap-5">
-            <div className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden shrink-0 border border-[#D5E4EF] shadow-subtle">
+        <div className="rounded-2xl sm:rounded-[32px] bg-white border border-[#D5E4EF] p-4 sm:p-6 lg:p-8 shadow-editorial flex flex-col xl:flex-row items-start xl:items-center justify-between gap-6">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 sm:gap-5 min-w-0 max-w-full">
+            <div className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden shrink-0 border border-[#D5E4EF] shadow-subtle bg-[#F5F9FC]">
               <Image
                 src={activeDoctor.avatar || "https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&w=600&q=80"}
                 alt={activeDoctor.name}
@@ -428,102 +428,105 @@ function DoctorDashboardContent() {
                 className="object-cover object-top"
               />
             </div>
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold uppercase tracking-[0.2em] text-[#244C3B]">
                   Physician Workspace
                 </span>
                 {isApproved ? (
-                  <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-[#EFF4ED] text-[#244C3B] font-semibold flex items-center gap-1 border border-[#9CAF96]/30">
+                  <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-[#EFF4ED] text-[#244C3B] font-semibold flex items-center gap-1 border border-[#9CAF96]/30 whitespace-nowrap">
                     <CheckCircle2 className="w-3 h-3 text-[#244C3B]" />
                     Council Verified (Active)
                   </span>
                 ) : (
-                  <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 font-semibold flex items-center gap-1 border border-amber-300">
+                  <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 font-semibold flex items-center gap-1 border border-amber-300 whitespace-nowrap">
                     <Clock className="w-3 h-3 text-amber-700" />
                     Verification Pending
                   </span>
                 )}
               </div>
-              <h1 className="text-2xl sm:text-3xl font-serif font-normal text-[#18372B]">
+              <h1 className="text-2xl sm:text-3xl font-serif font-normal text-[#18372B] break-words">
                 {activeDoctor.name}
               </h1>
-              <p className="text-xs sm:text-sm text-[#526A82] font-light">
+              <p className="text-xs sm:text-sm text-[#526A82] font-light break-words">
                 {activeDoctor.title || activeDoctor.specialty} • {activeDoctor.clinic?.name || "Clinic"} • Reg ID: <strong className="font-mono text-[#163B63]">{activeDoctor.registrationNumber || "TMC-49210"}</strong>
               </p>
             </div>
           </div>
 
           {/* Profile Status & Notifications */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full sm:w-auto">
-            {/* Account Settings & Password Button */}
-            <Link href="/account/settings">
-              <Button
-                variant="outline"
-                size="md"
-                className="w-full sm:w-auto border-[#CBD5E1] text-[#163B63] hover:bg-[#F5F9FC] font-medium text-xs flex items-center gap-1.5"
-                title="Account Settings & Security"
-              >
-                <KeyRound className="w-3.5 h-3.5 text-[#258FE5]" />
-                <span>Security &amp; Password</span>
-              </Button>
-            </Link>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full xl:w-auto shrink-0">
+            {/* Action Buttons Row */}
+            <div className="flex items-center gap-2 sm:gap-3 w-full sm:w-auto">
+              {/* Account Settings & Password Button */}
+              <Link href="/account/settings" className="flex-1 sm:flex-initial">
+                <Button
+                  variant="outline"
+                  size="md"
+                  className="w-full sm:w-auto border-[#CBD5E1] text-[#163B63] hover:bg-[#F5F9FC] font-medium text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  title="Account Settings & Security"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-[#258FE5] shrink-0" />
+                  <span>Security &amp; Password</span>
+                </Button>
+              </Link>
 
-            {/* Notification Bell */}
-            <div className="relative self-end sm:self-center">
-              <Button
-                variant="outline"
-                size="md"
-                onClick={() => setShowDoctorNotifications(!showDoctorNotifications)}
-                className="relative border-[#CBD5E1] text-[#163B63] hover:bg-[#F5F9FC] font-medium"
-                title="Practice Alerts & Appointments"
-              >
-                <Bell className="w-4 h-4 text-[#258FE5]" />
-                {doctorNotifications.filter((n) => !n.is_read).length > 0 && (
-                  <span className="absolute -top-1 -right-1 w-5 h-5 bg-[#258FE5] text-white text-[10px] font-bold rounded-full flex items-center justify-center shadow-xs">
-                    {doctorNotifications.filter((n) => !n.is_read).length}
-                  </span>
-                )}
-              </Button>
+              {/* Notification Bell */}
+              <div className="relative shrink-0">
+                <Button
+                  variant="outline"
+                  size="md"
+                  onClick={() => setShowDoctorNotifications(!showDoctorNotifications)}
+                  className="relative border-[#CBD5E1] text-[#163B63] hover:bg-[#F5F9FC] font-medium"
+                  title="Practice Alerts & Appointments"
+                >
+                  <Bell className="w-4 h-4 text-[#258FE5]" />
+                  {doctorNotifications.filter((n) => !n.is_read).length > 0 && (
+                    <span className="absolute -top-1 -right-1 w-5 h-5 bg-[#258FE5] text-white text-[10px] font-bold rounded-full flex items-center justify-center shadow-xs">
+                      {doctorNotifications.filter((n) => !n.is_read).length}
+                    </span>
+                  )}
+                </Button>
 
-              {showDoctorNotifications && (
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-white border border-[#D5E4EF] shadow-xl p-4 z-50 space-y-3">
-                  <div className="flex items-center justify-between pb-2 border-b border-[#D5E4EF]">
-                    <span className="font-semibold text-xs text-[#163B63]">Doctor Practice Alerts</span>
-                    <span className="text-[10px] text-[#526A82]">{doctorNotifications.length} updates</span>
-                  </div>
-                  <div className="max-h-64 overflow-y-auto space-y-2">
-                    {doctorNotifications.length > 0 ? (
-                      doctorNotifications.map((n) => (
-                        <div key={n.id} className="p-2.5 rounded-xl bg-[#F8FBFE] border border-[#DCECF8] text-left text-xs space-y-1">
-                          <div className="font-semibold text-[#163B63] flex items-center gap-1.5">
-                            <span className="w-2 h-2 rounded-full bg-[#20B8AD]" />
-                            {n.title}
+                {showDoctorNotifications && (
+                  <div className="absolute right-0 mt-2 w-72 sm:w-80 md:w-96 rounded-2xl bg-white border border-[#D5E4EF] shadow-xl p-4 z-50 space-y-3">
+                    <div className="flex items-center justify-between pb-2 border-b border-[#D5E4EF]">
+                      <span className="font-semibold text-xs text-[#163B63]">Doctor Practice Alerts</span>
+                      <span className="text-[10px] text-[#526A82]">{doctorNotifications.length} updates</span>
+                    </div>
+                    <div className="max-h-64 overflow-y-auto space-y-2">
+                      {doctorNotifications.length > 0 ? (
+                        doctorNotifications.map((n) => (
+                          <div key={n.id} className="p-2.5 rounded-xl bg-[#F8FBFE] border border-[#DCECF8] text-left text-xs space-y-1">
+                            <div className="font-semibold text-[#163B63] flex items-center gap-1.5">
+                              <span className="w-2 h-2 rounded-full bg-[#20B8AD]" />
+                              {n.title}
+                            </div>
+                            <p className="text-[11px] text-[#526A82]">{n.message}</p>
+                            <span className="text-[9px] text-[#94A3B8] block">{n.created_at ? new Date(n.created_at).toLocaleString() : "Just now"}</span>
                           </div>
-                          <p className="text-[11px] text-[#526A82]">{n.message}</p>
-                          <span className="text-[9px] text-[#94A3B8] block">{n.created_at ? new Date(n.created_at).toLocaleString() : "Just now"}</span>
-                        </div>
-                      ))
-                    ) : (
-                      <p className="text-xs text-[#94A3B8] py-4 text-center">No notifications yet.</p>
-                    )}
+                        ))
+                      ) : (
+                        <p className="text-xs text-[#94A3B8] py-4 text-center">No notifications yet.</p>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
-            {/* Profile Status */}
-            <div className="w-full sm:w-64 p-4 rounded-2xl bg-[#F5F9FC] border border-[#D5E4EF] space-y-2">
+            {/* Credential Standing Box */}
+            <div className="w-full sm:w-64 xl:w-72 p-3.5 sm:p-4 rounded-2xl bg-[#F5F9FC] border border-[#D5E4EF] space-y-2 shrink-0">
               <div className="flex justify-between items-center text-xs">
-                <span className="font-semibold text-[#18372B]">Credential Standing</span>
-                <span className={`font-bold ${isApproved ? "text-[#244C3B]" : "text-amber-800"}`}>
+                <span className="font-semibold text-[#18372B] whitespace-nowrap">Credential Standing</span>
+                <span className={`font-bold whitespace-nowrap ${isApproved ? "text-[#244C3B]" : "text-amber-800"}`}>
                   {isApproved ? "Verified (Active)" : "Pending Approval"}
                 </span>
               </div>
               <div className="w-full h-1.5 rounded-full bg-[#E8E8DF] overflow-hidden">
                 <div className={`h-full rounded-full ${isApproved ? "bg-[#244C3B] w-full" : "bg-amber-600 w-2/3"}`} />
               </div>
-              <p className="text-[10px] text-[#526A82]">
+              <p className="text-[10px] text-[#526A82] leading-tight">
                 State Council accreditation active. Ready to accept patient consults.
               </p>
             </div>
@@ -573,28 +576,28 @@ function DoctorDashboardContent() {
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-3 border-b border-[#D5E4EF] pb-4">
+        <div className="flex items-center gap-2 sm:gap-3 border-b border-[#D5E4EF] pb-3 overflow-x-auto hide-scrollbar max-w-full">
           <button
             type="button"
             onClick={() => setActiveDashboardTab("schedule")}
-            className={`px-4 py-2 rounded-xl text-xs font-medium transition-all flex items-center gap-2 ${activeDashboardTab === "schedule"
-              ? "bg-[#258FE5] text-white shadow-xs"
+            className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs font-medium transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${activeDashboardTab === "schedule"
+              ? "bg-[#258FE5] text-white shadow-xs font-semibold"
               : "bg-white text-[#526A82] hover:text-[#163B63] border border-[#D5E4EF]"
               }`}
           >
-            <Calendar className="w-3.5 h-3.5" />
-            <span>Consultation Schedule & Booked Visits ({liveDoctorAppointments.length})</span>
+            <Calendar className="w-3.5 h-3.5 shrink-0" />
+            <span className="whitespace-nowrap">Consultation Schedule &amp; Booked Visits ({liveDoctorAppointments.length})</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveDashboardTab("availability")}
-            className={`px-4 py-2 rounded-xl text-xs font-medium transition-all flex items-center gap-2 ${activeDashboardTab === "availability"
-              ? "bg-[#258FE5] text-white shadow-xs"
+            className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs font-medium transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${activeDashboardTab === "availability"
+              ? "bg-[#258FE5] text-white shadow-xs font-semibold"
               : "bg-white text-[#526A82] hover:text-[#163B63] border border-[#D5E4EF]"
               }`}
           >
-            <CalendarRange className="w-3.5 h-3.5" />
-            <span>Availability Engine & Working Hours</span>
+            <CalendarRange className="w-3.5 h-3.5 shrink-0" />
+            <span className="whitespace-nowrap">Availability Engine &amp; Working Hours</span>
           </button>
         </div>
 

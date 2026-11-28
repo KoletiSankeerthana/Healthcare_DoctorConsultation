@@ -43,6 +43,8 @@
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     background-color: #EDF5FA;
     font-family: "Times New Roman", Times, Baskerville, Georgia, serif;
+    max-width: 100%;
+    overflow-x: hidden;
   }
 
   body {
@@ -51,7 +53,10 @@
     font-family: "Times New Roman", Times, Baskerville, Georgia, serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    max-width: 100%;
     overflow-x: hidden;
+    position: relative;
+    width: 100%;
   }
 
   h1, h2, h3, h4, h5, h6, .font-editorial, .font-serif, .font-sans {
@@ -100,6 +105,21 @@
 .luxury-card:hover {
   border-color: #258FE5;
   box-shadow: 0 16px 36px -8px rgba(18, 61, 104, 0.1);
+}
+
+/* Hide scrollbar for clean horizontal tab and filter strips */
+.hide-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.hide-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Responsive containers */
+.safe-viewport {
+  max-width: 100vw;
+  overflow-x: hidden;
 }
 
 @media (prefers-reduced-motion: reduce) {

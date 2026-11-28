@@ -256,32 +256,32 @@ function ForgotPasswordContent() {
         </div>
 
         {/* Recovery Card */}
-        <div className="bg-white p-8 rounded-[32px] border border-[#D5E4EF] shadow-editorial space-y-6">
+        <div className="bg-white p-5 sm:p-8 rounded-2xl sm:rounded-[32px] border border-[#D5E4EF] shadow-editorial space-y-6">
           {/* Account Role Selector Tabs (Only active in initial request step) */}
           {step === "REQUEST_CODE" && (
             <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-[#F5F9FC] border border-[#D5E4EF]">
               <button
                 type="button"
                 onClick={() => handleRoleChange("patient")}
-                className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
+                className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all whitespace-nowrap ${
                   role === "patient"
                     ? "bg-[#258FE5] text-white shadow-xs"
                     : "text-[#526A82] hover:text-[#163B63]"
                 }`}
               >
-                <User className="w-3.5 h-3.5" />
+                <User className="w-3.5 h-3.5 shrink-0" />
                 <span>Patient Account</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleRoleChange("doctor")}
-                className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
+                className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-all whitespace-nowrap ${
                   role === "doctor"
                     ? "bg-[#258FE5] text-white shadow-xs"
                     : "text-[#526A82] hover:text-[#163B63]"
                 }`}
               >
-                <Stethoscope className="w-3.5 h-3.5" />
+                <Stethoscope className="w-3.5 h-3.5 shrink-0" />
                 <span>Doctor Account</span>
               </button>
             </div>

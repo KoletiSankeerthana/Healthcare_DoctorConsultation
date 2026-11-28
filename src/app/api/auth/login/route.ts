@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 
+const BACKEND_URL = process.env.BACKEND_API_URL || "https://healthcare-doctorconsultation.onrender.com/api/v1";
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
@@ -22,11 +24,45 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const result = callDbBridge("auth_login", [], {
-      identifier: identifier.trim(),
-      password,
-      expected_role
-    });
+    let result: any = null;
+
+    // 1. Try FastAPI backend over HTTP
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 7000);
+      const apiRes = await fetch(`${BACKEND_URL}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          identifier: identifier.trim(),
+          password,
+          expected_role
+        }),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (apiRes.ok) {
+        result = await apiRes.json();
+      } else {
+        const errJson = await apiRes.json().catch(() => ({}));
+        return NextResponse.json(
+          { error: errJson.detail || "Invalid credentials. Please verify your email/phone and password." },
+          { status: apiRes.status }
+        );
+      }
+    } catch (netErr: any) {
+      console.warn("[Login] FastAPI call timed out or unreachable, using local bridge fallback:", netErr.message);
+    }
+
+    // 2. Direct Python DB bridge fallback
+    if (!result) {
+      result = callDbBridge("auth_login", [], {
+        identifier: identifier.trim(),
+        password,
+        expected_role
+      });
+    }
 
     if (!result || result.error || !result.success) {
       return NextResponse.json(

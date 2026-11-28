@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAuthenticatedUser } from "@/lib/server-auth";
+import { getAuthenticatedUser, getAuthenticatedUserAsync } from "@/lib/server-auth";
 import { callDbBridge } from "@/lib/dbBridge";
 import { sendNotificationEmail } from "@/lib/emailService";
 
+const BACKEND_URL = process.env.BACKEND_API_URL || "https://healthcare-doctorconsultation.onrender.com/api/v1";
+
 export async function POST(request: NextRequest) {
   try {
-    const user = getAuthenticatedUser(request);
+    const user = (await getAuthenticatedUserAsync(request)) || getAuthenticatedUser(request);
 
     if (!user || !user.id) {
       return NextResponse.json(
@@ -54,11 +56,46 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const result = callDbBridge("auth_change_password", [], {
-      identifier: user.id,
-      current_password,
-      new_password
-    });
+    let result: any = null;
+
+    // 1. Try FastAPI backend over HTTP
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 7000);
+      const apiRes = await fetch(`${BACKEND_URL}/auth/change-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          user_id: user.id,
+          identifier: user.id,
+          current_password,
+          new_password
+        }),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (apiRes.ok) {
+        result = await apiRes.json();
+      } else {
+        const errJson = await apiRes.json().catch(() => ({}));
+        return NextResponse.json(
+          { error: errJson.detail || "Failed to update password. Please check your current password." },
+          { status: apiRes.status }
+        );
+      }
+    } catch (netErr: any) {
+      console.warn("[ChangePassword] FastAPI call timed out or unreachable, using local bridge fallback:", netErr.message);
+    }
+
+    // 2. Direct Python DB bridge fallback
+    if (!result) {
+      result = callDbBridge("auth_change_password", [], {
+        identifier: user.id,
+        current_password,
+        new_password
+      });
+    }
 
     if (!result || !result.success) {
       return NextResponse.json(

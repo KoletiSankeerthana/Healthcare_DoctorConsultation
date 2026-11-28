@@ -30,6 +30,7 @@ try:
     from backend.app.api.v1.doctors import router as doctors_router
     from backend.app.api.v1.symptom_assessments import router as symptom_assessments_router
     from backend.app.api.v1.patient import router as patient_router
+    from backend.app.api.v1.auth import router as auth_router
 except ImportError:
     from app.config import settings
     from app.db.database import Base, engine, ensure_schema_migrations
@@ -39,6 +40,7 @@ except ImportError:
     from app.api.v1.doctors import router as doctors_router
     from app.api.v1.symptom_assessments import router as symptom_assessments_router
     from app.api.v1.patient import router as patient_router
+    from app.api.v1.auth import router as auth_router
 
 # Initialize database schema tables
 print(f"[Healvia Database] Initializing schema tables on {settings.DATABASE_URL}...")
@@ -57,7 +59,23 @@ if settings.DATABASE_URL.startswith("sqlite") and ":memory:" not in settings.DAT
 
 Base.metadata.create_all(bind=engine)
 ensure_schema_migrations(engine)
-print("[Healvia Database] Base schema tables and column migrations verified and ready.")
+
+# Seed default accounts and Chennai doctors automatically
+try:
+    from backend.app.services.auth_service import seed_default_accounts
+    from backend.app.services.seed_chennai_doctors import seed_chennai_doctors
+    seed_default_accounts()
+    seed_chennai_doctors()
+except Exception:
+    try:
+        from app.services.auth_service import seed_default_accounts
+        from app.services.seed_chennai_doctors import seed_chennai_doctors
+        seed_default_accounts()
+        seed_chennai_doctors()
+    except Exception:
+        pass
+
+print("[Healvia Database] Base schema tables, column migrations, and seed data verified and ready.")
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -95,28 +113,13 @@ def openapi_v1_alias():
     return RedirectResponse(url="/openapi.json")
 
 # Include API v1 Routers
+app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(medical_docs_router, prefix=settings.API_V1_STR)
 app.include_router(doctor_verification_router, prefix=f"{settings.API_V1_STR}/doctor-verification", tags=["Doctor Verification"])
 app.include_router(payments_router, prefix=settings.API_V1_STR)
 app.include_router(doctors_router, prefix=settings.API_V1_STR)
 app.include_router(symptom_assessments_router, prefix=settings.API_V1_STR)
 app.include_router(patient_router, prefix=settings.API_V1_STR)
-
-@app.get("/api/v1/auth/me", tags=["Auth"])
-def get_current_authenticated_user(token: str = None, authorization: str = None):
-    """Instant HTTP validation of session token for frontend authentication."""
-    session_token = token
-    if not session_token and authorization:
-        session_token = authorization.replace("Bearer ", "").strip()
-    if not session_token:
-        return JSONResponse(status_code=401, content={"authenticated": False, "user": None})
-
-    from backend.app.services.auth_service import get_user_by_session
-    user_payload = get_user_by_session(session_token)
-    if not user_payload:
-        return JSONResponse(status_code=401, content={"authenticated": False, "user": None})
-
-    return {"authenticated": True, "user": user_payload}
 
 @app.get("/health", tags=["Health"])
 def health_check():

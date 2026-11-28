@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { sendDoctorRegistrationNotification } from "@/lib/emailService";
 
+const BACKEND_URL = process.env.BACKEND_API_URL || "https://healthcare-doctorconsultation.onrender.com/api/v1";
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
@@ -15,7 +17,37 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const result = callDbBridge("auth_register", [], body);
+    let result: any = null;
+
+    // 1. Try FastAPI backend over HTTP
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const apiRes = await fetch(`${BACKEND_URL}/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (apiRes.ok) {
+        result = await apiRes.json();
+      } else {
+        const errJson = await apiRes.json().catch(() => ({}));
+        return NextResponse.json(
+          { error: errJson.detail || "Registration failed. Please check your information and try again." },
+          { status: apiRes.status }
+        );
+      }
+    } catch (netErr: any) {
+      console.warn("[Register] FastAPI call timed out or unreachable, using local bridge fallback:", netErr.message);
+    }
+
+    // 2. Direct Python DB bridge fallback
+    if (!result) {
+      result = callDbBridge("auth_register", [], body);
+    }
 
     if (!result || result.error || !result.success) {
       return NextResponse.json(
@@ -68,7 +100,6 @@ export async function POST(request: NextRequest) {
         status: "pending_review",
         submittedAt: new Date().toISOString()
       }).catch((err) => {
-        // Non-fatal: Email failure must not undo or block successful doctor registration
         console.error("[auth_register] Non-fatal admin email dispatch failure:", err);
       });
     }

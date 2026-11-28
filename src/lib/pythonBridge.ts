@@ -1,6 +1,7 @@
 import path from "path";
 import fs from "fs";
 import { spawnSync } from "child_process";
+import { callDbBridge as dbBridgeCall } from "./dbBridge";
 
 let cachedPythonPath: string | null = null;
 
@@ -36,28 +37,4 @@ export function getPythonBinary(): string {
   return cachedPythonPath;
 }
 
-export function callDbBridge(action: string, args: string[] = [], stdinPayload?: any): any {
-  try {
-    const pythonBin = getPythonBinary();
-    const scriptPath = path.join(process.cwd(), "backend", "app", "services", "db_bridge.py");
-    const cmdArgs = [scriptPath, action, ...args];
-    const opts: any = {
-      encoding: "utf-8",
-      timeout: 10000,
-      maxBuffer: 10 * 1024 * 1024
-    };
-    if (stdinPayload !== undefined) {
-      opts.input = typeof stdinPayload === "string" ? stdinPayload : JSON.stringify(stdinPayload);
-    }
-    const result = spawnSync(pythonBin, cmdArgs, opts);
-    if (result.status === 0 && result.stdout) {
-      return JSON.parse(result.stdout.trim());
-    }
-    if (result.stderr) {
-      console.error(`db_bridge stderr (${action}):`, result.stderr);
-    }
-  } catch (err) {
-    console.error(`db_bridge ${action} execution error:`, err);
-  }
-  return null;
-}
+export const callDbBridge = dbBridgeCall;

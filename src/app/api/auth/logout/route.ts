@@ -2,13 +2,29 @@ import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { invalidateSession } from "@/lib/server-auth";
 
+const BACKEND_URL = process.env.BACKEND_API_URL || "https://healthcare-doctorconsultation.onrender.com/api/v1";
+
 export async function POST(request: NextRequest) {
   try {
     const sessionToken = request.cookies.get("mediverse_session")?.value;
 
     if (sessionToken) {
       invalidateSession(sessionToken);
-      callDbBridge("auth_logout", [sessionToken]);
+
+      // 1. Try FastAPI backend over HTTP
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 4000);
+        await fetch(`${BACKEND_URL}/auth/logout?token=${encodeURIComponent(sessionToken)}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${sessionToken}` },
+          signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+      } catch (_) {
+        // Fallback to local dbBridge
+        callDbBridge("auth_logout", [sessionToken]);
+      }
     }
 
     const response = NextResponse.json({ success: true, message: "Logged out successfully." });

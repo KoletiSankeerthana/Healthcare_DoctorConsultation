@@ -16,8 +16,75 @@ export interface AuthUser {
 // In-memory session cache (60s TTL) for high throughput
 const sessionCache = new Map<string, { user: AuthUser; expiresAt: number }>();
 
+const BACKEND_URL = process.env.BACKEND_API_URL || "https://healthcare-doctorconsultation.onrender.com/api/v1";
+
 export function invalidateSession(sessionToken: string) {
   sessionCache.delete(sessionToken);
+}
+
+/**
+ * Asynchronously validates session token against FastAPI backend (Render) or local fallback.
+ * Essential for Vercel deployment where child_process cannot run Python.
+ */
+export async function getAuthenticatedUserAsync(request: NextRequest): Promise<AuthUser | null> {
+  try {
+    let sessionToken = request.cookies.get("mediverse_session")?.value;
+    if (!sessionToken) {
+      const authHeader = request.headers.get("authorization");
+      if (authHeader && authHeader.startsWith("Bearer ")) {
+        sessionToken = authHeader.substring(7).trim();
+      }
+    }
+
+    if (!sessionToken) {
+      return null;
+    }
+
+    // 1. Check in-memory cache
+    const cached = sessionCache.get(sessionToken);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.user;
+    }
+
+    // 2. Fetch from FastAPI backend
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 6000);
+      const res = await fetch(`${BACKEND_URL}/auth/me?token=${encodeURIComponent(sessionToken)}`, {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.authenticated && data.user && data.user.id) {
+          sessionCache.set(sessionToken, {
+            user: data.user,
+            expiresAt: Date.now() + 60000
+          });
+          return data.user;
+        }
+      }
+    } catch (_) {
+      // Network timeout or offline, fall back to local bridge
+    }
+
+    // 3. Fallback to local dbBridge
+    const dbRes = callDbBridge<{ authenticated: boolean; user: AuthUser }>("auth_me", [sessionToken]);
+    if (dbRes && dbRes.authenticated && dbRes.user && dbRes.user.id) {
+      sessionCache.set(sessionToken, {
+        user: dbRes.user,
+        expiresAt: Date.now() + 60000
+      });
+      return dbRes.user;
+    }
+
+    sessionCache.delete(sessionToken);
+  } catch (err) {
+    console.error("[server-auth] Error in getAuthenticatedUserAsync:", err);
+  }
+  return null;
 }
 
 /**

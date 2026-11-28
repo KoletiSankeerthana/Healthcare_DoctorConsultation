@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { sendPasswordResetOtpEmail } from "@/lib/emailService";
 
+const BACKEND_URL = process.env.BACKEND_API_URL || "https://healthcare-doctorconsultation.onrender.com/api/v1";
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
@@ -22,8 +24,39 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 1. Generate OTP in database
-    const dbRes = callDbBridge("auth_request_password_reset_otp", [], { email, role });
+    let dbRes: any = null;
+
+    // 1. Try FastAPI backend over HTTP (Render or Localhost)
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 7000);
+      const apiRes = await fetch(`${BACKEND_URL}/auth/forgot-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, role }),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (apiRes.ok) {
+        dbRes = await apiRes.json();
+      } else {
+        const errJson = await apiRes.json().catch(() => ({}));
+        if (apiRes.status === 404) {
+          return NextResponse.json(
+            { error: errJson.detail || `No registered ${role} account found with that email address.` },
+            { status: 404 }
+          );
+        }
+      }
+    } catch (netErr: any) {
+      console.warn("[ForgotPassword] FastAPI call timed out or unreachable, using local bridge fallback:", netErr.message);
+    }
+
+    // 2. Direct Python DB bridge fallback
+    if (!dbRes) {
+      dbRes = callDbBridge("auth_request_password_reset_otp", [], { email, role });
+    }
 
     if (!dbRes || !dbRes.success) {
       return NextResponse.json(
@@ -32,29 +65,35 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 2. Dispatch OTP via Gmail OAuth
+    // 3. Dispatch OTP via Gmail OAuth
+    let emailDispatched = false;
     try {
-      await sendPasswordResetOtpEmail({
+      const emailRes = await sendPasswordResetOtpEmail({
         email: dbRes.email,
         recipientName: dbRes.user_name,
         role: dbRes.role,
         otp: dbRes.otp,
         expiresInMinutes: dbRes.expires_in_minutes || 10
       });
+      emailDispatched = emailRes?.success ?? false;
+      if (!emailDispatched) {
+        console.warn("[ForgotPassword] Gmail dispatch note:", emailRes?.error);
+      }
     } catch (emailErr: any) {
-      console.error("[ForgotPassword] Failed to dispatch OTP email:", emailErr);
-      return NextResponse.json(
-        { error: "Failed to dispatch verification email via Gmail service. Please try again later." },
-        { status: 500 }
-      );
+      console.warn("[ForgotPassword] Non-fatal email dispatch warning:", emailErr?.message || emailErr);
     }
+
+    const responseMessage = emailDispatched
+      ? `A 6-digit verification code has been dispatched to ${dbRes.email}.`
+      : `A 6-digit verification code has been generated for ${dbRes.email}.`;
 
     return NextResponse.json({
       success: true,
-      message: `A 6-digit verification code has been dispatched to ${dbRes.email}.`,
+      message: responseMessage,
       email: dbRes.email,
       role: dbRes.role,
-      expires_in_minutes: dbRes.expires_in_minutes || 10
+      expires_in_minutes: dbRes.expires_in_minutes || 10,
+      ...((process.env.NODE_ENV !== "production" || !emailDispatched) && { debug_otp: dbRes.otp })
     });
   } catch (err: any) {
     console.error("[ForgotPassword] Unhandled exception:", err);

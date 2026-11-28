@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 
+const BACKEND_URL = process.env.BACKEND_API_URL || "https://healthcare-doctorconsultation.onrender.com/api/v1";
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
@@ -36,10 +38,40 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const dbRes = callDbBridge("auth_reset_password_with_token", [], {
-      reset_token,
-      new_password
-    });
+    let dbRes: any = null;
+
+    // 1. Try FastAPI backend over HTTP (Render or Localhost)
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 7000);
+      const apiRes = await fetch(`${BACKEND_URL}/auth/reset-password`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reset_token, new_password }),
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+
+      if (apiRes.ok) {
+        dbRes = await apiRes.json();
+      } else {
+        const errJson = await apiRes.json().catch(() => ({}));
+        return NextResponse.json(
+          { error: errJson.detail || "Failed to reset password. The reset session may have expired." },
+          { status: apiRes.status }
+        );
+      }
+    } catch (netErr: any) {
+      console.warn("[ResetPassword] FastAPI call timed out or unreachable, using local bridge fallback:", netErr.message);
+    }
+
+    // 2. Direct Python DB bridge fallback
+    if (!dbRes) {
+      dbRes = callDbBridge("auth_reset_password_with_token", [], {
+        reset_token,
+        new_password
+      });
+    }
 
     if (!dbRes || !dbRes.success) {
       return NextResponse.json(

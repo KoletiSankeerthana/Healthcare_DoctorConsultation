@@ -69,3 +69,8 @@ scratch/
 .DS_Store
 Thumbs.db
 Desktop.ini
+backend/check_target_users.py 
+backend/inspect_apps.py 
+backend/inspect_doctors.py 
+backend/inspect_sankeerthana.py 
+backend/healthcare_records.db.backup_* 

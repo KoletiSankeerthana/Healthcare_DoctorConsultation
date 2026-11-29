@@ -139,7 +139,7 @@ export async function POST(request: NextRequest) {
         The password for your Healvia account (<strong>${user.email}</strong>) was successfully changed on <strong>${timestamp} (IST)</strong>.
       </p>
       <div style="background: #F1F7FC; border-radius: 12px; padding: 14px 16px; margin: 20px 0; font-size: 12px; color: #475569;">
-        <strong>Didn't make this change?</strong> If you did not authorize this password update, please reset your password immediately at <a href="${appUrl}/forgot-password" style="color: #258FE5; font-weight: 600;">${appUrl}/forgot-password</a> and contact our support team at <a href="mailto:care@healvia.com" style="color: #258FE5; font-weight: 600;">care@healvia.com</a>.
+        <strong>Didn't make this change?</strong> If you did not authorize this password update, please reset your password immediately at <a href="${appUrl}/forgot-password" style="color: #258FE5; font-weight: 600;">${appUrl}/forgot-password</a> and contact our support team at <a href="mailto:sankeerthanakoleti@gmail.com" style="color: #258FE5; font-weight: 600;">sankeerthanakoleti@gmail.com</a> or call 9182932559.
       </div>
       <p style="font-size: 12px; color: #64748B;">
         Thank you for helping us keep your health account secure.
@@ -159,7 +159,7 @@ export async function POST(request: NextRequest) {
         recipientName: user.full_name || "User",
         subject,
         htmlContent,
-        textContent: `Your Healvia password was successfully changed on ${timestamp} IST. If you did not make this change, please contact care@healvia.com immediately.`,
+        textContent: `Your Healvia password was successfully changed on ${timestamp} IST. If you did not make this change, please contact sankeerthanakoleti@gmail.com (Phone: 9182932559) immediately.`,
         idempotencyKey: `pwd-change-${user.id}-${Date.now().toString(36)}`
       }).catch((err: any) => console.error("[ChangePassword] Security email error:", err));
     } catch (e) {

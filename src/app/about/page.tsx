@@ -315,6 +315,30 @@ export default function AboutPage() {
         </div>
       </section>
 
+      {/* Merchant & Operator Governance Notice */}
+      <section className="py-12 bg-white border-t border-[#D5E4EF]">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="rounded-3xl bg-[#F0FDF4] border border-[#86EFAC] p-6 sm:p-8 space-y-3 text-left">
+            <div className="flex items-center gap-2 text-xs font-bold text-[#166534] uppercase tracking-wider">
+              <Building2 className="w-4 h-4 text-[#16A34A]" />
+              <span>Merchant Governance &amp; Operating Entity</span>
+            </div>
+            <p className="text-xs text-[#166534] leading-relaxed">
+              <strong>Healvia</strong> is operated and managed by registered legal merchant <strong>{BRAND.legalMerchantName}</strong>. All telemedicine scheduling, payment processing via Cashfree, and clinical directory services comply with Indian digital healthcare standards.
+            </p>
+            <div className="pt-2 flex flex-wrap items-center gap-4 text-xs font-medium text-[#166534]">
+              <span>Email: <a href={`mailto:${BRAND.registeredEmail}`} className="underline font-bold">{BRAND.registeredEmail}</a></span>
+              <span>•</span>
+              <span>Phone: <a href={`tel:${BRAND.registeredPhone}`} className="underline font-bold">+91 {BRAND.registeredPhone}</a></span>
+              <span>•</span>
+              <Link href="/contact" className="underline font-bold text-[#15803D]">
+                Visit Contact Desk &rarr;
+              </Link>
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Call to Action Bar */}
       <section className="py-16 bg-[#F5F9FC] border-t border-[#D5E4EF]">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center space-y-6">

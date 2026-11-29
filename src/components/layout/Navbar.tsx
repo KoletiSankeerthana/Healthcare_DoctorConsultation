@@ -134,21 +134,24 @@ export const Navbar: React.FC = () => {
         featureName: "AI Health Assistant & Clinical Triage",
       },
       { label: "About", href: "/about", protected: false },
+      { label: "Contact Us", href: "/contact", protected: false },
     ],
     doctor: [
       // Minimal navigation for doctors (core links only)
       { label: "Doctor Dashboard", href: "/doctor/dashboard", protected: true },
       { label: "My Availability Calendar", href: "/doctor/availability", protected: true },
       { label: "My Appointments", href: "/doctor/appointments", protected: true },
+      { label: "Contact Support", href: "/contact", protected: false },
     ],
     admin: [
       { label: "Admin Dashboard", href: "/admin/dashboard", protected: true },
       { label: "Doctor Management", href: "/admin/doctors", protected: true },
       { label: "Patient Management", href: "/admin/patients", protected: true },
+      { label: "Contact Support", href: "/contact", protected: false },
     ],
   };
 
-  const currentNavLinks: NavLinkItem[] = user?.role ? roleNavLinks[user.role] ?? [] : [];
+  const currentNavLinks: NavLinkItem[] = user?.role ? (roleNavLinks[user.role] ?? roleNavLinks.patient) : roleNavLinks.patient;
 
 
   // Universal Role Portal links inside the Portals dropdown

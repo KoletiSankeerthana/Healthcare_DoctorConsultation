@@ -381,7 +381,7 @@ export async function sendAppointmentConfirmationEmails(
       </div>
 
       <p style="font-size: 12px; color: #64748B; margin-top: 24px;">
-        For support or rescheduling inquiries, contact our clinical care desk at care@healvia.com.
+        For support or rescheduling inquiries, contact our clinical care desk at sankeerthanakoleti@gmail.com (Phone: 9182932559).
       </p>
     </div>
     <div class="footer">
@@ -901,7 +901,7 @@ export async function sendDoctorApprovalNotification(
     </div>
     <div class="footer">
       Healvia Healthcare Platform &bull; Clinical Governance & Practitioner Portal<br>
-      Automated credential approval confirmation. For assistance, reach out to care@healvia.com.
+      Automated credential approval confirmation. For assistance, reach out to sankeerthanakoleti@gmail.com (Phone: 9182932559).
     </div>
   </div>
 </body>
@@ -1033,7 +1033,7 @@ export async function sendDoctorRejectionNotification(
 
       <div class="section-title">Next Steps & Reapplication</div>
       <div class="guidance-box">
-        Please review the reason stated above. If the rejection was due to missing, expired, or unreadable documentation, you are encouraged to update your documents or reapply with verified credentials. For clarification or dispute resolution, our administrative compliance team is available at <a href="mailto:care@healvia.com" style="color: #258FE5; font-weight: 600;">care@healvia.com</a>.
+        Please review the reason stated above. If the rejection was due to missing, expired, or unreadable documentation, you are encouraged to update your documents or reapply with verified credentials. For clarification or dispute resolution, our administrative compliance team is available at <a href="mailto:sankeerthanakoleti@gmail.com" style="color: #258FE5; font-weight: 600;">sankeerthanakoleti@gmail.com</a> (Phone: 9182932559).
       </div>
 
       <div class="cta-container">
@@ -1044,7 +1044,7 @@ export async function sendDoctorRejectionNotification(
     </div>
     <div class="footer">
       Healvia Healthcare Platform &bull; Clinical Governance & Compliance<br>
-      Statutory review record. If you have questions regarding council guidelines, contact care@healvia.com.
+      Statutory review record. If you have questions regarding council guidelines, contact sankeerthanakoleti@gmail.com (Phone: 9182932559).
     </div>
   </div>
 </body>
@@ -1069,7 +1069,7 @@ Reason for Rejection:
 ${payload.rejectionReason}
 
 Guidance:
-Please review the reason specified above. You may address the highlighted issue and reapply with corrected documentation, or reach out to our compliance team at care@healvia.com.
+Please review the reason specified above. You may address the highlighted issue and reapply with corrected documentation, or reach out to our compliance team at sankeerthanakoleti@gmail.com (Phone: 9182932559).
 
 Practitioner Portal:
 ${appUrl}/login?role=doctor
@@ -1161,7 +1161,7 @@ export async function sendPasswordResetOtpEmail(
       </div>
 
       <p style="font-size: 12px; color: #64748B; margin-top: 24px;">
-        For assistance, contact Healvia support at <a href="mailto:care@healvia.com" style="color: #258FE5; font-weight: 600; text-decoration: none;">care@healvia.com</a>.
+        For assistance, contact Healvia support at <a href="mailto:sankeerthanakoleti@gmail.com" style="color: #258FE5; font-weight: 600; text-decoration: none;">sankeerthanakoleti@gmail.com</a> (Phone: 9182932559).
       </p>
     </div>
     <div class="footer">
@@ -1187,7 +1187,7 @@ This code is valid for ${expiresMin} minutes.
 Security Notice: If you did not request this verification code, please disregard this message. Your account remains completely secure.
 
 Healvia Healthcare Platform
-Support: care@healvia.com
+Support: sankeerthanakoleti@gmail.com | Phone: 9182932559
 `;
 
   return sendNotificationEmail({

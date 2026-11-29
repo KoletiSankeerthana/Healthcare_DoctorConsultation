@@ -853,10 +853,10 @@ function CheckoutContent() {
               <div className="space-y-2 pt-2 text-[11px] text-[#526A82]">
                 <div className="flex items-center gap-2 justify-center">
                   <ShieldCheck className="w-4 h-4 text-[#20B8AD]" />
-                  <span>Razorpay PCI-DSS Level 1 Compliant</span>
+                  <span>Cashfree PCI-DSS Certified &amp; 256-Bit SSL Encrypted</span>
                 </div>
-                <p className="text-center text-[10px] text-[#94A3B8]">
-                  By proceeding, you authorize Healvia to process this payment for the scheduled consultation. Full refund available up to 24 hours prior to appointment time.
+                <p className="text-center text-[10px] text-[#94A3B8] leading-relaxed">
+                  By proceeding, you authorize Healvia (operated by {BRAND.legalMerchantName}) to process this booking. View our <Link href="/terms" className="underline text-[#258FE5] hover:text-[#123D68]" target="_blank">Terms</Link> &amp; <Link href="/privacy" className="underline text-[#258FE5] hover:text-[#123D68]" target="_blank">Privacy Policy</Link>. Need help? Contact <a href={`mailto:${BRAND.registeredEmail}`} className="underline text-[#258FE5]">{BRAND.registeredEmail}</a>.
                 </p>
               </div>
             </div>

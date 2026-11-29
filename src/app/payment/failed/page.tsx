@@ -105,9 +105,9 @@ function PaymentFailedContent() {
           </div>
 
           {/* Help notice */}
-          <div className="pt-2 text-[11px] text-[#94A3B8] flex items-center justify-center gap-1.5">
-            <HelpCircle className="w-3.5 h-3.5" />
-            <span>Need assistance? Contact care@healvia.com</span>
+          <div className="pt-2 text-[11px] text-[#94A3B8] flex items-center justify-center gap-1.5 text-center flex-wrap">
+            <HelpCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>Need assistance? Contact sankeerthanakoleti@gmail.com | Phone: 9182932559</span>
           </div>
         </div>
       </div>

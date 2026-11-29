@@ -30,8 +30,10 @@ export async function POST(request: NextRequest) {
     const response = NextResponse.json({ success: true, message: "Logged out successfully." });
     response.cookies.delete("mediverse_session");
     response.cookies.delete("mediverse_role");
+    response.cookies.delete("mediverse_auth");
     response.cookies.set("mediverse_session", "", { path: "/", maxAge: 0, expires: new Date(0) });
     response.cookies.set("mediverse_role", "", { path: "/", maxAge: 0, expires: new Date(0) });
+    response.cookies.set("mediverse_auth", "", { path: "/", maxAge: 0, expires: new Date(0) });
     return response;
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });

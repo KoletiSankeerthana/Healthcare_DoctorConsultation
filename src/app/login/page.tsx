@@ -7,6 +7,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { BRAND } from "@/lib/brand";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { useAuth } from "@/contexts/AuthContext";
 import {
   Eye,
   EyeOff,
@@ -22,6 +23,7 @@ import {
 function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { login: authLogin } = useAuth();
   const initialRole = (searchParams.get("role") as "patient" | "doctor" | "admin") || "patient";
   const redirectTarget = searchParams.get("redirect") || "";
 
@@ -33,7 +35,7 @@ function LoginForm() {
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
 
-  const handleDemoSelect = (selectedRole: "patient" | "doctor" | "admin", doctorType?: "venkatesh" | "arvind" | "sankeerthana") => {
+  const handleDemoSelect = (selectedRole: "patient" | "doctor" | "admin", doctorType?: "venkatesh" | "ram" | "sankeerthana") => {
     setRole(selectedRole);
     setError("");
     if (selectedRole === "patient") {
@@ -43,10 +45,12 @@ function LoginForm() {
       if (doctorType === "sankeerthana") {
         setIdentifier("koletisankeerthana@gmail.com");
         setPassword("DoctorPassword@123");
-      } else if (doctorType === "arvind") {
-        setIdentifier("dr.arvind@apexheart.in");
+      } else if (doctorType === "ram") {
+        // Dr. Ram – active doctor account
+        setIdentifier("dr.ram@example.com");
         setPassword("DoctorPassword@123");
       } else {
+        // venkatesh (default)
         setIdentifier("dr.venkatesh@mediverse.in");
         setPassword("DoctorPassword@123");
       }
@@ -93,25 +97,29 @@ function LoginForm() {
 
       setSuccessMsg(data.message || "Authentication successful. Directing to your workspace...");
 
-      try {
-        if (data.user) {
-          localStorage.setItem("mediverse_auth_user", JSON.stringify(data.user));
-        }
-        if (data.session_token) {
-          localStorage.setItem("mediverse_session_token", data.session_token);
-        }
-      } catch (e) {}
-
-      // Determine target destination
+      // Determine target destination before updating context
       const destination = redirectTarget || data.redirect_url || (
         data.user.role === "doctor" ? "/doctor/dashboard" :
         data.user.role === "admin" ? "/admin/dashboard" : "/patient/dashboard"
       );
 
+      // CRITICAL: Update AuthContext immediately so all components see the new user
+      // without requiring a browser refresh. Store in localStorage as backup.
+      const userData = data.user;
+      try {
+        localStorage.setItem("mediverse_auth_user", JSON.stringify(userData));
+        if (data.session_token) {
+          localStorage.setItem("mediverse_session_token", data.session_token);
+        }
+      } catch (e) {}
+
+      // Update global auth context state synchronously — this rerenders Navbar/dashboards
+      authLogin(userData);
+
+      // Navigate to the correct dashboard immediately
       setTimeout(() => {
         router.push(destination);
-        router.refresh();
-      }, 400);
+      }, 350);
     } catch (err: any) {
       setError(err.message || "Network error. Please try again.");
       setIsLoading(false);
@@ -235,14 +243,14 @@ function LoginForm() {
               </button>
               <button
                 type="button"
-                onClick={() => handleDemoSelect("doctor", "arvind")}
+                onClick={() => handleDemoSelect("doctor", "ram")}
                 className={`py-1.5 px-2 rounded-lg text-[11px] font-medium border text-center transition-all ${
-                  role === "doctor" && identifier === "dr.arvind@apexheart.in"
+                  role === "doctor" && identifier === "dr.ram@example.com"
                     ? "bg-[#258FE5] text-white border-[#258FE5]"
                     : "bg-white text-[#163B63] border-[#D5E4EF] hover:bg-[#EAF5FC]"
                 }`}
               >
-                Dr. Arvind (Cardiology)
+                Dr. Ram (General Medicine)
               </button>
               <button
                 type="button"

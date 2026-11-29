@@ -165,11 +165,11 @@ function CheckoutContent() {
   }, [doctorId]);
 
   // Financial calculations
-  const unitPrice = doctor?.consultationFee || 1200;
+  const unitPrice = doctor?.consultationFee || 500;
   const subtotal = unitPrice;
-  const taxRate = 0.18; // 18% GST
-  const taxAmount = Math.round(subtotal * taxRate * 100) / 100;
-  const totalAmount = Math.max(Math.round((subtotal + taxAmount - discountAmount) * 100) / 100, 1);
+  const platformFee = 10; // Healvia Platform Convenience Fee (default Rs 10)
+  const taxAmount = 0; // 0% tax (GST removed per policy)
+  const totalAmount = Math.max(Math.round((subtotal + platformFee - discountAmount) * 100) / 100, 1);
 
   const handleApplyCoupon = (e: React.FormEvent) => {
     e.preventDefault();
@@ -752,15 +752,15 @@ function CheckoutContent() {
                   <span className="font-semibold text-[#163B63]">1</span>
                 </div>
                 <div className="flex justify-between items-center text-[#475569]">
-                  <span>Subtotal</span>
+                  <span>Doctor Consultation Fee</span>
                   <span className="font-semibold text-[#163B63]">{formatINR(subtotal)}</span>
                 </div>
                 <div className="flex justify-between items-center text-[#475569]">
                   <span className="flex items-center gap-1">
-                    Applicable GST (18%)
+                    Healvia Platform Convenience Fee
                     <Info className="w-3 h-3 text-[#94A3B8]" />
                   </span>
-                  <span className="font-semibold text-[#163B63]">{formatINR(taxAmount)}</span>
+                  <span className="font-semibold text-[#163B63]">{formatINR(platformFee)}</span>
                 </div>
                 {discountAmount > 0 && (
                   <div className="flex justify-between items-center text-[#20B8AD] font-medium">
@@ -815,7 +815,7 @@ function CheckoutContent() {
               <div className="pt-2 border-t border-[#F1F5F9] flex items-baseline justify-between">
                 <div>
                   <span className="text-xs text-[#526A82]">Final Payable Amount</span>
-                  <p className="text-[11px] text-[#94A3B8]">Inclusive of all applicable taxes</p>
+                  <p className="text-[11px] text-[#94A3B8]">Transparent pricing (No hidden taxes or extra charges)</p>
                 </div>
                 <div className="text-right">
                   <span className="text-2xl font-serif text-[#163B63] font-bold">

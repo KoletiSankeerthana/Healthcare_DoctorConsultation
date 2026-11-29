@@ -222,6 +222,9 @@ class Settings(BaseSettings):
         ) else "SANDBOX"
     )
     CASHFREE_API_VERSION: str = (os.getenv("CASHFREE_API_VERSION", "") or "2023-08-01").strip()
+    
+    # Healvia Platform Convenience Fee (Default Rs 10.0, adjustable to 5.0, 10.0, or 15.0)
+    HEALVIA_PLATFORM_FEE: float = float(os.getenv("HEALVIA_PLATFORM_FEE", os.getenv("PLATFORM_FEE", "10.0")))
 
 
     class Config:

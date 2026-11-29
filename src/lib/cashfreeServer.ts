@@ -104,7 +104,7 @@ export async function createCashfreeOrderDirect(
     order_amount: Math.round(params.amount * 100) / 100,
     order_currency: params.currency || "INR",
     customer_details: {
-      customer_id: (params.customerId || "cust_healvia_patient").slice(0, 50),
+      customer_id: (params.customerId || "cust_healvia_patient").replace(/[^a-zA-Z0-9_]/g, "_").slice(0, 50),
       customer_name: (params.customerName || "Patient").slice(0, 100),
       customer_email: (params.customerEmail || "patient@healvia.org").slice(0, 100),
       customer_phone: phone

@@ -133,7 +133,9 @@ def get_payment_diagnostics() -> Dict[str, Any]:
         "secret_key_length": len(sec),
         "secret_key_prefix": sec[:12] + "..." if len(sec) >= 12 else "[NONE]",
         "api_version": headers.get("x-api-version", "2023-08-01"),
-        "backend_deployment_version": "2026.11.29-prod-v2"
+        "platform_fee": get_platform_fee(),
+        "gst_tax_rate": 0.0,
+        "backend_deployment_version": "2026.11.29-prod-v3"
     }
 
 
@@ -153,6 +155,27 @@ def get_payment_mode() -> str:
             logger.warning("[Security] PAYMENT_MODE=mock is strictly prohibited in production. Enforcing 'cashfree'.")
         return "cashfree"
     return configured_mode if configured_mode in ["mock", "cashfree"] else "cashfree"
+
+
+def get_platform_fee() -> float:
+    """
+    Returns the configurable Healvia platform convenience fee.
+    Default: 10.0 INR.
+    Configurable via HEALVIA_PLATFORM_FEE or PLATFORM_FEE environment variables.
+    Supports adjustable fee amounts such as ₹5, ₹10, or ₹15.
+    """
+    raw_fee = os.getenv("HEALVIA_PLATFORM_FEE", os.getenv("PLATFORM_FEE", ""))
+    if raw_fee and raw_fee.strip():
+        try:
+            val = float(raw_fee.strip())
+            if val in (5.0, 10.0, 15.0):
+                return val
+            if val >= 0:
+                return val
+            return 10.0
+        except (ValueError, TypeError):
+            return 10.0
+    return getattr(settings, "HEALVIA_PLATFORM_FEE", 10.0)
 
 
 # =============================================================================
@@ -455,9 +478,12 @@ def create_payment_order(
 
         subtotal = round(sum(i.get("subtotal", i.get("unit_price", 0)) for i in items), 2)
 
-        # Taxes: 18% GST standard on telehealth / platform services
-        tax_rate = 0.18
-        tax_amount = round(subtotal * tax_rate, 2)
+        # Taxes: Automatic 18% GST calculation removed per policy (0% tax)
+        tax_rate = 0.0
+        tax_amount = 0.0
+
+        # Platform Convenience Fee: Configurable (default Rs 10, supports 5, 10, 15)
+        platform_fee = get_platform_fee()
 
         # Discounts: Optional validated promo code discount
         discount_code = (payload.get("coupon_code") or "").strip().upper()
@@ -467,7 +493,8 @@ def create_payment_order(
         elif discount_code in ("HEALTHFIRST", "FIRSTFREE"):
             discount_amount = min(subtotal, 100.0) # Flat Rs 100 off
 
-        total_amount = round(max(subtotal + tax_amount - discount_amount, 1.0), 2)
+        # Total Payable Amount: Doctor Subtotal + Platform Fee - Discounts
+        total_amount = round(max(subtotal + platform_fee - discount_amount, 1.0), 2)
         amount_paise = int(round(total_amount * 100))
 
         # 2. Generate Unique Order Identifiers
@@ -480,6 +507,12 @@ def create_payment_order(
         payment_mode = get_payment_mode()
 
         # 4. Create Internal Order Record
+        if metadata is None:
+            metadata = {}
+        metadata["subtotal"] = subtotal
+        metadata["platform_fee"] = platform_fee
+        metadata["total_amount"] = total_amount
+
         order = Order(
             id=f"ord-{uuid.uuid4().hex[:12]}",
             order_reference=order_ref,
@@ -539,7 +572,10 @@ def create_payment_order(
             "order_reference": order_ref,
             "user_id": user_id,
             "service_type": service_type,
-            "payment_mode": payment_mode
+            "payment_mode": payment_mode,
+            "subtotal": subtotal,
+            "platform_fee": platform_fee,
+            "total_amount": total_amount
         }
         if doctor_id:
             notes["doctor_id"] = doctor_id
@@ -555,7 +591,7 @@ def create_payment_order(
                 currency="INR",
                 customer_details=customer_details,
                 order_meta=order_meta,
-                order_note=f"Consultation Booking {order_ref}"
+                order_note=f"Healvia Consultation {order_ref} (Fee: Rs {subtotal} + Platform: Rs {platform_fee})"
             )
             payment_session_id = cf_order_res.get("payment_session_id")
             if not payment_session_id:
@@ -612,6 +648,7 @@ def create_payment_order(
             "breakdown": {
                 "items": items,
                 "subtotal": subtotal,
+                "platform_fee": platform_fee,
                 "tax_rate": tax_rate,
                 "tax_amount": tax_amount,
                 "discount_amount": discount_amount,
@@ -792,6 +829,27 @@ def verify_and_confirm_payment(
         order_status = (cf_order_data.get("order_status") or "").upper()
 
         if order_status == "PAID":
+            # Security & Integrity Check: Ensure gateway order amount matches internal order amount
+            gateway_amount = cf_order_data.get("order_amount")
+            if gateway_amount is not None:
+                try:
+                    g_val = float(gateway_amount)
+                    if abs(g_val - float(order.total_amount)) > 0.01:
+                        logger.error(f"[Payment Verification] Amount mismatch! Cashfree order_amount={g_val}, expected order.total_amount={order.total_amount}")
+                        payment.payment_status = "FAILED"
+                        payment.failure_reason = f"Payment amount mismatch: gateway reported Rs {g_val}, but expected Rs {order.total_amount}."
+                        payment.updated_at = datetime.utcnow()
+                        order.payment_status = "FAILED"
+                        order.updated_at = datetime.utcnow()
+                        db.commit()
+                        return {
+                            "success": False,
+                            "error": f"Payment amount mismatch: gateway received Rs {g_val}, but expected Rs {order.total_amount}.",
+                            "status": "FAILED"
+                        }
+                except (ValueError, TypeError):
+                    pass
+
             is_verified_paid = True
             # Fetch payment details from Cashfree
             payments_list = get_cashfree_payments_api(active_cf_order_id)
@@ -943,6 +1001,20 @@ def process_webhook_event(
 
         # 3. State Machine Transitions based on Event Type
         if event_type in ("PAYMENT_SUCCESS_WEBHOOK", "payment.captured", "order.paid"):
+            # Security verification: Ensure webhook payment amount matches order total amount
+            webhook_amount = payment_entity.get("payment_amount") or order_entity.get("order_amount")
+            if webhook_amount is not None and order:
+                try:
+                    w_val = float(webhook_amount)
+                    if abs(w_val - float(order.total_amount)) > 0.01:
+                        logger.error(f"[Webhook] Payment amount mismatch: received Rs {w_val}, expected Rs {order.total_amount}")
+                        payment.payment_status = "FAILED"
+                        payment.failure_reason = f"Payment amount mismatch in webhook: received Rs {w_val}, expected Rs {order.total_amount}"
+                        db.commit()
+                        return {"success": False, "error": "Payment amount mismatch"}
+                except (ValueError, TypeError):
+                    pass
+
             payment.payment_status = "SUCCESS"
             payment.signature_verified = True
             if cf_payment_id:

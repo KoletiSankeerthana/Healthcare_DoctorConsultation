@@ -69,6 +69,27 @@ def setup_database():
         )
         db.add(doc)
 
+    # Ensure 500 INR test doctor exists
+    doc500 = db.query(DoctorProfile).filter_by(id="doc-test-500").first()
+    if not doc500:
+        doc500 = DoctorProfile(
+            id="doc-test-500",
+            name="Dr. Sankeerthana",
+            title="Senior Physician & Telehealth Specialist",
+            specialty="General Physician",
+            specialty_slug="general-physician",
+            qualifications=["MBBS", "MD"],
+            consultation_types=["online", "in-person"],
+            languages=["English", "Telugu", "Hindi"],
+            consultation_fee=500.0,
+            verified=True,
+            clinic_name="Healvia Central Hospital"
+        )
+        db.add(doc500)
+    else:
+        doc500.consultation_fee = 500.0
+        doc500.verified = True
+
     db.commit()
     db.close()
 
@@ -89,9 +110,16 @@ def test_1_create_payment_order_with_server_calculation():
     assert "cf_order_id" in res
     assert "payment_session_id" in res
     assert res["payment_session_id"] is not None
-    assert res["amount"] == 810.0  # 750 + 135 (18% GST) - 75 (10% discount)
-    assert res["amount_paise"] == 81000
+    # Doctor fee: 750 + Platform fee: 10 - 10% coupon (75) = 685.0 (0% GST)
+    assert res["amount"] == 685.0
+    assert res["amount_paise"] == 68500
     assert res["currency"] == "INR"
+    assert res["breakdown"]["subtotal"] == 750.0
+    assert res["breakdown"]["platform_fee"] == 10.0
+    assert res["breakdown"]["tax_rate"] == 0.0
+    assert res["breakdown"]["tax_amount"] == 0.0
+    assert res["breakdown"]["discount_amount"] == 75.0
+    assert res["breakdown"]["total_amount"] == 685.0
 
     # Verify DB records
     db = SessionLocal()
@@ -145,7 +173,7 @@ def test_2_successful_payment_verification_and_booking():
     # Verify using Cashfree verification flow (with gateway mock returning PAID)
     with patch("backend.app.services.payment_service.get_cashfree_order_api") as mock_order, \
          patch("backend.app.services.payment_service.get_cashfree_payments_api") as mock_payments:
-        mock_order.return_value = {"order_id": cf_order_id, "order_status": "PAID"}
+        mock_order.return_value = {"order_id": cf_order_id, "order_status": "PAID", "order_amount": order_res["amount"]}
         mock_payments.return_value = [{"cf_payment_id": cf_payment_id, "payment_status": "SUCCESS", "payment_group": "upi"}]
 
         verify_res = verify_and_confirm_payment(
@@ -215,7 +243,7 @@ def test_4_payment_verification_idempotency():
     # First verification with gateway confirmation
     with patch("backend.app.services.payment_service.get_cashfree_order_api") as mock_order, \
          patch("backend.app.services.payment_service.get_cashfree_payments_api") as mock_payments:
-        mock_order.return_value = {"order_id": cf_order_id, "order_status": "PAID"}
+        mock_order.return_value = {"order_id": cf_order_id, "order_status": "PAID", "order_amount": order_res["amount"]}
         mock_payments.return_value = [{"cf_payment_id": cf_payment_id, "payment_status": "SUCCESS"}]
 
         res1 = verify_and_confirm_payment("usr-test-patient-1", payload)
@@ -244,13 +272,13 @@ def test_5_cashfree_webhook_signature_verification_and_event():
         "data": {
             "order": {
                 "order_id": cf_order_id,
-                "order_amount": 900.0,
+                "order_amount": order_res["amount"],
                 "order_currency": "INR"
             },
             "payment": {
                 "cf_payment_id": cf_payment_id,
                 "payment_status": "SUCCESS",
-                "payment_amount": 900.0,
+                "payment_amount": order_res["amount"],
                 "payment_currency": "INR",
                 "payment_group": "upi"
             }
@@ -344,7 +372,7 @@ def test_8_authorized_refund_flow():
 
     with patch("backend.app.services.payment_service.get_cashfree_order_api") as mock_order, \
          patch("backend.app.services.payment_service.get_cashfree_payments_api") as mock_payments:
-        mock_order.return_value = {"order_id": cf_order_id, "order_status": "PAID"}
+        mock_order.return_value = {"order_id": cf_order_id, "order_status": "PAID", "order_amount": order_res["amount"]}
         mock_payments.return_value = [{"cf_payment_id": cf_payment_id, "payment_status": "SUCCESS"}]
 
         verify_and_confirm_payment("usr-test-patient-1", {
@@ -453,5 +481,121 @@ def test_11_expired_order_transitions_to_failed():
 
     db = SessionLocal()
     payment = db.query(Payment).filter_by(id=order_res["payment_id"]).first()
+    assert payment.payment_status == "FAILED"
+    db.close()
+
+
+def test_12_pricing_calculation_500_consultation_plus_10_platform_equals_510():
+    """
+    Scenario 12: Verify transparent pricing without 18% GST:
+    Doctor consultation fee: Rs 500
+    Platform convenience fee: Rs 10
+    Final payable amount: Rs 510
+    Cashfree order amount: Rs 510
+    """
+    import os
+    with patch.dict(os.environ, {"HEALVIA_PLATFORM_FEE": "10.0"}):
+        order_res = create_payment_order(
+            user_id="usr-test-patient-1",
+            payload={
+                "service_type": "doctor_consultation",
+                "doctor_id": "doc-test-500"
+            }
+        )
+
+        assert order_res["success"] is True
+        assert order_res["amount"] == 510.0
+        assert order_res["amount_paise"] == 51000
+        assert order_res["currency"] == "INR"
+
+        breakdown = order_res["breakdown"]
+        assert breakdown["subtotal"] == 500.0
+        assert breakdown["platform_fee"] == 10.0
+        assert breakdown["tax_rate"] == 0.0
+        assert breakdown["tax_amount"] == 0.0
+        assert breakdown["discount_amount"] == 0.0
+        assert breakdown["total_amount"] == 510.0
+
+        # Verify DB order record matches exactly
+        db = SessionLocal()
+        order = db.query(Order).filter_by(id=order_res["order_id"]).first()
+        assert order is not None
+        assert order.subtotal == 500.0
+        assert order.tax_rate == 0.0
+        assert order.tax_amount == 0.0
+        assert order.total_amount == 510.0
+        assert order.metadata_json.get("platform_fee") == 10.0
+        db.close()
+
+
+def test_13_configurable_platform_fees_5_10_15():
+    """
+    Scenario 13: Verify platform fee is dynamically configurable to Rs 5, Rs 10, or Rs 15.
+    Preserves doctor-specific fee (Rs 500) and adds configured fee.
+    """
+    import os
+
+    # Tier A: Rs 5 platform fee
+    with patch.dict(os.environ, {"HEALVIA_PLATFORM_FEE": "5.0"}):
+        res5 = create_payment_order("usr-test-patient-1", {"doctor_id": "doc-test-500"})
+        assert res5["amount"] == 505.0
+        assert res5["breakdown"]["platform_fee"] == 5.0
+        assert res5["breakdown"]["total_amount"] == 505.0
+
+    # Tier B: Rs 10 platform fee (default)
+    with patch.dict(os.environ, {"HEALVIA_PLATFORM_FEE": "10.0"}):
+        res10 = create_payment_order("usr-test-patient-1", {"doctor_id": "doc-test-500"})
+        assert res10["amount"] == 510.0
+        assert res10["breakdown"]["platform_fee"] == 10.0
+        assert res10["breakdown"]["total_amount"] == 510.0
+
+    # Tier C: Rs 15 platform fee
+    with patch.dict(os.environ, {"HEALVIA_PLATFORM_FEE": "15.0"}):
+        res15 = create_payment_order("usr-test-patient-1", {"doctor_id": "doc-test-500"})
+        assert res15["amount"] == 515.0
+        assert res15["breakdown"]["platform_fee"] == 15.0
+        assert res15["breakdown"]["total_amount"] == 515.0
+
+
+def test_14_payment_verification_fails_on_amount_mismatch():
+    """
+    Scenario 14: Payment verification must fail if Cashfree reported amount
+    does not match the expected server-calculated order amount.
+    """
+    order_res = create_payment_order(
+        user_id="usr-test-patient-1",
+        payload={"doctor_id": "doc-test-500"}
+    )
+    # Expected amount is 510.0
+    assert order_res["amount"] == 510.0
+    cf_order_id = order_res["cf_order_id"]
+    cf_payment_id = f"cf_test_pay_{uuid.uuid4().hex[:10]}"
+
+    with patch("backend.app.services.payment_service.get_cashfree_order_api") as mock_order:
+        # Gateway returns 500.0 (mismatch by 10 INR)
+        mock_order.return_value = {
+            "order_id": cf_order_id,
+            "order_status": "PAID",
+            "order_amount": 500.0
+        }
+
+        res = verify_and_confirm_payment(
+            user_id="usr-test-patient-1",
+            payload={
+                "order_id": order_res["order_id"],
+                "cf_order_id": cf_order_id,
+                "cf_payment_id": cf_payment_id
+            }
+        )
+
+        assert res["success"] is False
+        assert res["status"] == "FAILED"
+        assert "mismatch" in res["error"].lower()
+
+    # Verify order and payment were marked as FAILED in database
+    db = SessionLocal()
+    order = db.query(Order).filter_by(id=order_res["order_id"]).first()
+    payment = db.query(Payment).filter_by(id=order_res["payment_id"]).first()
+    assert order.payment_status == "FAILED"
     assert payment.payment_status == "FAILED"
     db.close()

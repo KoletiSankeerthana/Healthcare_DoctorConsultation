@@ -73,7 +73,8 @@ export async function POST(request: NextRequest) {
 
     // Pricing calculation
     const rawFee = typeof payload.amount === "number" && payload.amount > 0 ? payload.amount : 500.0;
-    const totalAmount = Math.max(round2(rawFee), 1.0);
+    const platformFee = getPlatformFee();
+    const totalAmount = Math.max(round2(rawFee + platformFee), 1.0);
 
     const directResult = await createCashfreeOrderDirect({
       orderId: cfOrderId,
@@ -83,7 +84,7 @@ export async function POST(request: NextRequest) {
       customerName: payload.patient_name,
       customerEmail: payload.patient_email,
       customerPhone: payload.patient_phone,
-      orderNote: `Healvia Consultation ${orderRef}`
+      orderNote: `Healvia Consultation ${orderRef} (Fee: Rs ${rawFee} + Platform: Rs ${platformFee})`
     });
 
     if (directResult.success && directResult.paymentSessionId) {
@@ -103,6 +104,14 @@ export async function POST(request: NextRequest) {
           currency: "INR",
           cashfree_environment: cashfreeEnv,
           message: "Cashfree payment order initialized.",
+          breakdown: {
+            subtotal: rawFee,
+            platform_fee: platformFee,
+            tax_rate: 0.0,
+            tax_amount: 0.0,
+            discount_amount: 0.0,
+            total_amount: totalAmount
+          },
           customer_details: {
             customer_id: user.id,
             customer_name: payload.patient_name,
@@ -114,8 +123,13 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    console.error("[Payment API] Direct Cashfree order creation also failed:", directResult.error, directResult.raw);
     return NextResponse.json(
-      { error: directResult.error || "Unable to initialize Cashfree payment order on gateway." },
+      {
+        success: false,
+        error: directResult.error || "Unable to initialize Cashfree payment order on gateway.",
+        details: directResult.raw
+      },
       { status: 400 }
     );
   } catch (err: any) {
@@ -129,4 +143,14 @@ export async function POST(request: NextRequest) {
 
 function round2(num: number): number {
   return Math.round(num * 100) / 100;
+}
+
+function getPlatformFee(): number {
+  const envFee = process.env.HEALVIA_PLATFORM_FEE || process.env.PLATFORM_FEE;
+  if (envFee && envFee.trim()) {
+    const parsed = parseFloat(envFee.trim());
+    if (parsed === 5 || parsed === 10 || parsed === 15) return parsed;
+    if (!isNaN(parsed) && parsed >= 0) return parsed;
+  }
+  return 10.0;
 }

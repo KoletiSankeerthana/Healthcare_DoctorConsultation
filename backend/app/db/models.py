@@ -1072,7 +1072,7 @@ class Order(Base):
     service_type = Column(String(64), default="doctor_consultation")
     items = Column(JSON, nullable=False, default=list) # [{ name, description, unit_price, quantity, subtotal, tax_amount }]
     subtotal = Column(Float, nullable=False, default=0.0)
-    tax_rate = Column(Float, default=0.18) # 18% GST standard
+    tax_rate = Column(Float, default=0.0) # 0% tax (GST removed per policy)
     tax_amount = Column(Float, default=0.0)
     discount_amount = Column(Float, default=0.0)
     total_amount = Column(Float, nullable=False, default=0.0)
@@ -1101,6 +1101,8 @@ class Order(Base):
             "serviceType": self.service_type,
             "items": self.items or [],
             "subtotal": self.subtotal,
+            "platform_fee": (self.metadata_json or {}).get("platform_fee", 10.0),
+            "platformFee": (self.metadata_json or {}).get("platform_fee", 10.0),
             "tax_rate": self.tax_rate,
             "tax_amount": self.tax_amount,
             "discount_amount": self.discount_amount,

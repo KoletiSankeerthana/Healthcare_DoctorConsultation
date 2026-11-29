@@ -185,7 +185,7 @@ export default function PaymentHistoryPage() {
               Payment History & Receipts
             </h1>
             <p className="text-xs text-[#64748B] mt-0.5">
-              Verified Cashfree transactions, GST receipts, and consultation billing records
+              Verified Cashfree transactions, payment receipts, and consultation billing records
             </p>
           </div>
 

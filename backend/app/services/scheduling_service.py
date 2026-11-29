@@ -1075,7 +1075,39 @@ def hold_appointment_slot(payload: Dict[str, Any]) -> Dict[str, Any]:
             if not (req_end <= h_s or req_start >= h_e):
                 return {"success": False, "error": "This slot is currently held by another patient. Please choose another slot."}
 
-        # Create or update hold
+        # Release any existing holds by the SAME patient (allows switching slots)
+        same_patient_holds = db.query(AppointmentSlotHold).filter(
+            AppointmentSlotHold.doctor_id == doctor_id,
+            AppointmentSlotHold.patient_id == patient_id,
+            AppointmentSlotHold.status == "held"
+        ).all()
+        for old_hold in same_patient_holds:
+            old_hold.status = "released"
+        if same_patient_holds:
+            db.flush()
+
+        # Check if the same patient already holds this exact slot — reuse it
+        existing_own = db.query(AppointmentSlotHold).filter(
+            AppointmentSlotHold.doctor_id == doctor_id,
+            AppointmentSlotHold.patient_id == patient_id,
+            AppointmentSlotHold.date == date_str,
+            AppointmentSlotHold.start_time == start_time,
+            AppointmentSlotHold.end_time == end_time,
+            AppointmentSlotHold.status == "released"
+        ).first()
+
+        if existing_own:
+            existing_own.status = "held"
+            existing_own.expires_at = now_utc + timedelta(seconds=hold_seconds)
+            db.commit()
+            return {
+                "success": True,
+                "hold_id": existing_own.id,
+                "expires_at": existing_own.expires_at.isoformat(),
+                "hold_seconds": hold_seconds
+            }
+
+        # Create new hold
         hold = AppointmentSlotHold(
             id=f"ash-{uuid.uuid4().hex[:10]}",
             doctor_id=doctor_id,

@@ -115,7 +115,7 @@ function PaymentSuccessContent() {
               {formatINR(amountPaid)}
             </div>
             <p className="text-[10px] text-[#258FE5]">
-              Paid via {p?.payment_method?.toUpperCase() || "UPI"} • GST Invoice Generated
+              Paid via {p?.payment_method?.toUpperCase() || "UPI"} • Payment Receipt Generated
             </p>
           </div>
 

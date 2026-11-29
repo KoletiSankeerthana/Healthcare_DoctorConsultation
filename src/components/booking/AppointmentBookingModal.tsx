@@ -203,6 +203,11 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
     return list;
   }, []);
 
+  // Pricing calculations
+  const doctorFee = Number(doctor?.consultationFee || 500);
+  const platformFee = 10;
+  const totalPayable = doctorFee + platformFee;
+
   const handleSelectSlot = async (slot: SlotItem) => {
     setSelectedSlot(slot);
     setBookingError(null);
@@ -296,11 +301,14 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
         body: JSON.stringify({
           service_type: "doctor_consultation",
           doctor_id: doctor.id,
+          amount: doctorFee,
           patient_name: bookingPayload.patient_name,
           patient_email: bookingPayload.patient_email,
           patient_phone: bookingPayload.patient_phone,
           metadata: {
             doctor_name: doctor.name,
+            doctor_fee: doctorFee,
+            platform_fee: platformFee,
             booking_payload: bookingPayload
           }
         })
@@ -308,7 +316,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
 
       const orderData = await orderRes.json();
       if (!orderRes.ok || !orderData.success) {
-        throw new Error(orderData.error || "Failed to initialize Cashfree payment order on gateway.");
+        throw new Error(orderData.error || orderData.message || "Failed to initialize Cashfree payment order on gateway.");
       }
 
       if (!orderData.payment_session_id) {
@@ -813,9 +821,17 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
                 <span className="text-[#526A82]">Patient:</span>
                 <span className="text-[#163B63]">{patientName} ({patientPhone})</span>
               </div>
-              <div className="flex justify-between pt-2 border-t border-[#D5E4EF] text-sm">
-                <span className="font-semibold text-[#163B63]">Total Consultation Fee:</span>
-                <span className="font-serif font-bold text-base text-[#163B63]">{formatINR(doctor.consultationFee)}</span>
+              <div className="flex justify-between pt-2 border-t border-[#D5E4EF] text-xs">
+                <span className="text-[#526A82]">Doctor Consultation Fee:</span>
+                <span className="font-semibold text-[#163B63]">{formatINR(doctorFee)}</span>
+              </div>
+              <div className="flex justify-between text-xs">
+                <span className="text-[#526A82]">Healvia Platform Fee:</span>
+                <span className="font-semibold text-[#163B63]">{formatINR(platformFee)}</span>
+              </div>
+              <div className="flex justify-between pt-1 border-t border-[#D5E4EF] text-sm">
+                <span className="font-semibold text-[#163B63]">Final Payable Amount:</span>
+                <span className="font-serif font-bold text-base text-[#163B63]">{formatINR(totalPayable)}</span>
               </div>
             </div>
 
@@ -873,7 +889,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
                 rightIcon={!isSubmitting ? <CreditCard className="w-4 h-4" /> : undefined}
                 className="bg-[#258FE5] hover:bg-[#163B63] text-white"
               >
-                {isSubmitting ? "Opening Cashfree Checkout..." : `Pay ${formatINR(doctor.consultationFee)} with Cashfree`}
+                {isSubmitting ? "Opening Cashfree Checkout..." : `Pay ${formatINR(totalPayable)} with Cashfree`}
               </Button>
             </div>
           </div>

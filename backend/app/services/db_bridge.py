@@ -1756,6 +1756,209 @@ if __name__ == "__main__":
                 print(json.dumps({"success": False, "error": str(e)}))
             finally:
                 db.close()
+        elif action == "admin_list_patients":
+            payload_str = sys.stdin.read() if not sys.stdin.isatty() else "{}"
+            payload = json.loads(payload_str) if payload_str.strip() else {}
+            search = payload.get("search") or (sys.argv[2] if len(sys.argv) > 2 else "")
+            status_filter = payload.get("status_filter", "all")
+            
+            from backend.app.db.models import PatientProfile, User
+            from backend.app.db.database import SessionLocal
+            from sqlalchemy import or_, desc
+            db = SessionLocal()
+            try:
+                query = db.query(PatientProfile)
+                if search:
+                    s = f"%{search.strip()}%"
+                    query = query.filter(
+                        or_(
+                            PatientProfile.full_name.ilike(s),
+                            PatientProfile.email.ilike(s),
+                            PatientProfile.phone.ilike(s),
+                            PatientProfile.city.ilike(s),
+                            PatientProfile.id.ilike(s)
+                        )
+                    )
+                if status_filter == "completed":
+                    query = query.filter(PatientProfile.profile_completed == True)
+                elif status_filter == "incomplete":
+                    query = query.filter(or_(PatientProfile.profile_completed == False, PatientProfile.profile_completed == None))
+                
+                total = query.count()
+                records = query.order_by(desc(PatientProfile.created_at)).limit(200).all()
+                user_ids = [p.user_id for p in records if p.user_id]
+                user_map = {}
+                if user_ids:
+                    users = db.query(User).filter(User.id.in_(user_ids)).all()
+                    for u in users:
+                        user_map[u.id] = u
+                
+                res = []
+                for p in records:
+                    u = user_map.get(p.user_id)
+                    res.append({
+                        "id": p.id,
+                        "user_id": p.user_id,
+                        "full_name": p.full_name or (u.full_name if u else "Patient"),
+                        "email": p.email or (u.email if u else "N/A"),
+                        "phone": p.phone or (u.phone if u else "N/A"),
+                        "gender": p.gender or "Unspecified",
+                        "date_of_birth": p.date_of_birth,
+                        "blood_group": p.blood_group or "N/A",
+                        "city": p.city or "Chennai",
+                        "state": p.state or "Tamil Nadu",
+                        "locality": p.locality,
+                        "street_address": p.street_address or p.address,
+                        "emergency_contact": p.emergency_contact,
+                        "emergency_contact_phone": p.emergency_contact_phone,
+                        "profile_completed": bool(p.profile_completed),
+                        "is_active": bool(u.is_active) if u else True,
+                        "created_at": p.created_at.isoformat() if p.created_at else None,
+                    })
+                print(json.dumps({"success": True, "total": total, "patients": res}))
+            finally:
+                db.close()
+        elif action == "admin_toggle_patient_status":
+            payload_str = sys.stdin.read()
+            payload = json.loads(payload_str)
+            target_id = payload.get("id") or (sys.argv[2] if len(sys.argv) > 2 else "")
+            is_active = payload.get("is_active", True)
+            
+            from backend.app.db.models import PatientProfile, User
+            from backend.app.db.database import SessionLocal
+            from sqlalchemy import or_
+            db = SessionLocal()
+            try:
+                prof = db.query(PatientProfile).filter(
+                    or_(PatientProfile.id == target_id, PatientProfile.user_id == target_id)
+                ).first()
+                user = None
+                if prof and prof.user_id:
+                    user = db.query(User).filter_by(id=prof.user_id).first()
+                if not user:
+                    user = db.query(User).filter_by(id=target_id).first()
+                if not user:
+                    print(json.dumps({"success": False, "error": "User not found"}))
+                else:
+                    user.is_active = bool(is_active)
+                    db.commit()
+                    print(json.dumps({"success": True, "user_id": user.id, "is_active": user.is_active}))
+            finally:
+                db.close()
+        elif action == "admin_list_doctors":
+            payload_str = sys.stdin.read() if not sys.stdin.isatty() else "{}"
+            payload = json.loads(payload_str) if payload_str.strip() else {}
+            search = payload.get("search") or (sys.argv[2] if len(sys.argv) > 2 else "")
+            status_filter = payload.get("status_filter", "all")
+            
+            from backend.app.db.models import DoctorProfile, User, DoctorVerificationApplication
+            from backend.app.db.database import SessionLocal
+            from sqlalchemy import or_
+            db = SessionLocal()
+            try:
+                query = db.query(DoctorProfile)
+                if search:
+                    s = f"%{search.strip()}%"
+                    query = query.filter(
+                        or_(
+                            DoctorProfile.name.ilike(s),
+                            DoctorProfile.specialty.ilike(s),
+                            DoctorProfile.registration_number.ilike(s),
+                            DoctorProfile.clinic_name.ilike(s),
+                            DoctorProfile.clinic_city.ilike(s),
+                            DoctorProfile.id.ilike(s)
+                        )
+                    )
+                if status_filter == "verified":
+                    query = query.filter(DoctorProfile.verified == True)
+                elif status_filter == "unverified":
+                    query = query.filter(or_(DoctorProfile.verified == False, DoctorProfile.verified == None))
+                
+                total = query.count()
+                docs = query.order_by(DoctorProfile.verified.desc(), DoctorProfile.name.asc()).limit(200).all()
+                doc_ids = [d.id for d in docs]
+                users_by_doc_id = {}
+                if doc_ids:
+                    users = db.query(User).filter(User.doctor_id.in_(doc_ids)).all()
+                    for u in users:
+                        users_by_doc_id[u.doctor_id] = u
+                apps_by_doc_id = {}
+                if doc_ids:
+                    apps = db.query(DoctorVerificationApplication).filter(DoctorVerificationApplication.doctor_id.in_(doc_ids)).all()
+                    for a in apps:
+                        apps_by_doc_id[a.doctor_id] = a
+                
+                res = []
+                for d in docs:
+                    u = users_by_doc_id.get(d.id)
+                    a = apps_by_doc_id.get(d.id)
+                    email = u.email if u else None
+                    phone = u.phone if u else None
+                    if a and (not email or not phone):
+                        p_info = a.personal_info if isinstance(a.personal_info, dict) else (json.loads(a.personal_info) if a.personal_info else {})
+                        if not email:
+                            email = p_info.get("email")
+                        if not phone:
+                            phone = p_info.get("phone")
+                    
+                    app_status = a.status if a else ("approved" if d.verified else "unverified")
+                    if status_filter in ("pending_review", "under_review", "approved", "rejected", "additional_documents_required"):
+                        if app_status != status_filter:
+                            continue
+                    
+                    res.append({
+                        "id": d.id,
+                        "name": d.name or "Dr. Physician",
+                        "title": d.title or "Consultant Physician",
+                        "specialty": d.specialty or "General Medicine",
+                        "registration_number": d.registration_number or "N/A",
+                        "experience_years": d.experience_years or 5,
+                        "consultation_fee": d.consultation_fee or 500.0,
+                        "rating": d.rating or 4.8,
+                        "review_count": d.review_count or 0,
+                        "clinic_name": d.clinic_name or "Healvia Clinical Network",
+                        "clinic_city": d.clinic_city or "Chennai",
+                        "verified": bool(d.verified),
+                        "email": email or "doctor@healvia.com",
+                        "phone": phone or "+91 98401 23456",
+                        "is_active": bool(u.is_active) if u else bool(d.verified),
+                        "user_id": u.id if u else None,
+                        "application_id": a.id if a else None,
+                        "application_status": app_status,
+                        "application_reference": a.application_reference if a else None,
+                        "created_at": d.created_at.isoformat() if hasattr(d, "created_at") and d.created_at else None
+                    })
+                print(json.dumps({"success": True, "total": total, "doctors": res}))
+            finally:
+                db.close()
+        elif action == "admin_toggle_doctor_status":
+            payload_str = sys.stdin.read()
+            payload = json.loads(payload_str)
+            doctor_id = payload.get("id") or (sys.argv[2] if len(sys.argv) > 2 else "")
+            
+            from backend.app.db.models import DoctorProfile, User, DoctorVerificationApplication
+            from backend.app.db.database import SessionLocal
+            db = SessionLocal()
+            try:
+                doc = db.query(DoctorProfile).filter_by(id=doctor_id).first()
+                if not doc:
+                    print(json.dumps({"success": False, "error": "Doctor not found"}))
+                else:
+                    if "verified" in payload:
+                        doc.verified = bool(payload["verified"])
+                    user = db.query(User).filter_by(doctor_id=doctor_id).first()
+                    if user and "is_active" in payload:
+                        user.is_active = bool(payload["is_active"])
+                    if "application_status" in payload:
+                        app = db.query(DoctorVerificationApplication).filter_by(doctor_id=doctor_id).first()
+                        if app:
+                            app.status = str(payload["application_status"]).lower()
+                            if payload["application_status"] == "approved":
+                                doc.verified = True
+                    db.commit()
+                    print(json.dumps({"success": True, "doctor_id": doc.id, "verified": doc.verified, "is_active": user.is_active if user else doc.verified}))
+            finally:
+                db.close()
         else:
             print(json.dumps({"error": f"Unknown action {action}"}))
     except Exception as e:

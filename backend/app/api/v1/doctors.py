@@ -495,3 +495,147 @@ def send_signal_endpoint(room_id: str, payload: SendSignalRequest):
         return res
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/doctors/admin/all-doctors")
+def admin_list_all_doctors(
+    search: Optional[str] = Query(None),
+    status_filter: Optional[str] = Query("all"),
+    limit: int = Query(150, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db)
+):
+    """Admin endpoint to retrieve all registered doctors with verification & user account details."""
+    import json
+    try:
+        from backend.app.db.models import DoctorProfile, User, DoctorVerificationApplication
+    except ImportError:
+        from app.db.models import DoctorProfile, User, DoctorVerificationApplication
+
+    query = db.query(DoctorProfile)
+    
+    if search:
+        s = f"%{search.strip()}%"
+        from sqlalchemy import or_
+        query = query.filter(
+            or_(
+                DoctorProfile.name.ilike(s),
+                DoctorProfile.specialty.ilike(s),
+                DoctorProfile.registration_number.ilike(s),
+                DoctorProfile.clinic_name.ilike(s),
+                DoctorProfile.clinic_city.ilike(s),
+                DoctorProfile.id.ilike(s)
+            )
+        )
+
+    if status_filter == "verified":
+        query = query.filter(DoctorProfile.verified == True)
+    elif status_filter == "unverified":
+        query = query.filter(or_(DoctorProfile.verified == False, DoctorProfile.verified == None))
+
+    total = query.count()
+    docs = query.order_by(DoctorProfile.verified.desc(), DoctorProfile.name.asc()).offset(offset).limit(limit).all()
+
+    doc_ids = [d.id for d in docs]
+    users_by_doc_id = {}
+    if doc_ids:
+        users = db.query(User).filter(User.doctor_id.in_(doc_ids)).all()
+        for u in users:
+            users_by_doc_id[u.doctor_id] = u
+
+    apps_by_doc_id = {}
+    if doc_ids:
+        apps = db.query(DoctorVerificationApplication).filter(DoctorVerificationApplication.doctor_id.in_(doc_ids)).all()
+        for a in apps:
+            apps_by_doc_id[a.doctor_id] = a
+
+    results = []
+    for d in docs:
+        u = users_by_doc_id.get(d.id)
+        a = apps_by_doc_id.get(d.id)
+        
+        email = u.email if u else None
+        phone = u.phone if u else None
+        
+        if a and (not email or not phone):
+            p_info = a.personal_info if isinstance(a.personal_info, dict) else (json.loads(a.personal_info) if a.personal_info else {})
+            if not email:
+                email = p_info.get("email")
+            if not phone:
+                phone = p_info.get("phone")
+
+        app_status = a.status if a else ("approved" if d.verified else "unverified")
+
+        # Apply application status filter if selected
+        if status_filter in ("pending_review", "under_review", "approved", "rejected", "additional_documents_required"):
+            if app_status != status_filter:
+                continue
+
+        results.append({
+            "id": d.id,
+            "name": d.name or "Dr. Physician",
+            "title": d.title or "Consultant Physician",
+            "specialty": d.specialty or "General Medicine",
+            "registration_number": d.registration_number or "N/A",
+            "experience_years": d.experience_years or 5,
+            "consultation_fee": d.consultation_fee or 500.0,
+            "rating": d.rating or 4.8,
+            "review_count": d.review_count or 0,
+            "clinic_name": d.clinic_name or "Healvia Clinical Network",
+            "clinic_city": d.clinic_city or "Chennai",
+            "verified": bool(d.verified),
+            "email": email or "doctor@healvia.com",
+            "phone": phone or "+91 98401 23456",
+            "is_active": bool(u.is_active) if u else bool(d.verified),
+            "user_id": u.id if u else None,
+            "application_id": a.id if a else None,
+            "application_status": app_status,
+            "application_reference": a.application_reference if a else None,
+            "created_at": d.created_at.isoformat() if hasattr(d, "created_at") and d.created_at else None
+        })
+
+    return {
+        "success": True,
+        "total": total,
+        "doctors": results
+    }
+
+
+@router.patch("/doctors/admin/{doctor_id}/status")
+def admin_toggle_doctor_status(
+    doctor_id: str,
+    payload: Dict[str, Any] = Body(...),
+    db: Session = Depends(get_db)
+):
+    """Admin endpoint to toggle doctor verified status or user active status."""
+    try:
+        from backend.app.db.models import DoctorProfile, User, DoctorVerificationApplication
+    except ImportError:
+        from app.db.models import DoctorProfile, User, DoctorVerificationApplication
+
+    doc = db.query(DoctorProfile).filter_by(id=doctor_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Doctor profile not found")
+
+    if "verified" in payload:
+        doc.verified = bool(payload["verified"])
+    
+    user = db.query(User).filter_by(doctor_id=doctor_id).first()
+    if user and "is_active" in payload:
+        user.is_active = bool(payload["is_active"])
+
+    if "application_status" in payload:
+        app = db.query(DoctorVerificationApplication).filter_by(doctor_id=doctor_id).first()
+        if app:
+            app.status = str(payload["application_status"]).lower()
+            if payload["application_status"] == "approved":
+                doc.verified = True
+
+    db.commit()
+    return {
+        "success": True,
+        "doctor_id": doc.id,
+        "verified": doc.verified,
+        "is_active": user.is_active if user else doc.verified
+    }
+

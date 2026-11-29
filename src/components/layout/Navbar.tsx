@@ -114,26 +114,42 @@ export const Navbar: React.FC = () => {
     return "/patient/dashboard";
   };
 
-  // Universal navigation items: ALWAYS visible for both logged-in and logged-out visitors
-  const navLinks: NavLinkItem[] = [
-    { label: "Home", href: "/", protected: false },
-    { label: "Find Doctors", href: "/doctors", protected: false },
-    { label: "Specialties", href: "/specialties", protected: false },
-    {
-      label: "Document Intelligence",
-      href: "/patient/medical-records",
-      protected: true,
-      featureName: "Document Intelligence & OCR Analysis",
-    },
-    {
-      label: "AI Health Assistant",
-      href: "/ai-assistant",
-      isBadge: true,
-      protected: true,
-      featureName: "AI Health Assistant & Clinical Triage",
-    },
-    { label: "About", href: "/about", protected: false },
-  ];
+  // Role‑specific navigation items (rendered based on authenticated user role)
+  const roleNavLinks: Record<string, NavLinkItem[]> = {
+    patient: [
+      { label: "Home", href: "/", protected: false },
+      { label: "Find Doctors", href: "/doctors", protected: false },
+      { label: "Specialties", href: "/specialties", protected: false },
+      {
+        label: "Document Intelligence",
+        href: "/patient/medical-records",
+        protected: true,
+        featureName: "Document Intelligence & OCR Analysis",
+      },
+      {
+        label: "AI Health Assistant",
+        href: "/ai-assistant",
+        isBadge: true,
+        protected: true,
+        featureName: "AI Health Assistant & Clinical Triage",
+      },
+      { label: "About", href: "/about", protected: false },
+    ],
+    doctor: [
+      // Minimal navigation for doctors (core links only)
+      { label: "Doctor Dashboard", href: "/doctor/dashboard", protected: true },
+      { label: "My Availability Calendar", href: "/doctor/availability", protected: true },
+      { label: "My Appointments", href: "/doctor/appointments", protected: true },
+    ],
+    admin: [
+      { label: "Admin Dashboard", href: "/admin/dashboard", protected: true },
+      { label: "Doctor Management", href: "/admin/doctors", protected: true },
+      { label: "Patient Management", href: "/admin/patients", protected: true },
+    ],
+  };
+
+  const currentNavLinks: NavLinkItem[] = user?.role ? roleNavLinks[user.role] ?? [] : [];
+
 
   // Universal Role Portal links inside the Portals dropdown
   const allPortalLinks = [
@@ -227,7 +243,7 @@ export const Navbar: React.FC = () => {
 
           {/* Desktop Navigation Links - ALWAYS VISIBLE ON DESKTOP */}
           <nav className="hidden xl:flex items-center gap-0.5 xl:gap-1 text-xs xl:text-[13px] font-medium text-[#EAF5FC]/90 shrink-0">
-            {navLinks.map((link) => {
+            {currentNavLinks.map((link) => {
               const isActive =
                 link.href === "/"
                   ? pathname === "/"
@@ -503,7 +519,7 @@ export const Navbar: React.FC = () => {
                   </div>
                 )}
 
-                {navLinks.map((link) => {
+                {currentNavLinks.map((link) => {
                   const isActive = pathname === link.href;
                   return (
                     <Link
@@ -538,7 +554,7 @@ export const Navbar: React.FC = () => {
                   <div className="text-[10px] font-bold text-[#18B7AE] px-3.5 uppercase tracking-widest mb-1.5">
                     Dedicated Role Portals
                   </div>
-                  {allPortalLinks.map((item) => (
+                  {allPortalLinks.filter(item => item.role === user?.role).map((item) => (
                     <Link
                       key={item.label}
                       href={item.href}

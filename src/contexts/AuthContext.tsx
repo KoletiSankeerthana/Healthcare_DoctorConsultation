@@ -92,6 +92,19 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, [refreshAuth]);
 
   const login = useCallback((userData: UserSessionData, redirectUrl?: string) => {
+    // Store session and default redirect based on role if none provided
+    const defaultRedirect = (() => {
+      switch (userData.role) {
+        case "doctor":
+          return "/doctor/dashboard";
+        case "admin":
+          return "/admin/dashboard";
+        default:
+          return "/patient/dashboard";
+      }
+    })();
+    const finalRedirect = redirectUrl || defaultRedirect;
+
     setUser(userData);
     setIsAuthenticated(true);
     setIsLoading(false);

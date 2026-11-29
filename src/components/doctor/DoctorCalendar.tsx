@@ -707,10 +707,12 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
             plugins={[dayGridPlugin, timeGridPlugin, interactionPlugin]}
             initialView="timeGridWeek"
             headerToolbar={{
-              left: "prev,today,next",
+              left: "prevYear,prev,today,next,nextYear",
               center: "title",
               right: "dayGridMonth,timeGridWeek,timeGridDay"
             }}
+            initialDate={todayIso}
+            datesSet={loadCalendar}
             slotMinTime="06:00:00"
             slotMaxTime="23:00:00"
             slotDuration="00:30:00"

@@ -599,6 +599,40 @@ class DoctorAvailability(Base):
     sessions = relationship("DoctorAvailabilitySession", back_populates="availability", cascade="all, delete-orphan")
 
 
+class DoctorDateAvailability(Base):
+    """Date-specific dynamic availability configured independently by each doctor (no recurring weekly defaults)."""
+    __tablename__ = "doctor_date_availabilities"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"dda-{uuid.uuid4().hex[:12]}")
+    doctor_id = Column(String(64), ForeignKey("doctor_profiles.id"), nullable=False, index=True)
+    availability_date = Column(String(10), nullable=False, index=True)  # YYYY-MM-DD
+    start_time = Column(String(8), nullable=False)  # 24h format HH:MM
+    end_time = Column(String(8), nullable=False)  # 24h format HH:MM
+    appointment_duration = Column(Integer, nullable=False, default=30)  # 15, 20, 30, 45, 60
+    buffer_duration = Column(Integer, nullable=False, default=0)
+    availability_status = Column(String(32), nullable=False, default="available", index=True)  # "available", "unavailable", "blocked"
+    consultation_modes = Column(JSON, default=lambda: ["online", "in-person"])
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "doctor_id": self.doctor_id,
+            "availability_date": self.availability_date,
+            "start_time": self.start_time,
+            "end_time": self.end_time,
+            "appointment_duration": self.appointment_duration,
+            "buffer_duration": self.buffer_duration,
+            "availability_status": self.availability_status,
+            "consultation_modes": self.consultation_modes if isinstance(self.consultation_modes, list) else ["online", "in-person"],
+            "notes": self.notes,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
+
+
 class DoctorAvailabilitySession(Base):
     __tablename__ = "doctor_availability_sessions"
 

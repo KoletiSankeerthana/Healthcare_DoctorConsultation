@@ -8,7 +8,7 @@ import { BRAND } from "@/lib/brand";
 import { formatINR } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
-import { AvailabilityManager } from "@/components/doctor/AvailabilityManager";
+import { DoctorCalendar } from "@/components/doctor/DoctorCalendar";
 import {
   Stethoscope,
   Calendar,
@@ -85,7 +85,7 @@ function DoctorDashboardContent() {
   const [currentDoctor, setCurrentDoctor] = useState<DoctorData | null>(null);
 
   const [selectedPatientApt, setSelectedPatientApt] = useState<any | null>(null);
-  const [activeDashboardTab, setActiveDashboardTab] = useState<"schedule" | "availability">("schedule");
+  const [activeDashboardTab, setActiveDashboardTab] = useState<"calendar" | "appointments">("calendar");
   const [liveDoctorAppointments, setLiveDoctorAppointments] = useState<any[]>([]);
   const [loadingDoctor, setLoadingDoctor] = useState(false);
   const [loadingAppointments, setLoadingAppointments] = useState(true);
@@ -579,30 +579,30 @@ function DoctorDashboardContent() {
         <div className="flex items-center gap-2 sm:gap-3 border-b border-[#D5E4EF] pb-3 overflow-x-auto hide-scrollbar max-w-full">
           <button
             type="button"
-            onClick={() => setActiveDashboardTab("schedule")}
-            className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs font-medium transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${activeDashboardTab === "schedule"
-              ? "bg-[#258FE5] text-white shadow-xs font-semibold"
+            onClick={() => setActiveDashboardTab("calendar")}
+            className={`px-4 py-2.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${activeDashboardTab === "calendar"
+              ? "bg-[#163B63] text-white shadow-xs"
               : "bg-white text-[#526A82] hover:text-[#163B63] border border-[#D5E4EF]"
               }`}
           >
-            <Calendar className="w-3.5 h-3.5 shrink-0" />
-            <span className="whitespace-nowrap">Consultation Schedule &amp; Booked Visits ({liveDoctorAppointments.length})</span>
+            <Calendar className="w-4 h-4 shrink-0" />
+            <span className="whitespace-nowrap">Interactive Availability Calendar</span>
           </button>
           <button
             type="button"
-            onClick={() => setActiveDashboardTab("availability")}
-            className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs font-medium transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${activeDashboardTab === "availability"
-              ? "bg-[#258FE5] text-white shadow-xs font-semibold"
+            onClick={() => setActiveDashboardTab("appointments")}
+            className={`px-4 py-2.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${activeDashboardTab === "appointments"
+              ? "bg-[#163B63] text-white shadow-xs"
               : "bg-white text-[#526A82] hover:text-[#163B63] border border-[#D5E4EF]"
               }`}
           >
-            <CalendarRange className="w-3.5 h-3.5 shrink-0" />
-            <span className="whitespace-nowrap">Availability Engine &amp; Working Hours</span>
+            <CalendarRange className="w-4 h-4 shrink-0" />
+            <span className="whitespace-nowrap">Booked Visits Roster ({liveDoctorAppointments.length})</span>
           </button>
         </div>
 
-        {activeDashboardTab === "availability" ? (
-          <AvailabilityManager
+        {activeDashboardTab === "calendar" ? (
+          <DoctorCalendar
             doctorId={activeDoctor.id}
             doctorName={activeDoctor.name}
           />

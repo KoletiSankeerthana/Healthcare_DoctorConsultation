@@ -20,6 +20,7 @@ from backend.app.db.models import (
     DoctorAvailability,
     DoctorAvailabilitySession,
     DoctorAvailabilityBreak,
+    DoctorDateAvailability,
     DoctorScheduleOverride,
     DoctorLeave,
     DoctorScheduleSettings,
@@ -648,6 +649,540 @@ def remove_schedule_override(doctor_id: str, override_id: str) -> Dict[str, Any]
 
 
 # =============================================================================
+# 1B. DATE-SPECIFIC DYNAMIC AVAILABILITY ENGINE (NO RECURRING WEEKLY DEFAULTS)
+# =============================================================================
+
+ALLOWED_DURATIONS = {15, 20, 30, 45, 60}
+
+
+def _find_conflicting_appointments(
+    db,
+    doctor_id: str,
+    target_date: str,
+    range_start_min: Optional[int] = None,
+    range_end_min: Optional[int] = None
+) -> List[Appointment]:
+    """Finds confirmed/upcoming/in-progress appointments on target_date overlapping [range_start_min, range_end_min]."""
+    apts = db.query(Appointment).filter(
+        Appointment.doctor_id == doctor_id,
+        Appointment.date == target_date,
+        Appointment.status.in_(["confirmed", "upcoming", "in-progress"])
+    ).all()
+
+    if range_start_min is None or range_end_min is None:
+        return apts
+
+    conflicts = []
+    for a in apts:
+        if a.start_time and a.end_time:
+            a_s = time_to_minutes(parse_time_str(a.start_time))
+            a_e = time_to_minutes(parse_time_str(a.end_time))
+            if not (range_end_min <= a_s or range_start_min >= a_e):
+                conflicts.append(a)
+        else:
+            conflicts.append(a)
+    return conflicts
+
+
+def _notify_affected_patients(db, doctor_name: str, appointments: List[Appointment], message: str):
+    """Creates PatientNotification records for affected appointments without silently cancelling them."""
+    for a in appointments:
+        if a.patient_id:
+            notif = PatientNotification(
+                id=f"pnot-{uuid.uuid4().hex[:10]}",
+                patient_id=a.patient_id,
+                title="Schedule Update from Your Doctor",
+                message=f"{doctor_name} updated availability for {a.date} ({a.time}). {message}",
+                type="schedule_change",
+                is_read=False
+            )
+            db.add(notif)
+
+
+def _format_appointment_for_calendar(a: Appointment) -> Dict[str, Any]:
+    return {
+        "id": a.id,
+        "appointment_reference": a.appointment_reference,
+        "doctor_id": a.doctor_id,
+        "patient_id": a.patient_id,
+        "patient_name": a.patient_name,
+        "patient_email": a.patient_email,
+        "patient_phone": a.patient_phone,
+        "date": a.date,
+        "time": a.time,
+        "start_time": a.start_time,
+        "end_time": a.end_time,
+        "type": a.type,
+        "status": a.status,
+        "payment_status": a.payment_status,
+        "fee": a.fee,
+        "symptoms": a.symptoms,
+        "notes": a.notes,
+        "meeting_link": a.meeting_link,
+        "cancellation_reason": a.cancellation_reason,
+    }
+
+
+def get_doctor_calendar_data(
+    doctor_id: str,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Retrieves date-specific availability ranges, blocked dates/periods,
+    and all appointments (confirmed, pending/upcoming, completed, cancelled) for the doctor calendar.
+    """
+    db = SessionLocal()
+    try:
+        doc = db.query(DoctorProfile).filter_by(id=doctor_id).first()
+        if not doc:
+            raise ValueError(f"Doctor {doctor_id} not found")
+
+        avail_q = db.query(DoctorDateAvailability).filter(
+            DoctorDateAvailability.doctor_id == doctor_id
+        )
+        if start_date:
+            avail_q = avail_q.filter(DoctorDateAvailability.availability_date >= start_date)
+        if end_date:
+            avail_q = avail_q.filter(DoctorDateAvailability.availability_date <= end_date)
+        availabilities = avail_q.order_by(
+            DoctorDateAvailability.availability_date,
+            DoctorDateAvailability.start_time
+        ).all()
+
+        block_q = db.query(DoctorScheduleOverride).filter(
+            DoctorScheduleOverride.doctor_id == doctor_id
+        )
+        if start_date:
+            block_q = block_q.filter(DoctorScheduleOverride.date >= start_date)
+        if end_date:
+            block_q = block_q.filter(DoctorScheduleOverride.date <= end_date)
+        blocks = block_q.order_by(DoctorScheduleOverride.date).all()
+
+        apt_q = db.query(Appointment).filter(
+            Appointment.doctor_id == doctor_id
+        )
+        if start_date:
+            apt_q = apt_q.filter(Appointment.date >= start_date)
+        if end_date:
+            apt_q = apt_q.filter(Appointment.date <= end_date)
+        appointments = apt_q.order_by(Appointment.date, Appointment.start_time).all()
+
+        return {
+            "doctor_id": doctor_id,
+            "doctor_name": doc.name,
+            "availabilities": [a.to_dict() for a in availabilities],
+            "blocked_periods": [
+                {
+                    "id": b.id,
+                    "doctor_id": b.doctor_id,
+                    "date": b.date,
+                    "override_type": b.override_type,
+                    "start_time": b.start_time,
+                    "end_time": b.end_time,
+                    "is_all_day": b.is_all_day,
+                    "reason": b.reason,
+                    "created_at": b.created_at.isoformat() if b.created_at else None,
+                }
+                for b in blocks
+            ],
+            "appointments": [_format_appointment_for_calendar(a) for a in appointments],
+        }
+    finally:
+        db.close()
+
+
+def create_date_availability(doctor_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Creates a date-specific availability range for a doctor."""
+    db = SessionLocal()
+    try:
+        doc = db.query(DoctorProfile).filter_by(id=doctor_id).first()
+        if not doc:
+            return {"success": False, "error": "Doctor profile not found."}
+
+        avail_date = (payload.get("availability_date") or payload.get("date") or "").strip()
+        start_time = (payload.get("start_time") or "").strip()
+        end_time = (payload.get("end_time") or "").strip()
+        duration = int(payload.get("appointment_duration") or payload.get("duration") or 30)
+        buffer_dur = int(payload.get("buffer_duration") or 0)
+        status_val = (payload.get("availability_status") or "available").strip().lower()
+        modes = payload.get("consultation_modes") or ["online", "in-person"]
+        notes = payload.get("notes") or ""
+
+        try:
+            parsed_date = datetime.strptime(avail_date, "%Y-%m-%d").date()
+        except Exception:
+            return {"success": False, "error": "Invalid availability_date. Expected YYYY-MM-DD."}
+
+        today_date = get_now_kolkata().date()
+        if parsed_date < today_date:
+            return {"success": False, "error": "Cannot configure availability for past dates."}
+
+        if duration not in ALLOWED_DURATIONS:
+            return {"success": False, "error": "appointment_duration must be 15, 20, 30, 45, or 60 minutes."}
+
+        try:
+            s_min = time_to_minutes(parse_time_str(start_time))
+            e_min = time_to_minutes(parse_time_str(end_time))
+        except Exception:
+            return {"success": False, "error": "Invalid start_time or end_time. Expected HH:MM (24h)."}
+
+        if s_min >= e_min:
+            return {"success": False, "error": "End time must be after start time."}
+
+        if e_min - s_min < duration:
+            return {"success": False, "error": f"Time range must be at least {duration} minutes."}
+
+        # Check overlap with existing active ranges on the same date
+        existing_same_day = db.query(DoctorDateAvailability).filter(
+            DoctorDateAvailability.doctor_id == doctor_id,
+            DoctorDateAvailability.availability_date == avail_date,
+            DoctorDateAvailability.availability_status == "available"
+        ).all()
+
+        if status_val == "available":
+            for ex in existing_same_day:
+                ex_s = time_to_minutes(parse_time_str(ex.start_time))
+                ex_e = time_to_minutes(parse_time_str(ex.end_time))
+                if not (e_min <= ex_s or s_min >= ex_e):
+                    return {
+                        "success": False,
+                        "error": f"Overlaps with existing availability {ex.start_time}–{ex.end_time} on {avail_date}."
+                    }
+
+        record = DoctorDateAvailability(
+            id=f"dda-{uuid.uuid4().hex[:12]}",
+            doctor_id=doctor_id,
+            availability_date=avail_date,
+            start_time=f"{s_min // 60:02d}:{s_min % 60:02d}",
+            end_time=f"{e_min // 60:02d}:{e_min % 60:02d}",
+            appointment_duration=duration,
+            buffer_duration=max(0, buffer_dur),
+            availability_status=status_val,
+            consultation_modes=modes if isinstance(modes, list) and modes else ["online", "in-person"],
+            notes=notes
+        )
+        db.add(record)
+        db.commit()
+        db.refresh(record)
+        return {"success": True, "availability": record.to_dict()}
+    except Exception as e:
+        db.rollback()
+        raise e
+    finally:
+        db.close()
+
+
+def update_date_availability(doctor_id: str, availability_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Updates an existing date-specific availability range.
+    Protects confirmed appointments: prevents shrinking or disabling availability that conflicts
+    with existing confirmed bookings unless notify_patients=True is explicitly provided.
+    """
+    db = SessionLocal()
+    try:
+        record = db.query(DoctorDateAvailability).filter_by(
+            id=availability_id, doctor_id=doctor_id
+        ).first()
+        if not record:
+            return {"success": False, "error": "Availability record not found.", "not_found": True}
+
+        doc = db.query(DoctorProfile).filter_by(id=doctor_id).first()
+        doc_name = doc.name if doc else "Your Doctor"
+
+        new_start = (payload.get("start_time") or record.start_time).strip()
+        new_end = (payload.get("end_time") or record.end_time).strip()
+        new_duration = int(payload.get("appointment_duration") or record.appointment_duration)
+        new_buffer = int(payload.get("buffer_duration") if payload.get("buffer_duration") is not None else record.buffer_duration)
+        new_status = (payload.get("availability_status") or record.availability_status).strip().lower()
+        new_modes = payload.get("consultation_modes") if payload.get("consultation_modes") is not None else record.consultation_modes
+        new_notes = payload.get("notes") if payload.get("notes") is not None else record.notes
+        notify_patients = bool(payload.get("notify_patients", False))
+
+        if new_duration not in ALLOWED_DURATIONS:
+            return {"success": False, "error": "appointment_duration must be 15, 20, 30, 45, or 60 minutes."}
+
+        try:
+            s_min = time_to_minutes(parse_time_str(new_start))
+            e_min = time_to_minutes(parse_time_str(new_end))
+        except Exception:
+            return {"success": False, "error": "Invalid start_time or end_time."}
+
+        if s_min >= e_min:
+            return {"success": False, "error": "End time must be after start time."}
+
+        # Check overlap with OTHER ranges on the same date
+        if new_status == "available":
+            others = db.query(DoctorDateAvailability).filter(
+                DoctorDateAvailability.doctor_id == doctor_id,
+                DoctorDateAvailability.availability_date == record.availability_date,
+                DoctorDateAvailability.id != record.id,
+                DoctorDateAvailability.availability_status == "available"
+            ).all()
+            for ex in others:
+                ex_s = time_to_minutes(parse_time_str(ex.start_time))
+                ex_e = time_to_minutes(parse_time_str(ex.end_time))
+                if not (e_min <= ex_s or s_min >= ex_e):
+                    return {
+                        "success": False,
+                        "error": f"Overlaps with another availability range {ex.start_time}–{ex.end_time} on {record.availability_date}."
+                    }
+
+        # Check confirmed appointments within the old range
+        old_s = time_to_minutes(parse_time_str(record.start_time))
+        old_e = time_to_minutes(parse_time_str(record.end_time))
+        existing_apts = _find_conflicting_appointments(db, doctor_id, record.availability_date, old_s, old_e)
+
+        impacted_apts = []
+        for a in existing_apts:
+            if new_status != "available":
+                impacted_apts.append(a)
+            elif a.start_time and a.end_time:
+                a_s = time_to_minutes(parse_time_str(a.start_time))
+                a_e = time_to_minutes(parse_time_str(a.end_time))
+                if a_s < s_min or a_e > e_min:
+                    impacted_apts.append(a)
+
+        if impacted_apts and not notify_patients:
+            return {
+                "success": False,
+                "conflict": True,
+                "error": (
+                    f"Cannot update availability: {len(impacted_apts)} confirmed appointment(s) "
+                    f"would fall outside the new hours. Existing patient bookings are preserved."
+                ),
+                "affected_appointments": [_format_appointment_for_calendar(a) for a in impacted_apts]
+            }
+
+        if impacted_apts and notify_patients:
+            _notify_affected_patients(
+                db,
+                doc_name,
+                impacted_apts,
+                "Please review your booking or contact support for rescheduling assistance."
+            )
+
+        record.start_time = f"{s_min // 60:02d}:{s_min % 60:02d}"
+        record.end_time = f"{e_min // 60:02d}:{e_min % 60:02d}"
+        record.appointment_duration = new_duration
+        record.buffer_duration = max(0, new_buffer)
+        record.availability_status = new_status
+        record.consultation_modes = new_modes
+        record.notes = new_notes
+        record.updated_at = datetime.utcnow()
+
+        db.commit()
+        db.refresh(record)
+        return {
+            "success": True,
+            "availability": record.to_dict(),
+            "notified_count": len(impacted_apts) if notify_patients else 0
+        }
+    except Exception as e:
+        db.rollback()
+        raise e
+    finally:
+        db.close()
+
+
+def delete_date_availability(doctor_id: str, availability_id: str) -> Dict[str, Any]:
+    """
+    Deletes a date-specific availability range.
+    Strictly blocks deletion if confirmed/upcoming/in-progress appointments exist in that range.
+    """
+    db = SessionLocal()
+    try:
+        record = db.query(DoctorDateAvailability).filter_by(
+            id=availability_id, doctor_id=doctor_id
+        ).first()
+        if not record:
+            return {"success": False, "error": "Availability record not found.", "not_found": True}
+
+        s_min = time_to_minutes(parse_time_str(record.start_time))
+        e_min = time_to_minutes(parse_time_str(record.end_time))
+        conflicts = _find_conflicting_appointments(db, doctor_id, record.availability_date, s_min, e_min)
+
+        if conflicts:
+            return {
+                "success": False,
+                "conflict": True,
+                "error": (
+                    f"Cannot remove availability on {record.availability_date} ({record.start_time}–{record.end_time}): "
+                    f"{len(conflicts)} confirmed appointment(s) exist in this period. "
+                    f"Existing appointments must be rescheduled or cancelled explicitly first."
+                ),
+                "affected_appointments": [_format_appointment_for_calendar(a) for a in conflicts]
+            }
+
+        db.delete(record)
+        db.commit()
+        return {"success": True, "deleted_id": availability_id}
+    except Exception as e:
+        db.rollback()
+        raise e
+    finally:
+        db.close()
+
+
+def block_date_or_range(doctor_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Marks a specific date or time range as blocked/unavailable.
+    Preserves existing confirmed appointments and prevents blocking if conflicts exist unless notify_patients=True.
+    """
+    db = SessionLocal()
+    try:
+        doc = db.query(DoctorProfile).filter_by(id=doctor_id).first()
+        if not doc:
+            return {"success": False, "error": "Doctor profile not found."}
+
+        target_date = (payload.get("date") or payload.get("availability_date") or "").strip()
+        is_all_day = bool(payload.get("is_all_day", True))
+        start_time = payload.get("start_time")
+        end_time = payload.get("end_time")
+        reason = payload.get("reason") or "Marked Unavailable by Doctor"
+        notify_patients = bool(payload.get("notify_patients", False))
+
+        try:
+            parsed_date = datetime.strptime(target_date, "%Y-%m-%d").date()
+        except Exception:
+            return {"success": False, "error": "Invalid date format. Expected YYYY-MM-DD."}
+
+        if parsed_date < get_now_kolkata().date():
+            return {"success": False, "error": "Cannot block past dates."}
+
+        s_min = None
+        e_min = None
+        if not is_all_day:
+            if not start_time or not end_time:
+                return {"success": False, "error": "start_time and end_time are required for partial-day blocks."}
+            s_min = time_to_minutes(parse_time_str(start_time))
+            e_min = time_to_minutes(parse_time_str(end_time))
+            if s_min >= e_min:
+                return {"success": False, "error": "End time must be after start time."}
+
+        conflicts = _find_conflicting_appointments(db, doctor_id, target_date, s_min, e_min)
+        if conflicts and not notify_patients:
+            return {
+                "success": False,
+                "conflict": True,
+                "error": (
+                    f"Cannot block {target_date}: {len(conflicts)} confirmed appointment(s) exist. "
+                    f"Confirm notification/rescheduling workflow before blocking."
+                ),
+                "affected_appointments": [_format_appointment_for_calendar(a) for a in conflicts]
+            }
+
+        if conflicts and notify_patients:
+            _notify_affected_patients(
+                db,
+                doc.name,
+                conflicts,
+                f"Reason: {reason}. Your appointment remains preserved until explicitly rescheduled."
+            )
+
+        ov = DoctorScheduleOverride(
+            id=f"dso-{uuid.uuid4().hex[:12]}",
+            doctor_id=doctor_id,
+            date=target_date,
+            override_type="blocked_time",
+            start_time=f"{s_min // 60:02d}:{s_min % 60:02d}" if s_min is not None else None,
+            end_time=f"{e_min // 60:02d}:{e_min % 60:02d}" if e_min is not None else None,
+            reason=reason,
+            is_all_day=is_all_day
+        )
+        db.add(ov)
+        db.commit()
+        db.refresh(ov)
+        return {
+            "success": True,
+            "block": {
+                "id": ov.id,
+                "doctor_id": ov.doctor_id,
+                "date": ov.date,
+                "override_type": ov.override_type,
+                "start_time": ov.start_time,
+                "end_time": ov.end_time,
+                "is_all_day": ov.is_all_day,
+                "reason": ov.reason,
+            },
+            "notified_count": len(conflicts) if notify_patients else 0
+        }
+    except Exception as e:
+        db.rollback()
+        raise e
+    finally:
+        db.close()
+
+
+def unblock_date_or_range(doctor_id: str, override_id: str) -> Dict[str, Any]:
+    db = SessionLocal()
+    try:
+        deleted = db.query(DoctorScheduleOverride).filter_by(
+            id=override_id, doctor_id=doctor_id
+        ).delete()
+        db.commit()
+        return {"success": deleted > 0, "deleted_id": override_id}
+    finally:
+        db.close()
+
+
+def get_doctor_available_dates(
+    doctor_id: str,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    consult_mode: str = "all",
+    mode: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Returns ONLY the specific future/today dates where the doctor has configured
+    date-specific availability (and at least 1 unblocked/unbooked slot).
+    """
+    if mode:
+        consult_mode = mode
+    db = SessionLocal()
+    try:
+        now_kolkata = get_now_kolkata()
+        today_str = now_kolkata.date().strftime("%Y-%m-%d")
+        eff_start = start_date if (start_date and start_date >= today_str) else today_str
+
+        q = db.query(DoctorDateAvailability).filter(
+            DoctorDateAvailability.doctor_id == doctor_id,
+            DoctorDateAvailability.availability_status == "available",
+            DoctorDateAvailability.availability_date >= eff_start
+        )
+        if end_date:
+            q = q.filter(DoctorDateAvailability.availability_date <= end_date)
+
+        rows = q.order_by(DoctorDateAvailability.availability_date).all()
+        candidate_dates = sorted({r.availability_date for r in rows})
+
+        available_dates = []
+        for d_str in candidate_dates:
+            res = get_available_slots(doctor_id, d_str, consult_mode)
+            if res.get("available") and res.get("total_available_slots", 0) > 0:
+                available_dates.append({
+                    "date": d_str,
+                    "available_slots_count": res["total_available_slots"],
+                    "ranges": [
+                        {
+                            "start_time": r.start_time,
+                            "end_time": r.end_time,
+                            "appointment_duration": r.appointment_duration
+                        }
+                        for r in rows if r.availability_date == d_str
+                    ]
+                })
+
+        return {
+            "doctor_id": doctor_id,
+            "available_dates": available_dates,
+            "dates": [d["date"] for d in available_dates]
+        }
+    finally:
+        db.close()
+
+
+# =============================================================================
 # 2. DYNAMIC APPOINTMENT SLOT GENERATION ENGINE
 # =============================================================================
 
@@ -781,71 +1316,41 @@ def get_available_slots(
             elif ov.override_type == "extra_hours":
                 extra_hours_ov = ov
 
-        # 5. Retrieve Weekly Availability & Sessions
-        weekday = target_date.weekday() # 0 = Monday, 6 = Sunday
-        avails = get_or_create_default_availability(db, doctor_id)
-        day_avail = next((a for a in avails if a.weekday == weekday), None)
+        # 5. Retrieve Date-Specific Availability (NO recurring weekly schedule or default working hours)
+        date_avails = db.query(DoctorDateAvailability).filter(
+            DoctorDateAvailability.doctor_id == doctor_id,
+            DoctorDateAvailability.availability_date == target_date_str
+        ).order_by(DoctorDateAvailability.start_time).all()
 
-        is_regular_active = day_avail.is_active if day_avail else False
-        if not is_regular_active and not extra_hours_ov and not change_hours_ov:
+        active_date_avails = [da for da in date_avails if da.availability_status == "available"]
+
+        # Any explicitly marked unavailable date_availabilities act as blocks
+        for da in date_avails:
+            if da.availability_status in ("unavailable", "blocked"):
+                da_s = time_to_minutes(parse_time_str(da.start_time))
+                da_e = time_to_minutes(parse_time_str(da.end_time))
+                blocked_intervals.append((da_s, da_e))
+
+        if not active_date_avails:
             return {
                 "available": False,
-                "reason": "Doctor does not have scheduled hours on this day of the week.",
+                "reason": "Doctor has not configured availability for this date.",
                 "slots": [],
                 "grouped_slots": {"morning": [], "afternoon": [], "evening": []}
             }
 
-        # Build working sessions list: List of dicts
+        # Build working sessions list from date-specific ranges
         candidate_sessions = []
-
-        if change_hours_ov and change_hours_ov.start_time and change_hours_ov.end_time:
+        for da in active_date_avails:
             candidate_sessions.append({
-                "session_name": "Adjusted Working Hours",
-                "start_time": change_hours_ov.start_time,
-                "end_time": change_hours_ov.end_time,
-                "consultation_duration": settings.default_duration_minutes,
-                "buffer_duration": settings.buffer_minutes,
-                "consultation_modes": change_hours_ov.consultation_modes or ["online", "in-person"],
-                "clinic_location_id": change_hours_ov.clinic_location_id
+                "session_name": da.notes.strip() if da.notes and da.notes.strip() else "Consultation Hours",
+                "start_time": da.start_time,
+                "end_time": da.end_time,
+                "consultation_duration": da.appointment_duration or 30,
+                "buffer_duration": da.buffer_duration if da.buffer_duration is not None else 0,
+                "consultation_modes": da.consultation_modes if isinstance(da.consultation_modes, list) and da.consultation_modes else ["online", "in-person"],
+                "clinic_location_id": None
             })
-        else:
-            if day_avail and day_avail.is_active:
-                stored_sessions = db.query(DoctorAvailabilitySession).filter_by(
-                    availability_id=day_avail.id, is_active=True
-                ).all()
-
-                if stored_sessions:
-                    for s in stored_sessions:
-                        candidate_sessions.append({
-                            "session_name": s.session_name or "Consultation Session",
-                            "start_time": s.start_time,
-                            "end_time": s.end_time,
-                            "consultation_duration": s.consultation_duration or settings.default_duration_minutes,
-                            "buffer_duration": s.buffer_duration if s.buffer_duration is not None else settings.buffer_minutes,
-                            "consultation_modes": s.consultation_modes if isinstance(s.consultation_modes, list) else ["online", "in-person"],
-                            "clinic_location_id": s.clinic_location_id
-                        })
-                else:
-                    candidate_sessions.append({
-                        "session_name": "Standard Consultation Hours",
-                        "start_time": day_avail.start_time,
-                        "end_time": day_avail.end_time,
-                        "consultation_duration": day_avail.consultation_duration or settings.default_duration_minutes,
-                        "buffer_duration": day_avail.buffer_duration if day_avail.buffer_duration is not None else settings.buffer_minutes,
-                        "consultation_modes": day_avail.consultation_modes if isinstance(day_avail.consultation_modes, list) else ["online", "in-person"],
-                        "clinic_location_id": None
-                    })
-
-            if extra_hours_ov and extra_hours_ov.start_time and extra_hours_ov.end_time:
-                candidate_sessions.append({
-                    "session_name": "Special Extra Hours",
-                    "start_time": extra_hours_ov.start_time,
-                    "end_time": extra_hours_ov.end_time,
-                    "consultation_duration": settings.default_duration_minutes,
-                    "buffer_duration": settings.buffer_minutes,
-                    "consultation_modes": extra_hours_ov.consultation_modes or ["online", "in-person"],
-                    "clinic_location_id": extra_hours_ov.clinic_location_id
-                })
 
         # Filter candidate sessions by consult_mode & clinic_location_id
         filtered_sessions = []
@@ -864,14 +1369,6 @@ def get_available_slots(
                 "grouped_slots": {"morning": [], "afternoon": [], "evening": []}
             }
 
-        # 6. Fetch Breaks
-        if day_avail:
-            day_breaks = db.query(DoctorAvailabilityBreak).filter_by(availability_id=day_avail.id).all()
-            for b in day_breaks:
-                b_s = time_to_minutes(parse_time_str(b.start_time))
-                b_e = time_to_minutes(parse_time_str(b.end_time))
-                blocked_intervals.append((b_s, b_e))
-
         # 7. Fetch Confirmed Appointments & Holds (protecting buffer duration)
         booked_intervals = []
         booked_apts = db.query(Appointment).filter(
@@ -884,13 +1381,12 @@ def get_available_slots(
             if a.start_time and a.end_time:
                 a_start = time_to_minutes(parse_time_str(a.start_time))
                 a_end = time_to_minutes(parse_time_str(a.end_time))
-                # Add buffer protection after appointment
-                booked_intervals.append((a_start, a_end + settings.buffer_minutes))
+                booked_intervals.append((a_start, a_end))
             elif a.time:
                 try:
                     dt = datetime.strptime(a.time.replace("Today, ", "").replace("Tomorrow, ", "").strip(), "%I:%M %p")
                     t_min = dt.hour * 60 + dt.minute
-                    booked_intervals.append((t_min, t_min + settings.default_duration_minutes + settings.buffer_minutes))
+                    booked_intervals.append((t_min, t_min + settings.default_duration_minutes))
                 except Exception:
                     pass
 
@@ -906,13 +1402,13 @@ def get_available_slots(
         for h in holds:
             h_start = time_to_minutes(parse_time_str(h.start_time))
             h_end = time_to_minutes(parse_time_str(h.end_time))
-            booked_intervals.append((h_start, h_end + settings.buffer_minutes))
+            booked_intervals.append((h_start, h_end))
 
-        # 8. Minimum Notice Cutoff for Today
+        # 8. Past Time Slot Cutoff for Today
         min_notice_minute = -1
         if target_date == today_date:
             curr_kolkata_minutes = now_kolkata.hour * 60 + now_kolkata.minute
-            min_notice_minute = curr_kolkata_minutes + settings.minimum_notice_minutes
+            min_notice_minute = curr_kolkata_minutes + 1
 
         # 9. Generate Slots across Sessions
         generated_slots = []
@@ -1051,6 +1547,33 @@ def hold_appointment_slot(payload: Dict[str, Any]) -> Dict[str, Any]:
 
         req_start = time_to_minutes(parse_time_str(start_time))
         req_end = time_to_minutes(parse_time_str(end_time))
+
+        # Verify slot falls within an active date-specific availability range
+        date_avails = db.query(DoctorDateAvailability).filter(
+            DoctorDateAvailability.doctor_id == doctor_id,
+            DoctorDateAvailability.availability_date == date_str,
+            DoctorDateAvailability.availability_status == "available"
+        ).all()
+        covered = False
+        for da in date_avails:
+            da_s = time_to_minutes(parse_time_str(da.start_time))
+            da_e = time_to_minutes(parse_time_str(da.end_time))
+            if req_start >= da_s and req_end <= da_e:
+                covered = True
+                break
+        if not covered:
+            return {"success": False, "error": "Doctor does not have availability configured for this date and time."}
+
+        # Check date overrides / blocks
+        overrides = db.query(DoctorScheduleOverride).filter_by(doctor_id=doctor_id, date=date_str).all()
+        for ov in overrides:
+            if ov.is_all_day and ov.override_type in ["holiday", "leave", "blocked_time"]:
+                return {"success": False, "error": ov.reason or "Doctor is unavailable on this date."}
+            elif not ov.is_all_day and ov.override_type == "blocked_time" and ov.start_time and ov.end_time:
+                ov_s = time_to_minutes(parse_time_str(ov.start_time))
+                ov_e = time_to_minutes(parse_time_str(ov.end_time))
+                if not (req_end <= ov_s or req_start >= ov_e):
+                    return {"success": False, "error": ov.reason or "This time range is blocked by the doctor."}
 
         for a in existing_apt:
             if a.start_time and a.end_time:
@@ -1234,12 +1757,11 @@ def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
         req_s = time_to_minutes(parse_time_str(start_time))
         req_e = time_to_minutes(parse_time_str(end_time)) if end_time else req_s + 30
 
-        # Check today minimum notice window
+        # Check today past time cutoff
         if target_date == today_date:
-            settings = get_or_create_schedule_settings(db, doctor_id)
             current_minutes = now_kolkata.hour * 60 + now_kolkata.minute
-            if req_s < current_minutes + settings.minimum_notice_minutes:
-                raise ValueError(f"Appointments require at least {settings.minimum_notice_minutes} minutes notice.")
+            if req_s <= current_minutes:
+                raise ValueError("Cannot book a time slot that has already passed.")
 
         # 2. Check Leaves (DoctorLeave)
         leaves = db.query(DoctorLeave).filter(
@@ -1261,23 +1783,35 @@ def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
         overrides = db.query(DoctorScheduleOverride).filter_by(doctor_id=doctor_id, date=date_str).all()
         for ov in overrides:
             if ov.is_all_day and ov.override_type in ["holiday", "leave", "blocked_time"]:
-                raise ValueError(f"Doctor is not available on this date ({ov.reason or 'Clinic Holiday'}).")
+                raise ValueError(f"Doctor is not available on this date ({ov.reason or 'Blocked Date'}).")
             elif not ov.is_all_day and ov.override_type == "blocked_time" and ov.start_time and ov.end_time:
                 ov_s = time_to_minutes(parse_time_str(ov.start_time))
                 ov_e = time_to_minutes(parse_time_str(ov.end_time))
                 if not (req_e <= ov_s or req_s >= ov_e):
                     raise ValueError(f"This time slot is blocked: {ov.reason or 'Unavailable'}.")
 
-        # 4. Check Scheduled Breaks (DoctorAvailabilityBreak)
-        weekday = target_date.weekday()
-        day_avail = db.query(DoctorAvailability).filter_by(doctor_id=doctor_id, weekday=weekday).first()
-        if day_avail:
-            breaks = db.query(DoctorAvailabilityBreak).filter_by(availability_id=day_avail.id).all()
-            for b in breaks:
-                b_s = time_to_minutes(parse_time_str(b.start_time))
-                b_e = time_to_minutes(parse_time_str(b.end_time))
-                if not (req_e <= b_s or req_s >= b_e):
-                    raise ValueError(f"This slot overlaps with the doctor's scheduled break: {b.title or 'Break'}.")
+        # 4. Acquire SQLite write lock (if SQLite) & recheck date-specific availability + concurrency
+        try:
+            from sqlalchemy import text
+            if db.bind and db.bind.dialect.name == "sqlite":
+                db.execute(text("BEGIN IMMEDIATE"))
+        except Exception:
+            pass
+
+        date_avails = db.query(DoctorDateAvailability).filter(
+            DoctorDateAvailability.doctor_id == doctor_id,
+            DoctorDateAvailability.availability_date == date_str,
+            DoctorDateAvailability.availability_status == "available"
+        ).all()
+        is_covered = False
+        for da in date_avails:
+            da_s = time_to_minutes(parse_time_str(da.start_time))
+            da_e = time_to_minutes(parse_time_str(da.end_time))
+            if req_s >= da_s and req_e <= da_e:
+                is_covered = True
+                break
+        if not is_covered:
+            raise ValueError("This date or time range is no longer configured as available by the doctor.")
 
         # 5. Concurrency check: Ensure no overlapping confirmed appointment exists
         existing = db.query(Appointment).filter(
@@ -1291,7 +1825,26 @@ def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
                 a_s = time_to_minutes(parse_time_str(a.start_time))
                 a_e = time_to_minutes(parse_time_str(a.end_time))
                 if not (req_e <= a_s or req_s >= a_e):
-                    raise ValueError("This slot has just been reserved by another patient. Please choose another time.")
+                    return {
+                        "success": False,
+                        "conflict": True,
+                        "error": "This slot has just been reserved by another patient. Please choose another time."
+                    }
+
+        # 6. Check active slot holds from OTHER patients
+        now_utc = datetime.utcnow()
+        other_holds = db.query(AppointmentSlotHold).filter(
+            AppointmentSlotHold.doctor_id == doctor_id,
+            AppointmentSlotHold.date == date_str,
+            AppointmentSlotHold.status == "held",
+            AppointmentSlotHold.expires_at > now_utc,
+            AppointmentSlotHold.patient_id != patient_id
+        ).all()
+        for h in other_holds:
+            h_s = time_to_minutes(parse_time_str(h.start_time))
+            h_e = time_to_minutes(parse_time_str(h.end_time))
+            if not (req_e <= h_s or req_s >= h_e):
+                raise ValueError("This slot is currently held by another patient completing payment.")
 
         # Create unique reference ID
         today_code = datetime.utcnow().strftime("%Y%m%d")

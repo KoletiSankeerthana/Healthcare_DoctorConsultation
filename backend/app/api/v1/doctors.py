@@ -3,7 +3,7 @@ FastAPI Router: Doctors Discovery, Profile & Dynamic Scheduling
 """
 
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 try:
@@ -17,6 +17,13 @@ try:
         add_doctor_leave,
         cancel_doctor_leave,
         get_available_slots,
+        get_doctor_available_dates,
+        get_doctor_calendar_data,
+        create_date_availability,
+        update_date_availability,
+        delete_date_availability,
+        block_date_or_range,
+        unblock_date_or_range,
         hold_appointment_slot,
         release_slot_hold,
         book_appointment_atomic
@@ -26,6 +33,7 @@ try:
         get_approved_doctor_by_id,
         get_doctor_workspace_profile
     )
+    from backend.app.api.v1.payments import _resolve_authenticated_user
 except ImportError:
     from app.db.database import get_db
     from app.services.scheduling_service import (
@@ -37,6 +45,13 @@ except ImportError:
         add_doctor_leave,
         cancel_doctor_leave,
         get_available_slots,
+        get_doctor_available_dates,
+        get_doctor_calendar_data,
+        create_date_availability,
+        update_date_availability,
+        delete_date_availability,
+        block_date_or_range,
+        unblock_date_or_range,
         hold_appointment_slot,
         release_slot_hold,
         book_appointment_atomic
@@ -46,8 +61,22 @@ except ImportError:
         get_approved_doctor_by_id,
         get_doctor_workspace_profile
     )
+    from app.api.v1.payments import _resolve_authenticated_user
 
 router = APIRouter(tags=["Doctors & Scheduling"])
+
+
+def _verify_doctor_authorization(doctor_id: str, authorization: Optional[str]) -> Dict[str, Any]:
+    """Verifies authenticated doctor (or admin) identity and ownership for calendar mutations."""
+    auth_user = _resolve_authenticated_user(authorization)
+    if not auth_user:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    role = (auth_user.get("role") or "").lower()
+    if role not in ("doctor", "admin"):
+        raise HTTPException(status_code=403, detail="Only doctors or admins can manage availability.")
+    if role == "doctor" and auth_user.get("doctor_id") and auth_user.get("doctor_id") != doctor_id:
+        raise HTTPException(status_code=403, detail="Forbidden: You can only manage your own calendar.")
+    return auth_user
 
 class BookAppointmentRequest(BaseModel):
     doctor_id: str
@@ -115,6 +144,103 @@ def get_doctor_availability_slots(
 ):
     """Retrieve real-time dynamically generated available consultation slots for a specific doctor and date."""
     return get_available_slots(doctor_id, date, mode)
+
+
+@router.get("/doctors/{doctor_id}/available-dates")
+def get_doctor_configured_dates(
+    doctor_id: str,
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    mode: str = Query("all")
+):
+    """Retrieve only the specific dates where the doctor has configured dynamic availability."""
+    return get_doctor_available_dates(doctor_id, start_date, end_date, mode)
+
+
+@router.get("/doctors/{doctor_id}/calendar")
+def get_doctor_calendar(
+    doctor_id: str,
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None)
+):
+    """Retrieve full date-specific calendar data (availabilities, blocks, appointments) for authenticated doctor."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    try:
+        return get_doctor_calendar_data(doctor_id, start_date, end_date)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.post("/doctors/{doctor_id}/date-availability")
+def create_doctor_date_availability(
+    doctor_id: str,
+    payload: Dict[str, Any],
+    authorization: Optional[str] = Header(None)
+):
+    """Create a date-specific availability range for the authenticated doctor."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    res = create_date_availability(doctor_id, payload)
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Unable to create availability."))
+    return res
+
+
+@router.put("/doctors/{doctor_id}/date-availability/{availability_id}")
+def update_doctor_date_availability(
+    doctor_id: str,
+    availability_id: str,
+    payload: Dict[str, Any],
+    authorization: Optional[str] = Header(None)
+):
+    """Update a date-specific availability range while protecting existing confirmed appointments."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    res = update_date_availability(doctor_id, availability_id, payload)
+    if not res.get("success"):
+        code = 409 if res.get("conflict") else (404 if res.get("not_found") else 400)
+        raise HTTPException(status_code=code, detail=res)
+    return res
+
+
+@router.delete("/doctors/{doctor_id}/date-availability/{availability_id}")
+def delete_doctor_date_availability(
+    doctor_id: str,
+    availability_id: str,
+    authorization: Optional[str] = Header(None)
+):
+    """Delete a date-specific availability range; blocked if confirmed appointments exist."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    res = delete_date_availability(doctor_id, availability_id)
+    if not res.get("success"):
+        code = 409 if res.get("conflict") else (404 if res.get("not_found") else 400)
+        raise HTTPException(status_code=code, detail=res)
+    return res
+
+
+@router.post("/doctors/{doctor_id}/block-date")
+def block_doctor_date(
+    doctor_id: str,
+    payload: Dict[str, Any],
+    authorization: Optional[str] = Header(None)
+):
+    """Mark a specific date or time range as blocked/unavailable."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    res = block_date_or_range(doctor_id, payload)
+    if not res.get("success"):
+        code = 409 if res.get("conflict") else 400
+        raise HTTPException(status_code=code, detail=res)
+    return res
+
+
+@router.delete("/doctors/{doctor_id}/block-date/{override_id}")
+def unblock_doctor_date(
+    doctor_id: str,
+    override_id: str,
+    authorization: Optional[str] = Header(None)
+):
+    """Remove a blocked date or time range."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    return unblock_date_or_range(doctor_id, override_id)
 
 @router.post("/doctors/{doctor_id}/hold-slot")
 def hold_slot(doctor_id: str, payload: HoldSlotRequest):

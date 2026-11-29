@@ -91,6 +91,8 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
   const [availableSlots, setAvailableSlots] = useState<SlotItem[]>([]);
   const [selectedSlot, setSelectedSlot] = useState<SlotItem | null>(null);
   const [slotHoldId, setSlotHoldId] = useState<string | null>(null);
+  const [configuredDates, setConfiguredDates] = useState<{ date: string; available_slots_count: number }[]>([]);
+  const [loadingDates, setLoadingDates] = useState<boolean>(false);
   const activeRequestIdRef = useRef<number>(0);
 
   // Patient Info (initialized strictly from authenticated user session)
@@ -179,6 +181,31 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
   }, [doctor.id]);
 
   useEffect(() => {
+    if (!isOpen || !doctor?.id) return;
+    let cancelled = false;
+    setLoadingDates(true);
+    fetch(`/api/doctors/${doctor.id}/available-dates?mode=${consultType}`, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : { available_dates: [] }))
+      .then((data) => {
+        if (cancelled) return;
+        const list: { date: string; available_slots_count: number }[] = data?.available_dates || [];
+        setConfiguredDates(list);
+        if (list.length > 0 && !list.some((d) => d.date === selectedDate)) {
+          setSelectedDate(list[0].date);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setConfiguredDates([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingDates(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, doctor?.id, consultType]);
+
+  useEffect(() => {
     if (!isOpen || !doctor?.id || !selectedDate) return;
     fetchSlots(selectedDate, consultType);
   }, [isOpen, doctor?.id, selectedDate, consultType, fetchSlots]);
@@ -186,22 +213,6 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
   const retryFetchSlots = () => {
     fetchSlots(selectedDate, consultType);
   };
-
-  // Generate next 14 selectable calendar dates
-  const nextDates = React.useMemo(() => {
-    const list = [];
-    const base = new Date();
-    for (let i = 0; i < 14; i++) {
-      const d = new Date(base);
-      d.setDate(base.getDate() + i);
-      const iso = d.toISOString().split("T")[0];
-      const dayName = d.toLocaleDateString("en-US", { weekday: "short" });
-      const dayNum = d.getDate();
-      const monthName = d.toLocaleDateString("en-US", { month: "short" });
-      list.push({ iso, label: `${dayName}, ${dayNum} ${monthName}`, isToday: i === 0, isTomorrow: i === 1 });
-    }
-    return list;
-  }, []);
 
   // Pricing calculations
   const doctorFee = Number(doctor?.consultationFee || 500);
@@ -285,6 +296,23 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
     };
 
     try {
+      // 0. Refresh availability immediately before creating payment order to prevent double booking
+      const freshRes = await fetch(
+        `/api/doctors/${doctor.id}/availability?date=${selectedDate}&mode=${consultType}`,
+        { cache: "no-store" }
+      );
+      if (freshRes.ok) {
+        const freshData = await freshRes.json();
+        const freshSlots: SlotItem[] = freshData.slots || [];
+        const stillAvailable = freshSlots.some((s) => s.start_time === selectedSlot.start_time);
+        if (!stillAvailable) {
+          setAvailableSlots(freshSlots);
+          setSelectedSlot(freshSlots[0] || null);
+          setAvailabilityState(freshSlots.length > 0 ? "AVAILABLE" : "NO_AVAILABILITY");
+          throw new Error("This slot was just booked or is no longer available. Please select another slot.");
+        }
+      }
+
       // 1. Create Order on backend with verified pricing & Cashfree payment session
       const token = typeof window !== "undefined"
         ? (localStorage.getItem("mediverse_session_token") || (currentUser as any)?.session_token || "")
@@ -502,25 +530,50 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
                 </div>
               </div>
               <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-none">
-                {nextDates.map((item) => (
-                  <button
-                    key={item.iso}
-                    type="button"
-                    onClick={() => {
-                      setSelectedDate(item.iso);
-                      setSelectedSlot(null);
-                      setBookingError(null);
-                    }}
-                    className={`px-4 py-2.5 rounded-2xl border text-xs text-center shrink-0 transition-all ${
-                      selectedDate === item.iso
-                        ? "border-[#258FE5] bg-[#258FE5] text-white font-semibold shadow-xs"
-                        : "border-[#D5E4EF] bg-white text-[#163B63] hover:border-[#D5E4EF]"
-                    }`}
-                  >
-                    <div>{item.label}</div>
-                    {item.isToday && <span className="text-[9px] uppercase tracking-wider block opacity-80">Today</span>}
-                  </button>
-                ))}
+                {loadingDates ? (
+                  <div className="text-xs text-[#526A82] flex items-center gap-2 py-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#258FE5]" />
+                    Loading doctor&apos;s configured dates...
+                  </div>
+                ) : configuredDates.length === 0 ? (
+                  <div className="w-full p-3 rounded-2xl border border-dashed border-[#D5E4EF] bg-[#F8FBFA] text-xs text-[#526A82]">
+                    {doctor.name} has not configured any upcoming availability dates yet. You can still check a specific date using the date picker above.
+                  </div>
+                ) : (
+                  configuredDates.map((item) => {
+                    const dObj = new Date(item.date + "T00:00:00");
+                    const label = dObj.toLocaleDateString("en-US", {
+                      weekday: "short",
+                      day: "numeric",
+                      month: "short"
+                    });
+                    return (
+                      <button
+                        key={item.date}
+                        type="button"
+                        onClick={() => {
+                          setSelectedDate(item.date);
+                          setSelectedSlot(null);
+                          setBookingError(null);
+                        }}
+                        className={`px-4 py-2.5 rounded-2xl border text-xs text-center shrink-0 transition-all ${
+                          selectedDate === item.date
+                            ? "border-[#258FE5] bg-[#258FE5] text-white font-semibold shadow-xs"
+                            : "border-[#D5E4EF] bg-white text-[#163B63] hover:border-[#258FE5]/60"
+                        }`}
+                      >
+                        <div>{label}</div>
+                        <span
+                          className={`text-[10px] block ${
+                            selectedDate === item.date ? "text-white/90" : "text-emerald-600 font-medium"
+                          }`}
+                        >
+                          {item.available_slots_count} slot{item.available_slots_count === 1 ? "" : "s"}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
               </div>
             </div>
 
@@ -652,26 +705,23 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
                     </p>
                     <p className="text-[11px] text-[#526A82] max-w-sm mx-auto mt-1">
                       {availabilityErrorMessage
-                        ? "Please select another upcoming date from the calendar to find open consultation slots."
-                        : selectedDate === nextDates[0]?.iso
-                        ? "Today's consultation hours have concluded or the doctor is fully booked. Please select tomorrow or an upcoming date above."
-                        : "The doctor has no available consultation hours on this date. Please select another date above."}
+                        ? "Please select another upcoming date from the configured calendar dates above to find open consultation slots."
+                        : "The doctor has no available consultation hours on this date. Please select one of the doctor's configured dates above."}
                     </p>
                   </div>
-                  {selectedDate === nextDates[0]?.iso && nextDates.length > 1 && (
+                  {configuredDates.length > 0 && configuredDates[0].date !== selectedDate && (
                     <div className="pt-1">
                       <Button
                         type="button"
                         variant="primary"
                         size="sm"
                         onClick={() => {
-                          const tomorrow = nextDates.find((d) => !d.isToday) || nextDates[1];
-                          if (tomorrow) setSelectedDate(tomorrow.iso);
+                          setSelectedDate(configuredDates[0].date);
                         }}
                         className="text-xs mx-auto"
                         rightIcon={<ChevronRight className="w-3.5 h-3.5" />}
                       >
-                        View Slots for Tomorrow ({nextDates[1]?.label})
+                        Select Next Available Date ({configuredDates[0].date})
                       </Button>
                     </div>
                   )}

@@ -54,6 +54,13 @@ from backend.app.services.scheduling_service import (
     check_leave_appointment_conflicts,
     add_schedule_override,
     remove_schedule_override,
+    get_doctor_calendar_data,
+    get_doctor_available_dates,
+    create_date_availability,
+    update_date_availability,
+    delete_date_availability,
+    block_date_or_range,
+    unblock_date_or_range,
     cancel_appointment as cancel_apt_service,
     reschedule_appointment as reschedule_apt_service,
     join_video_consultation,
@@ -1310,6 +1317,43 @@ if __name__ == "__main__":
             doctor_id = sys.argv[2]
             override_id = sys.argv[3]
             res = remove_schedule_override(doctor_id, override_id)
+            print(json.dumps(res))
+        elif action == "doctor_calendar":
+            doctor_id = sys.argv[2]
+            start_d = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None
+            end_d = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else None
+            res = get_doctor_calendar_data(doctor_id, start_d, end_d)
+            print(json.dumps(res))
+        elif action == "available_dates":
+            doctor_id = sys.argv[2]
+            mode = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else "all"
+            res = get_doctor_available_dates(doctor_id, None, None, mode)
+            print(json.dumps(res))
+        elif action == "create_date_availability":
+            payload = json.loads(sys.stdin.read())
+            doctor_id = payload.get("doctor_id") or (sys.argv[2] if len(sys.argv) > 2 else "")
+            res = create_date_availability(doctor_id, payload)
+            print(json.dumps(res))
+        elif action == "update_date_availability":
+            payload = json.loads(sys.stdin.read())
+            doctor_id = payload.get("doctor_id") or sys.argv[2]
+            avail_id = payload.get("availability_id") or sys.argv[3]
+            res = update_date_availability(doctor_id, avail_id, payload)
+            print(json.dumps(res))
+        elif action == "delete_date_availability":
+            doctor_id = sys.argv[2]
+            avail_id = sys.argv[3]
+            res = delete_date_availability(doctor_id, avail_id)
+            print(json.dumps(res))
+        elif action == "block_date":
+            payload = json.loads(sys.stdin.read())
+            doctor_id = payload.get("doctor_id") or sys.argv[2]
+            res = block_date_or_range(doctor_id, payload)
+            print(json.dumps(res))
+        elif action == "unblock_date":
+            doctor_id = sys.argv[2]
+            override_id = sys.argv[3]
+            res = unblock_date_or_range(doctor_id, override_id)
             print(json.dumps(res))
         elif action == "patient_notifications":
             patient_id = sys.argv[2] if len(sys.argv) > 2 else "pt-101"

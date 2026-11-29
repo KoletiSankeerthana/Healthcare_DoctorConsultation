@@ -119,14 +119,38 @@ def get_doctor_availability_slots(
 @router.post("/doctors/{doctor_id}/hold-slot")
 def hold_slot(doctor_id: str, payload: HoldSlotRequest):
     """Temporarily hold a consultation slot for 5 minutes during checkout to avoid booking collisions."""
-    return hold_appointment_slot(
-        doctor_id=doctor_id,
-        date_str=payload.date,
-        start_time_str=payload.start_time,
-        end_time_str=payload.end_time,
-        patient_id=payload.patient_id,
-        hold_seconds=payload.hold_seconds
-    )
+    data = {
+        "doctor_id": doctor_id,
+        "date": payload.date,
+        "start_time": payload.start_time,
+        "end_time": payload.end_time,
+        "patient_id": payload.patient_id,
+        "hold_seconds": payload.hold_seconds
+    }
+    res = hold_appointment_slot(data)
+    if not res.get("success"):
+        raise HTTPException(
+            status_code=409,
+            detail=res.get("error", "This slot is currently held or unavailable. Please choose another slot.")
+        )
+    return res
+
+@router.post("/appointments/hold")
+def hold_appointment_slot_generic(payload: Dict[str, Any]):
+    """Generic endpoint to hold an appointment slot."""
+    res = hold_appointment_slot(payload)
+    if not res.get("success"):
+        raise HTTPException(
+            status_code=409,
+            detail=res.get("error", "This slot is currently held or unavailable. Please choose another slot.")
+        )
+    return res
+
+@router.delete("/appointments/hold")
+def release_appointment_hold_generic(hold_id: str = Query(...)):
+    """Release a temporary appointment slot hold."""
+    released = release_slot_hold(hold_id)
+    return {"success": released}
 
 @router.post("/doctors/{doctor_id}/book")
 def book_consultation(doctor_id: str, payload: BookAppointmentRequest):

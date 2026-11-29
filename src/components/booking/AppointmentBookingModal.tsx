@@ -225,7 +225,8 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
       if (res.ok && data.success) {
         setSlotHoldId(data.hold_id);
       } else if (res.status === 409) {
-        setBookingError("This slot was just held by another patient. Please pick another available time.");
+        setBookingError(data.error || "This slot was just held by another patient. Please pick another available time.");
+        setSelectedSlot(null);
       }
     } catch (err) {
       // Continue gracefully even if hold service is busy
@@ -462,7 +463,11 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
                     type="date"
                     value={selectedDate}
                     min={new Date().toISOString().split("T")[0]}
-                    onChange={(e) => setSelectedDate(e.target.value)}
+                    onChange={(e) => {
+                      setSelectedDate(e.target.value);
+                      setSelectedSlot(null);
+                      setBookingError(null);
+                    }}
                     className="text-xs px-2.5 py-1 rounded-xl border border-[#D5E4EF] text-[#163B63] bg-white focus:outline-none focus:ring-1 focus:ring-[#258FE5]"
                   />
                   <span className="text-[10px] text-[#64748B] hidden sm:inline">(IST)</span>
@@ -473,7 +478,11 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
                   <button
                     key={item.iso}
                     type="button"
-                    onClick={() => setSelectedDate(item.iso)}
+                    onClick={() => {
+                      setSelectedDate(item.iso);
+                      setSelectedSlot(null);
+                      setBookingError(null);
+                    }}
                     className={`px-4 py-2.5 rounded-2xl border text-xs text-center shrink-0 transition-all ${
                       selectedDate === item.iso
                         ? "border-[#258FE5] bg-[#258FE5] text-white font-semibold shadow-xs"

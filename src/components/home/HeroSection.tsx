@@ -33,20 +33,20 @@ export const HeroSection: React.FC = () => {
       {/* Immersive Hero Container Sized Dynamically to Fit Desktop Viewport Without Clipping */}
       <div className="relative overflow-hidden rounded-[24px] sm:rounded-[32px] lg:rounded-[38px] shadow-luxury border border-[#D5E4EF] min-h-[600px] lg:min-h-[calc(100svh-4.75rem)] lg:max-h-[820px] xl:max-h-[860px] flex items-center">
 
-        {/* Background Photograph: Professional Doctor Team (Photorealistic 3-Doctor Consultation Team) */}
+        {/* Background Photograph: Male Doctor in Video Call Consultation with 20-Year-Old Patient */}
         <div className="absolute inset-0 z-0">
           <Image
             src={
               imgError
                 ? "https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&w=2400&q=85"
-                : "/images/hero-doctor-consult.jpg"
+                : "/images/hero-telemedicine-consult.jpg"
             }
-            alt="Professional healthcare team of verified medical doctors with stethoscopes in modern clinical hospital environment"
+            alt="Male doctor in telemedicine video call consultation with 20-year-old patient"
             fill
             priority
             sizes="100vw"
             onError={() => setImgError(true)}
-            className="object-cover object-center lg:object-[70%_center] transform scale-[1.01]"
+            className="object-cover object-[75%_center] lg:object-[72%_center] transform scale-[1.01]"
           />
 
           {/* Ocean Blue & Turquoise Directional Gradient: High Text Contrast on Left, Clear Doctor Visibility on Center/Right */}

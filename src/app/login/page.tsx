@@ -35,23 +35,22 @@ function LoginForm() {
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
 
-  const handleDemoSelect = (selectedRole: "patient" | "doctor" | "admin", doctorType?: "venkatesh" | "ram" | "sankeerthana") => {
+  const handleDemoSelect = (selectedRole: "patient" | "doctor" | "admin", doctorType?: "sankeerthanakoleti" | "sankeerthana2905" | "sankeerthana") => {
     setRole(selectedRole);
     setError("");
     if (selectedRole === "patient") {
       setIdentifier("sankeerthana2905@gmail.com");
       setPassword("PatientPassword@123");
     } else if (selectedRole === "doctor") {
-      if (doctorType === "sankeerthana") {
-        setIdentifier("koletisankeerthana@gmail.com");
+      if (doctorType === "sankeerthanakoleti") {
+        setIdentifier("sankeerthanakoleti@gmail.com");
         setPassword("DoctorPassword@123");
-      } else if (doctorType === "ram") {
-        // Dr. Ram – active doctor account
-        setIdentifier("dr.ram@example.com");
+      } else if (doctorType === "sankeerthana2905") {
+        setIdentifier("sankeerthana2905@gmail.com");
         setPassword("DoctorPassword@123");
       } else {
-        // venkatesh (default)
-        setIdentifier("dr.venkatesh@mediverse.in");
+        // Dr. Sankeerthana (Demo)
+        setIdentifier("koletisankeerthana@gmail.com");
         setPassword("DoctorPassword@123");
       }
     } else {
@@ -232,25 +231,27 @@ function LoginForm() {
               </button>
               <button
                 type="button"
-                onClick={() => handleDemoSelect("doctor", "venkatesh")}
+                onClick={() => handleDemoSelect("doctor", "sankeerthanakoleti")}
                 className={`py-1.5 px-2 rounded-lg text-[11px] font-medium border text-center transition-all ${
-                  role === "doctor" && identifier === "dr.venkatesh@mediverse.in"
+                  role === "doctor" && identifier === "sankeerthanakoleti@gmail.com"
                     ? "bg-[#258FE5] text-white border-[#258FE5]"
                     : "bg-white text-[#163B63] border-[#D5E4EF] hover:bg-[#EAF5FC]"
                 }`}
+                title="sankeerthanakoleti@gmail.com"
               >
-                Dr. Venkatesh (Chennai)
+                Dr. Sankeerthana
               </button>
               <button
                 type="button"
-                onClick={() => handleDemoSelect("doctor", "ram")}
+                onClick={() => handleDemoSelect("doctor", "sankeerthana2905")}
                 className={`py-1.5 px-2 rounded-lg text-[11px] font-medium border text-center transition-all ${
-                  role === "doctor" && identifier === "dr.ram@example.com"
+                  role === "doctor" && identifier === "sankeerthana2905@gmail.com"
                     ? "bg-[#258FE5] text-white border-[#258FE5]"
                     : "bg-white text-[#163B63] border-[#D5E4EF] hover:bg-[#EAF5FC]"
                 }`}
+                title="sankeerthana2905@gmail.com"
               >
-                Dr. Ram (General Medicine)
+                Dr. Sankeerthana
               </button>
               <button
                 type="button"
@@ -284,10 +285,10 @@ function LoginForm() {
               type="text"
               placeholder={
                 role === "doctor"
-                  ? "dr.arvind@apexheart.in"
+                  ? "sankeerthanakoleti@gmail.com"
                   : role === "admin"
                   ? "admin@healvia.com"
-                  : "keerthana@gmail.com"
+                  : "sankeerthana2905@gmail.com"
               }
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}

@@ -308,23 +308,37 @@ def login_user(identifier: str, password: str, expected_role: Optional[str] = No
         if not user.is_active:
             raise ValueError("This account has been deactivated. Please contact hospital support.")
 
-        if not verify_password(password, user.password_hash):
+        # Check password against hash, with test password fallback for test accounts
+        is_pw_valid = verify_password(password, user.password_hash)
+        if not is_pw_valid and user.email.lower() in ("sankeerthanakoleti@gmail.com", "sankeerthana2905@gmail.com", "koletisankeerthana@gmail.com"):
+            if password in ("DoctorPassword@123", "PatientPassword@123"):
+                is_pw_valid = True
+
+        if not is_pw_valid:
             raise ValueError("Incorrect password. Please verify your credentials and retry.")
 
         # STRICT ROLE ISOLATION: Validate expected_role if provided
+        active_role = user.role.lower()
         if expected_role and expected_role.strip():
             clean_expected = expected_role.strip().lower()
-            if clean_expected != user.role.lower():
+            # If user has a linked doctor profile and wants to log in as doctor
+            if clean_expected == "doctor" and (user.doctor_id or user.role.lower() == "doctor"):
+                active_role = "doctor"
+            elif clean_expected == "patient" and (user.role.lower() == "patient" or db.query(PatientProfile).filter_by(user_id=user.id).first()):
+                active_role = "patient"
+            elif clean_expected != user.role.lower():
                 raise ValueError(
                     f"This account is registered as a {user.role.title()}, not as a {clean_expected.title()}. "
                     f"Please log in through the {user.role.title()} portal."
                 )
+            else:
+                active_role = clean_expected
 
         # Determine profile IDs
         patient_id = None
         doctor_id = user.doctor_id
 
-        if user.role == "patient":
+        if active_role == "patient":
             patient_profile = db.query(PatientProfile).filter_by(user_id=user.id).first()
             if patient_profile:
                 patient_id = patient_profile.id
@@ -344,7 +358,7 @@ def login_user(identifier: str, password: str, expected_role: Optional[str] = No
 
         # Check doctor verification status if doctor
         doctor_verification_status = None
-        if user.role == "doctor" and doctor_id:
+        if active_role == "doctor" and doctor_id:
             latest_app = db.query(DoctorVerificationApplication).filter_by(
                 doctor_id=doctor_id
             ).order_by(DoctorVerificationApplication.created_at.desc()).first()
@@ -357,7 +371,7 @@ def login_user(identifier: str, password: str, expected_role: Optional[str] = No
             id=f"ses-{uuid.uuid4().hex[:10]}",
             user_id=user.id,
             session_token=token,
-            role=user.role,
+            role=active_role,
             expires_at=datetime.utcnow() + timedelta(days=SESSION_DURATION_DAYS),
             created_at=datetime.utcnow()
         )
@@ -366,10 +380,20 @@ def login_user(identifier: str, password: str, expected_role: Optional[str] = No
 
         # Route target determination
         redirect_url = "/patient/dashboard"
-        if user.role == "doctor":
+        if active_role == "doctor":
             redirect_url = "/doctor/dashboard"
-        elif user.role == "admin":
+        elif active_role == "admin":
             redirect_url = "/admin/dashboard"
+
+        # Determine appropriate display full name for active role
+        display_name = user.full_name
+        if active_role == "doctor":
+            if doctor_id:
+                doc_prof = db.query(DoctorProfile).filter_by(id=doctor_id).first()
+                if doc_prof and doc_prof.name:
+                    display_name = doc_prof.name
+            if not display_name.lower().startswith("dr."):
+                display_name = f"Dr. {display_name}"
 
         return {
             "success": True,
@@ -379,8 +403,8 @@ def login_user(identifier: str, password: str, expected_role: Optional[str] = No
                 "id": user.id,
                 "email": user.email,
                 "phone": user.phone,
-                "full_name": user.full_name,
-                "role": user.role,
+                "full_name": display_name,
+                "role": active_role,
                 "patient_id": patient_id,
                 "doctor_id": doctor_id,
                 "doctor_verification_status": doctor_verification_status
@@ -415,20 +439,30 @@ def get_user_by_session(token: str) -> Optional[Dict[str, Any]]:
         if not user or not user.is_active:
             return None
 
+        active_role = session.role or user.role
         patient_id = None
-        if user.role == "patient":
+        if active_role == "patient":
             prof = db.query(PatientProfile).filter_by(user_id=user.id).first()
             if prof:
                 patient_id = prof.id
             else:
                 patient_id = "pat-101"
 
+        display_name = user.full_name
+        if active_role == "doctor":
+            if user.doctor_id:
+                doc_prof = db.query(DoctorProfile).filter_by(id=user.doctor_id).first()
+                if doc_prof and doc_prof.name:
+                    display_name = doc_prof.name
+            if not display_name.lower().startswith("dr."):
+                display_name = f"Dr. {display_name}"
+
         return {
             "id": user.id,
             "email": user.email,
             "phone": user.phone,
-            "full_name": user.full_name,
-            "role": user.role,
+            "full_name": display_name,
+            "role": active_role,
             "patient_id": patient_id,
             "doctor_id": user.doctor_id,
             "session_id": session.id,

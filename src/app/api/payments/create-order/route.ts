@@ -10,7 +10,7 @@ const BACKEND_URL = getBackendApiUrl();
 
 export async function POST(request: NextRequest) {
   try {
-    const { user, error } = requireAuth(request);
+    const { user, error } = await requireAuth(request);
     if (error) return error;
     const body = await request.json();
     const paymentMode = getPaymentMode();
@@ -30,9 +30,13 @@ export async function POST(request: NextRequest) {
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 12000);
+      const sessionToken = user.session_token || request.cookies.get("mediverse_session")?.value;
       const fastApiRes = await fetch(`${BACKEND_URL}/payments/create-order`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(sessionToken ? { "Authorization": `Bearer ${sessionToken}` } : {})
+        },
         body: JSON.stringify(payload),
         signal: controller.signal
       });

@@ -4,7 +4,7 @@ import { callDbBridge } from "@/lib/pythonBridge";
 import { getBackendApiUrl } from "@/lib/backendUrl";
 
 export async function GET(request: NextRequest) {
-  const { user, error } = requireAuth(request);
+  const { user, error } = await requireAuth(request);
   if (error) return error;
 
   const { searchParams } = new URL(request.url);
@@ -54,7 +54,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const { user, error } = requireAuth(request);
+  const { user, error } = await requireAuth(request);
   if (error) return error;
 
   try {

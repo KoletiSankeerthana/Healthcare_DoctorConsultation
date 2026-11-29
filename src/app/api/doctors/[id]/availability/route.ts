@@ -58,7 +58,7 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> | { id: string } }
 ) {
-  const { user, error } = requireAuth(request, ["doctor", "admin"]);
+  const { user, error } = await requireAuth(request, ["doctor", "admin"]);
   if (error) return error;
 
   const resolved = await params;

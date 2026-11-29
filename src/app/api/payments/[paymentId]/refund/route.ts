@@ -7,7 +7,7 @@ export async function POST(
   { params }: { params: { paymentId: string } }
 ) {
   try {
-    const { user, error } = requireAuth(request);
+    const { user, error } = await requireAuth(request);
     if (error) return error;
     const paymentId = params.paymentId;
     const body = await request.json().catch(() => ({}));

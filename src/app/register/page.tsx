@@ -90,6 +90,14 @@ function RegisterContent() {
       }
 
       setIsSuccess(true);
+      try {
+        if (data.user) {
+          localStorage.setItem("mediverse_auth_user", JSON.stringify(data.user));
+        }
+        if (data.session_token) {
+          localStorage.setItem("mediverse_session_token", data.session_token);
+        }
+      } catch (e) {}
       setTimeout(() => {
         router.push(redirectTarget || data.redirect_url || "/patient/dashboard");
         router.refresh();

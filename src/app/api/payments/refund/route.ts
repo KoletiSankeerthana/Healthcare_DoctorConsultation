@@ -4,7 +4,7 @@ import { requireAuth } from "@/lib/server-auth";
 
 export async function POST(request: NextRequest) {
   try {
-    const { user, error } = requireAuth(request);
+    const { user, error } = await requireAuth(request);
     if (error) return error;
     const body = await request.json();
     const paymentId = body.payment_id || body.paymentId;

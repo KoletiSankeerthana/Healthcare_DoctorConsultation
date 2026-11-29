@@ -252,9 +252,16 @@ function CheckoutContent() {
       };
 
       console.info("[Checkout] Creating payment order on backend...");
+      const token = typeof window !== "undefined" ? localStorage.getItem("mediverse_session_token") || "" : "";
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+      }
+
       const orderRes = await fetch("/api/payments/create-order", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
+        credentials: "include",
         body: JSON.stringify(createOrderPayload)
       });
 
@@ -331,9 +338,16 @@ function CheckoutContent() {
 
     try {
       console.info("[Checkout] Verifying Cashfree payment with server...");
+      const token = typeof window !== "undefined" ? localStorage.getItem("mediverse_session_token") || "" : "";
+      const verifyHeaders: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) {
+        verifyHeaders["Authorization"] = `Bearer ${token}`;
+      }
+
       const verifyRes = await fetch("/api/payments/verify", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: verifyHeaders,
+        credentials: "include",
         body: JSON.stringify({
           order_id: orderData.order_id,
           cf_order_id: orderData.cf_order_id || (paymentDetails && paymentDetails.cf_order_id),

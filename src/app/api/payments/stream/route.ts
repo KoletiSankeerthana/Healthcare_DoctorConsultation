@@ -12,7 +12,7 @@ export async function GET(request: NextRequest) {
     return new Response("Missing payment_id or order_id parameter", { status: 400 });
   }
 
-  const { user, error } = requireAuth(request);
+  const { user, error } = await requireAuth(request);
     if (error) return error;
   const encoder = new TextEncoder();
 

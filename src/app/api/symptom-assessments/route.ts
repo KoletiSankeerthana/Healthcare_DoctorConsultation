@@ -4,7 +4,7 @@ import { requireAuth } from "@/lib/server-auth";
 import { getBackendApiUrl } from "@/lib/backendUrl";
 
 export async function POST(request: NextRequest) {
-  const { user, error } = requireAuth(request);
+  const { user, error } = await requireAuth(request);
   if (error) return error;
 
   try {
@@ -76,7 +76,7 @@ export async function POST(request: NextRequest) {
 }
 
 export async function GET(request: NextRequest) {
-  const { user, error } = requireAuth(request);
+  const { user, error } = await requireAuth(request);
   if (error) return error;
 
   try {

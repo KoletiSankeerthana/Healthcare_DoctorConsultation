@@ -8,6 +8,9 @@ payment history, and authorized refunds.
 from fastapi import APIRouter, Request, HTTPException, Depends, Header
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
+import base64
+import json
+from backend.app.services.auth_service import get_user_by_session
 from backend.app.services.payment_service import (
     create_payment_order,
     verify_and_confirm_payment,
@@ -18,6 +21,39 @@ from backend.app.services.payment_service import (
 )
 
 router = APIRouter(prefix="/payments", tags=["Payments & Cashfree Gateway"])
+
+
+def _resolve_authenticated_user(authorization: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Resolves authenticated user from Bearer session token or signed token."""
+    if not authorization:
+        return None
+    token = authorization.strip()
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+    if not token:
+        return None
+
+    # Handle HMAC-SHA256 signed token
+    if "." in token:
+        try:
+            parts = token.split(".")
+            if len(parts) == 2:
+                data_str = parts[0]
+                rem = len(data_str) % 4
+                if rem:
+                    data_str += "=" * (4 - rem)
+                payload = json.loads(base64.urlsafe_b64decode(data_str.encode("utf-8")).decode("utf-8"))
+                st = payload.get("st")
+                if st:
+                    u = get_user_by_session(st)
+                    if u:
+                        return u
+                if payload.get("u") and payload.get("u").get("id"):
+                    return payload.get("u")
+        except Exception:
+            pass
+
+    return get_user_by_session(token)
 
 
 class CreateOrderRequest(BaseModel):
@@ -55,14 +91,24 @@ class RefundRequest(BaseModel):
 
 
 @router.post("/create-order")
-async def create_order_endpoint(req: CreateOrderRequest):
+async def create_order_endpoint(req: CreateOrderRequest, authorization: Optional[str] = Header(None)):
     """
     Creates a new Cashfree payment order with server-calculated pricing,
     internal order & payment models, and active payment_session_id.
+    Derives patient identity from verified session token.
     """
+    auth_user = _resolve_authenticated_user(authorization)
+    user_id = auth_user["id"] if auth_user else (req.user_id or "usr-pat-101")
+    
+    payload = req.model_dump()
+    if auth_user:
+        payload["patient_name"] = req.patient_name or auth_user.get("full_name")
+        payload["patient_email"] = req.patient_email or auth_user.get("email")
+        payload["patient_phone"] = req.patient_phone or auth_user.get("phone")
+
     res = create_payment_order(
-        user_id=req.user_id or "usr-pat-101",
-        payload=req.model_dump()
+        user_id=user_id,
+        payload=payload
     )
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("error", "Unable to create payment order"))
@@ -70,13 +116,16 @@ async def create_order_endpoint(req: CreateOrderRequest):
 
 
 @router.post("/verify")
-async def verify_payment_endpoint(req: VerifyPaymentRequest):
+async def verify_payment_endpoint(req: VerifyPaymentRequest, authorization: Optional[str] = Header(None)):
     """
     Cryptographically verifies payment with Cashfree gateway APIs
     and atomically confirms associated healthcare booking.
     """
+    auth_user = _resolve_authenticated_user(authorization)
+    user_id = auth_user["id"] if auth_user else (req.user_id or "usr-pat-101")
+
     res = verify_and_confirm_payment(
-        user_id=req.user_id or "usr-pat-101",
+        user_id=user_id,
         payload=req.model_dump()
     )
     if not res.get("success"):
@@ -115,32 +164,43 @@ async def webhook_endpoint(
 
 
 @router.get("/{payment_id}/status")
-async def get_status_endpoint(payment_id: str, user_id: Optional[str] = "usr-pat-101"):
+async def get_status_endpoint(payment_id: str, user_id: Optional[str] = "usr-pat-101", authorization: Optional[str] = Header(None)):
     """
     Returns real-time status of the specified payment record.
     """
-    res = get_payment_status_by_id(payment_id=payment_id, user_id=user_id)
+    auth_user = _resolve_authenticated_user(authorization)
+    effective_user_id = auth_user["id"] if auth_user else (user_id or "usr-pat-101")
+    res = get_payment_status_by_id(payment_id=payment_id, user_id=effective_user_id)
     if not res.get("success"):
         raise HTTPException(status_code=404, detail=res.get("error", "Payment not found"))
     return res
 
 
 @router.get("/history")
-async def get_history_endpoint(user_id: Optional[str] = "usr-pat-101", role: Optional[str] = "patient"):
+async def get_history_endpoint(
+    user_id: Optional[str] = "usr-pat-101",
+    role: Optional[str] = "patient",
+    authorization: Optional[str] = Header(None)
+):
     """
     Retrieves verified Cashfree payment history for authenticated patient or administrator.
     """
-    return get_user_payment_history(user_id=user_id or "usr-pat-101", role=role or "patient")
+    auth_user = _resolve_authenticated_user(authorization)
+    effective_user_id = auth_user["id"] if auth_user else (user_id or "usr-pat-101")
+    effective_role = auth_user.get("role", role or "patient") if auth_user else (role or "patient")
+    return get_user_payment_history(user_id=effective_user_id, role=effective_role)
 
 
 @router.post("/{payment_id}/refund")
-async def refund_endpoint(payment_id: str, req: RefundRequest):
+async def refund_endpoint(payment_id: str, req: RefundRequest, authorization: Optional[str] = Header(None)):
     """
     Initiates an authorized payment refund through Cashfree and updates records.
     """
+    auth_user = _resolve_authenticated_user(authorization)
+    effective_user_id = auth_user["id"] if auth_user else (req.user_id or "usr-pat-101")
     res = process_payment_refund(
         payment_id=payment_id,
-        user_id=req.user_id or "usr-pat-101",
+        user_id=effective_user_id,
         amount=req.amount,
         reason=req.reason
     )

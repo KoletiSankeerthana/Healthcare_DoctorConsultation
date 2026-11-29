@@ -203,7 +203,10 @@ class Settings(BaseSettings):
         "http://localhost:8000",
         "http://127.0.0.1:8000",
         "http://localhost:5000",
-        "http://127.0.0.1:5000"
+        "http://127.0.0.1:5000",
+        "https://healthcare-doctor-consultation.vercel.app",
+        "https://healvia.vercel.app",
+        "https://healthcare-doctorconsultation.onrender.com"
     ]
 
     # Payment Gateway Configuration (Cashfree Payments & Test Mock Mode)

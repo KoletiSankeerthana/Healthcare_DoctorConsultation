@@ -7,7 +7,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { user, error } = requireAuth(request, ["patient", "admin"]);
+    const { user, error } = await requireAuth(request, ["patient", "admin"]);
     if (error) return error;
 
     const { id } = await params;

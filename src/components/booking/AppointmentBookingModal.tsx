@@ -234,7 +234,17 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
   };
 
   const handleConfirmAndPay = async () => {
-    if (!user) {
+    let currentUser = user;
+    if (!currentUser && typeof window !== "undefined") {
+      try {
+        const cached = localStorage.getItem("mediverse_auth_user");
+        if (cached) {
+          currentUser = JSON.parse(cached);
+        }
+      } catch (e) {}
+    }
+
+    if (!currentUser) {
       setBookingError("Authentication required. Please sign in to book your appointment.");
       window.location.href = `/login?redirect=${encodeURIComponent(`/doctors?autoBookDoctor=${doctor.id}`)}`;
       return;
@@ -248,10 +258,10 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
     setIsSubmitting(true);
     setBookingError(null);
 
-    const activePatientId = user.patient_id || user.id;
-    const activePatientName = patientName.trim() || user.full_name || "Patient";
-    const activePatientEmail = patientEmail.trim() || user.email;
-    const activePatientPhone = patientPhone.trim() || user.phone || "";
+    const activePatientId = currentUser.patient_id || currentUser.id;
+    const activePatientName = patientName.trim() || currentUser.full_name || "Patient";
+    const activePatientEmail = patientEmail.trim() || currentUser.email;
+    const activePatientPhone = patientPhone.trim() || currentUser.phone || "+91 98765 43210";
 
     const bookingPayload = {
       doctor_id: doctor.id,
@@ -271,9 +281,18 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
 
     try {
       // 1. Create Order on backend with verified pricing & Cashfree payment session
+      const token = typeof window !== "undefined"
+        ? (localStorage.getItem("mediverse_session_token") || (currentUser as any)?.session_token || "")
+        : "";
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+      }
+
       const orderRes = await fetch("/api/payments/create-order", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
+        credentials: "include",
         body: JSON.stringify({
           service_type: "doctor_consultation",
           doctor_id: doctor.id,
@@ -313,7 +332,8 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
         try {
           const verifyRes = await fetch("/api/payments/verify", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers,
+            credentials: "include",
             body: JSON.stringify({
               order_id: orderData.order_id,
               cf_order_id: orderData.cf_order_id,

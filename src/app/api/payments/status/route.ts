@@ -4,7 +4,7 @@ import { requireAuth } from "@/lib/server-auth";
 
 export async function GET(request: NextRequest) {
   try {
-    const { user, error } = requireAuth(request);
+    const { user, error } = await requireAuth(request);
     if (error) return error;
     const { searchParams } = new URL(request.url);
     const paymentId = searchParams.get("payment_id") || searchParams.get("id") || searchParams.get("order_id");

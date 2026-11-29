@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { sendDoctorRegistrationNotification } from "@/lib/emailService";
 import { getBackendApiUrl } from "@/lib/backendUrl";
+import { createSignedSessionToken } from "@/lib/server-auth";
 
 export async function POST(request: NextRequest) {
   try {
@@ -56,14 +57,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const userWithToken = {
+      ...result.user,
+      session_token: result.session_token
+    };
+
     const response = NextResponse.json({
       success: true,
-      user: result.user,
+      user: userWithToken,
+      session_token: result.session_token,
       redirect_url: result.redirect_url || "/patient/dashboard",
       message: "Account created successfully."
     });
 
-    // Set authenticated session cookie
+    // Set authenticated session cookies
     if (result.session_token) {
       response.cookies.set("mediverse_session", result.session_token, {
         httpOnly: true,
@@ -72,6 +79,17 @@ export async function POST(request: NextRequest) {
         path: "/",
         maxAge: 7 * 24 * 60 * 60 // 7 days
       });
+
+      // Set cryptographically signed session token for zero-latency serverless verification
+      const signedAuth = createSignedSessionToken(userWithToken, result.session_token);
+      response.cookies.set("mediverse_auth", signedAuth, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        path: "/",
+        maxAge: 7 * 24 * 60 * 60
+      });
+
       // Also set client-readable role hint
       response.cookies.set("mediverse_role", result.user.role, {
         httpOnly: false,

@@ -7,7 +7,7 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { user, error } = requireAuth(request);
+  const { user, error } = await requireAuth(request);
   if (error) return error;
 
   try {
@@ -58,7 +58,7 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { user, error } = requireAuth(request);
+  const { user, error } = await requireAuth(request);
   if (error) return error;
 
   try {

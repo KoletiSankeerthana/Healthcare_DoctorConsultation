@@ -459,7 +459,7 @@ def create_payment_order(
         }
 
         # Return and webhook notification URLs
-        frontend_app_url = os.getenv("NEXT_PUBLIC_APP_URL", "https://healvia.vercel.app").rstrip("/")
+        frontend_app_url = os.getenv("NEXT_PUBLIC_APP_URL", os.getenv("FRONTEND_URL", "https://healthcare-doctor-consultation.vercel.app")).rstrip("/")
         backend_api_url = os.getenv("BACKEND_API_URL", "https://healthcare-doctorconsultation.onrender.com/api/v1").rstrip("/")
 
         order_meta = {

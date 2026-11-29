@@ -405,7 +405,7 @@ export async function POST(
     const appId = routePath[routePath.length - 2];
 
     // Verify admin privileges
-    const { user: authUser, error: authError } = requireAuth(request, ["admin"]);
+    const { user: authUser, error: authError } = await requireAuth(request, ["admin"]);
     const roleCookie = request.cookies.get("mediverse_role")?.value;
     if (authError && roleCookie !== "admin" && !bodyPayload.admin_id?.startsWith("admin")) {
       return authError;

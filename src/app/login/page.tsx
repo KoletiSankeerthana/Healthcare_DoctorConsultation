@@ -93,6 +93,15 @@ function LoginForm() {
 
       setSuccessMsg(data.message || "Authentication successful. Directing to your workspace...");
 
+      try {
+        if (data.user) {
+          localStorage.setItem("mediverse_auth_user", JSON.stringify(data.user));
+        }
+        if (data.session_token) {
+          localStorage.setItem("mediverse_session_token", data.session_token);
+        }
+      } catch (e) {}
+
       // Determine target destination
       const destination = redirectTarget || data.redirect_url || (
         data.user.role === "doctor" ? "/doctor/dashboard" :

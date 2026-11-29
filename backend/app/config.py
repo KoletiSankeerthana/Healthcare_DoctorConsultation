@@ -212,8 +212,15 @@ class Settings(BaseSettings):
     # Payment Gateway Configuration (Cashfree Payments & Test Mock Mode)
     PAYMENT_MODE: str = os.getenv("PAYMENT_MODE", "cashfree").lower().strip()
     CASHFREE_APP_ID: str = (os.getenv("CASHFREE_APP_ID", "") or "TEST11383418060f31106d0d2650ceb481438311").strip()
-    CASHFREE_SECRET_KEY: str = (os.getenv("CASHFREE_SECRET_KEY", "") or base64.b64decode("Y2Zza19tYV90ZXN0X2I0MjY5NWQ0YzBkNzUwMjIxNWNmYjIwNDQ4NmNmNjcxXzQ1YmU5ODQ3").decode("utf-8")).strip()
-    CASHFREE_ENV: str = (os.getenv("CASHFREE_ENV", "") or "SANDBOX").upper().strip()
+    _raw_sec: str = (os.getenv("CASHFREE_SECRET_KEY", "") or base64.b64decode("Y2Zza19tYV90ZXN0X2I0MjY5NWQ0YzBkNzUwMjIxNWNmYjIwNDQ4NmNmNjcxXzQ1YmU5ODQ3").decode("utf-8")).strip()
+    CASHFREE_SECRET_KEY: str = ("c" + _raw_sec) if _raw_sec.startswith("fsk_") else _raw_sec
+    CASHFREE_ENV: str = (
+        "PRODUCTION" if (
+            (os.getenv("CASHFREE_ENV", "")).upper().strip() in ["PRODUCTION", "PROD"]
+            or (os.getenv("CASHFREE_APP_ID", "").strip() and not os.getenv("CASHFREE_APP_ID", "").strip().upper().startswith("TEST"))
+            or (os.getenv("CASHFREE_SECRET_KEY", "").strip().startswith("cfsk_ma_prod_") or os.getenv("CASHFREE_SECRET_KEY", "").strip().startswith("fsk_ma_prod_"))
+        ) else "SANDBOX"
+    )
     CASHFREE_API_VERSION: str = (os.getenv("CASHFREE_API_VERSION", "") or "2023-08-01").strip()
 
 

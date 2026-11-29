@@ -4,7 +4,7 @@ import { callDbBridge } from "@/lib/dbBridge";
 import { requireAuth } from "@/lib/server-auth";
 import { getPaymentMode } from "@/lib/paymentConfig";
 import { getBackendApiUrl } from "@/lib/backendUrl";
-import { createCashfreeOrderDirect } from "@/lib/cashfreeServer";
+import { createCashfreeOrderDirect, isCashfreeProduction } from "@/lib/cashfreeServer";
 
 const BACKEND_URL = getBackendApiUrl();
 
@@ -88,7 +88,7 @@ export async function POST(request: NextRequest) {
 
     if (directResult.success && directResult.paymentSessionId) {
       console.info(`[Payment API] Order created directly with Cashfree PG: cf_order=${cfOrderId}, session=${directResult.paymentSessionId.slice(0, 20)}...`);
-      const cashfreeEnv = (process.env.CASHFREE_ENV || "SANDBOX").toLowerCase();
+      const cashfreeEnv = isCashfreeProduction() ? "production" : "sandbox";
 
       return NextResponse.json(
         {

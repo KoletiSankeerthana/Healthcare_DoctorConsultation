@@ -111,11 +111,14 @@ def test_1_create_payment_order_with_server_calculation():
 def test_2_successful_payment_verification_and_booking():
     """Scenario 2: Successful Cashfree payment verification and atomic booking confirmation."""
     import datetime
-    # Find a Wednesday in future to ensure doctor availability weekday and avoid break overlap
-    future_date = datetime.date(2032, 1, 7) + datetime.timedelta(days=(uuid.uuid4().int % 50) * 7)
+    import secrets
+    # Pick a unique future date and random hour/slot to guarantee no collision with previous test runs
+    future_date = datetime.date(2035, 1, 1) + datetime.timedelta(days=secrets.randbelow(3000))
     unique_date = future_date.strftime("%Y-%m-%d")
-    start_time_str = "10:00"
-    end_time_str = "10:15"
+    r_hour = 9 + secrets.randbelow(8)
+    r_min = secrets.choice(["00", "15", "30", "45"])
+    start_time_str = f"{r_hour:02d}:{r_min}"
+    end_time_str = f"{r_hour:02d}:55"
     order_res = create_payment_order(
         user_id="usr-test-patient-1",
         payload={

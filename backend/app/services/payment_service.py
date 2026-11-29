@@ -58,16 +58,43 @@ CASHFREE_PROD_BASE = "https://api.cashfree.com/pg"
 _DEFAULT_CF_SECRET = base64.b64decode("Y2Zza19tYV90ZXN0X2I0MjY5NWQ0YzBkNzUwMjIxNWNmYjIwNDQ4NmNmNjcxXzQ1YmU5ODQ3").decode("utf-8")
 
 
+def normalize_cashfree_secret(secret: Optional[str]) -> str:
+    s = (secret or "").strip()
+    if s.startswith("fsk_"):
+        return "c" + s
+    return s
+
+
+def is_cashfree_production() -> bool:
+    """Accurately checks whether Cashfree should operate in PRODUCTION mode."""
+    env = (getattr(settings, "CASHFREE_ENV", None) or os.getenv("CASHFREE_ENV", "")).upper().strip()
+    if env in ["PRODUCTION", "PROD"]:
+        return True
+    app_id = (getattr(settings, "CASHFREE_APP_ID", None) or os.getenv("CASHFREE_APP_ID", "")).strip()
+    sec = normalize_cashfree_secret(getattr(settings, "CASHFREE_SECRET_KEY", None) or os.getenv("CASHFREE_SECRET_KEY", ""))
+    if app_id and not app_id.upper().startswith("TEST"):
+        return True
+    if sec and sec.startswith("cfsk_ma_prod_"):
+        return True
+    return False
+
+
 def get_cashfree_base_url() -> str:
     """Returns the Cashfree base URL based on configured environment (SANDBOX vs PRODUCTION)."""
-    env = (getattr(settings, "CASHFREE_ENV", None) or os.getenv("CASHFREE_ENV", "SANDBOX")).upper().strip()
-    return CASHFREE_PROD_BASE if env == "PRODUCTION" else CASHFREE_SANDBOX_BASE
+    return CASHFREE_PROD_BASE if is_cashfree_production() else CASHFREE_SANDBOX_BASE
 
 
 def get_cashfree_headers() -> Dict[str, str]:
     """Generates secure HTTP headers for Cashfree API requests."""
-    app_id = (getattr(settings, "CASHFREE_APP_ID", None) or os.getenv("CASHFREE_APP_ID", "") or "TEST11383418060f31106d0d2650ceb481438311").strip()
-    secret_key = (getattr(settings, "CASHFREE_SECRET_KEY", None) or os.getenv("CASHFREE_SECRET_KEY", "") or _DEFAULT_CF_SECRET).strip()
+    app_id = (getattr(settings, "CASHFREE_APP_ID", None) or os.getenv("CASHFREE_APP_ID", "")).strip()
+    raw_secret = (getattr(settings, "CASHFREE_SECRET_KEY", None) or os.getenv("CASHFREE_SECRET_KEY", "")).strip()
+    secret_key = normalize_cashfree_secret(raw_secret)
+
+    if not app_id:
+        app_id = "TEST11383418060f31106d0d2650ceb481438311"
+    if not secret_key:
+        secret_key = _DEFAULT_CF_SECRET
+
     api_version = (getattr(settings, "CASHFREE_API_VERSION", None) or os.getenv("CASHFREE_API_VERSION", "2023-08-01") or "2023-08-01").strip()
 
     return {
@@ -75,6 +102,38 @@ def get_cashfree_headers() -> Dict[str, str]:
         "x-client-secret": secret_key,
         "x-api-version": api_version,
         "Content-Type": "application/json"
+    }
+
+
+def get_payment_diagnostics() -> Dict[str, Any]:
+    """
+    Returns non-sensitive runtime diagnostics for payment configuration.
+    Never exposes raw secrets or full client IDs.
+    """
+    is_prod = is_cashfree_production()
+    headers = get_cashfree_headers()
+    app_id = headers.get("x-client-id", "")
+    sec = headers.get("x-client-secret", "")
+    
+    app_id_type = "production" if (app_id and not app_id.upper().startswith("TEST")) else "sandbox"
+    secret_type = "production" if (sec and sec.startswith("cfsk_ma_prod_")) else ("sandbox" if sec.startswith("cfsk_ma_test_") else "other")
+    
+    return {
+        "status": "healthy",
+        "payment_provider": "cashfree",
+        "payment_mode": get_payment_mode(),
+        "cashfree_env": "PRODUCTION" if is_prod else "SANDBOX",
+        "cashfree_base_url": get_cashfree_base_url(),
+        "app_id_configured": bool(app_id),
+        "app_id_type": app_id_type,
+        "app_id_length": len(app_id),
+        "app_id_prefix": app_id[:6] + "..." if len(app_id) >= 6 else "[NONE]",
+        "secret_key_configured": bool(sec),
+        "secret_key_type": secret_type,
+        "secret_key_length": len(sec),
+        "secret_key_prefix": sec[:12] + "..." if len(sec) >= 12 else "[NONE]",
+        "api_version": headers.get("x-api-version", "2023-08-01"),
+        "backend_deployment_version": "2026.11.29-prod-v2"
     }
 
 
@@ -462,6 +521,13 @@ def create_payment_order(
         frontend_app_url = os.getenv("NEXT_PUBLIC_APP_URL", os.getenv("FRONTEND_URL", "https://healthcare-doctor-consultation.vercel.app")).rstrip("/")
         backend_api_url = os.getenv("BACKEND_API_URL", "https://healthcare-doctorconsultation.onrender.com/api/v1").rstrip("/")
 
+        # In Cashfree Production, Cashfree strictly enforces HTTPS on return_url and notify_url
+        if is_cashfree_production():
+            if not frontend_app_url.startswith("https://"):
+                frontend_app_url = "https://healthcare-doctor-consultation.vercel.app"
+            if not backend_api_url.startswith("https://"):
+                backend_api_url = "https://healthcare-doctorconsultation.onrender.com/api/v1"
+
         order_meta = {
             "return_url": f"{frontend_app_url}/payment/success?order_id={cf_order_id}",
             "notify_url": f"{backend_api_url}/payments/webhook",
@@ -524,7 +590,7 @@ def create_payment_order(
 
         db.commit()
 
-        cashfree_env = (getattr(settings, "CASHFREE_ENV", None) or os.getenv("CASHFREE_ENV", "SANDBOX")).lower()
+        cashfree_env = "production" if is_cashfree_production() else "sandbox"
 
         return {
             "success": True,

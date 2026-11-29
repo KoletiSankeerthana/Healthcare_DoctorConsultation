@@ -17,7 +17,8 @@ from backend.app.services.payment_service import (
     process_webhook_event,
     get_payment_status_by_id,
     get_user_payment_history,
-    process_payment_refund
+    process_payment_refund,
+    get_payment_diagnostics
 )
 
 router = APIRouter(prefix="/payments", tags=["Payments & Cashfree Gateway"])
@@ -207,3 +208,12 @@ async def refund_endpoint(payment_id: str, req: RefundRequest, authorization: Op
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("error", "Failed to process refund"))
     return res
+
+
+@router.get("/diagnostics")
+async def diagnostics_endpoint():
+    """
+    Returns live non-sensitive runtime diagnostics of the active payment gateway configuration.
+    Never exposes raw secrets.
+    """
+    return get_payment_diagnostics()

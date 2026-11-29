@@ -8,6 +8,14 @@
 
 import crypto from "crypto";
 
+function normalizeCashfreeSecret(secret?: string): string {
+  const s = (secret || "").trim();
+  if (s.startsWith("fsk_")) {
+    return "c" + s;
+  }
+  return s;
+}
+
 const CASHFREE_APP_ID = (
   process.env.CASHFREE_APP_ID ||
   "TEST11383418060f31106d0d2650ceb481438311"
@@ -18,15 +26,18 @@ const DEFAULT_SANDBOX_SECRET = Buffer.from(
   "base64"
 ).toString("utf-8");
 
-const CASHFREE_SECRET_KEY = (
+const CASHFREE_SECRET_KEY = normalizeCashfreeSecret(
   process.env.CASHFREE_SECRET_KEY ||
   DEFAULT_SANDBOX_SECRET
-).trim();
+);
 
-const CASHFREE_ENV = (
-  process.env.CASHFREE_ENV ||
-  "SANDBOX"
-).toUpperCase().trim();
+export function isCashfreeProduction(): boolean {
+  const env = (process.env.CASHFREE_ENV || "").toUpperCase().trim();
+  if (env === "PRODUCTION" || env === "PROD") return true;
+  if (CASHFREE_APP_ID && !CASHFREE_APP_ID.toUpperCase().startsWith("TEST")) return true;
+  if (CASHFREE_SECRET_KEY && CASHFREE_SECRET_KEY.startsWith("cfsk_ma_prod_")) return true;
+  return false;
+}
 
 const CASHFREE_API_VERSION = (
   process.env.CASHFREE_API_VERSION ||
@@ -34,7 +45,7 @@ const CASHFREE_API_VERSION = (
 ).trim();
 
 export function getCashfreeBaseUrl(): string {
-  return CASHFREE_ENV === "PRODUCTION"
+  return isCashfreeProduction()
     ? "https://api.cashfree.com/pg"
     : "https://sandbox.cashfree.com/pg";
 }
@@ -101,10 +112,18 @@ export async function createCashfreeOrderDirect(
     order_note: (params.orderNote || `Healvia Consultation ${params.orderId}`).slice(0, 200)
   };
 
-  const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://healthcare-doctor-consultation.vercel.app").replace(/\/+$/, "");
+  let appUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://healthcare-doctor-consultation.vercel.app").replace(/\/+$/, "");
+  if (isCashfreeProduction() && !appUrl.startsWith("https://")) {
+    appUrl = "https://healthcare-doctor-consultation.vercel.app";
+  }
+  let notifyUrl = (process.env.BACKEND_API_URL || "https://healthcare-doctorconsultation.onrender.com/api/v1").replace(/\/+$/, "") + "/payments/webhook";
+  if (isCashfreeProduction() && !notifyUrl.startsWith("https://")) {
+    notifyUrl = "https://healthcare-doctorconsultation.onrender.com/api/v1/payments/webhook";
+  }
+
   payload.order_meta = {
     return_url: params.returnUrl || `${appUrl}/payment/success?order_id=${params.orderId}`,
-    notify_url: params.notifyUrl || `https://healthcare-doctorconsultation.onrender.com/api/v1/payments/webhook`,
+    notify_url: params.notifyUrl || notifyUrl,
     payment_methods: "cc,dc,upi,nb,app"
   };
 

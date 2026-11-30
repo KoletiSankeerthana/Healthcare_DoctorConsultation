@@ -657,7 +657,7 @@ def create_symptom_assessment(
             emergency_details=emergency_info,
             ai_assessment_result=ai_result,
             recommended_specialties=recommended_specialties,
-            model_version="MediVerse AI Clinical Engine v3.0",
+            model_version="Healvia AI Clinical Engine v3.0",
             created_at=datetime.utcnow(),
             updated_at=datetime.utcnow()
         )

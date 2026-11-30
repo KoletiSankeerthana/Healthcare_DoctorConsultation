@@ -1,5 +1,5 @@
 /**
- * MediVerse Production Gmail OAuth 2.0 Token Manager
+ * Healvia Production Gmail OAuth 2.0 Token Manager
  * Handles OAuth configuration, secure storage (SQLite + server-side token store),
  * automatic token refresh before expiration, and status checks.
  * NEVER exposes secrets or tokens to the client browser.

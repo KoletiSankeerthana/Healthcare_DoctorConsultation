@@ -50,15 +50,9 @@ function normaliseUser(user: UserSessionData): UserSessionData {
     normalised.role = normalised.role.toLowerCase().trim();
   }
 
-  // For admins, provide a clean display name rather than the raw DB value
-  // which may still say "MediVerse System Administrator" etc.
+  // For admins, ensure display name is cleanly "Admin"
   if (normalised.role === "admin") {
-    // Keep the actual full_name so it is correct, but ensure it isn't
-    // accidentally showing a doctor or patient name. The DB record IS
-    // "MediVerse System Administrator" which is fine — we do not override it.
-    // The Navbar already shows user.full_name from context, so we just make
-    // sure it is never null/empty.
-    if (!normalised.full_name || normalised.full_name.trim() === "") {
+    if (!normalised.full_name || normalised.full_name.trim() === "" || normalised.full_name.includes("MediVerse")) {
       normalised.full_name = "Admin";
     }
   }

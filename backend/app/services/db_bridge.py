@@ -799,7 +799,7 @@ def format_doctor_profile(doc: DoctorProfile, verified_override: bool = None) ->
         "consultationTypes": ctypes,
         "languages": langs,
         "clinic": {
-            "name": doc.clinic_name or "MediVerse Clinical Center",
+            "name": doc.clinic_name or "Healvia Clinical Center",
             "address": doc.clinic_address or "Main Medical District",
             "city": doc.clinic_city or "Bangalore",
             "pincode": doc.clinic_pincode or "560001"
@@ -1058,7 +1058,7 @@ def book_appointment(payload: dict) -> dict:
             status="upcoming",
             fee=doc.consultation_fee,
             clinic_name=doc.clinic_name,
-            meeting_link=f"https://meet.mediverse.health/{uuid.uuid4().hex[:8]}" if consult_type == "online" else None
+            meeting_link=f"https://meet.healvia.health/{uuid.uuid4().hex[:8]}" if consult_type == "online" else None
         )
         db.add(apt)
 

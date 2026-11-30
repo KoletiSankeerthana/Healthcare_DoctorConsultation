@@ -1877,7 +1877,7 @@ def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
             payment_reference=payload.get("payment_reference") or f"CF-PAY-{uuid.uuid4().hex[:8].upper()}",
             symptoms=symptoms,
             notes=notes,
-            clinic_name=doc.clinic_name or "MediVerse Medical Sanctuary",
+            clinic_name=doc.clinic_name or "Healvia Medical Sanctuary",
             meeting_room_id=room_id,
             meeting_link=meeting_link,
             created_at=datetime.utcnow()
@@ -2063,7 +2063,7 @@ def get_doctor_appointments(doctor_id: str, status_filter: str = "all") -> List[
 
 def check_cancellation_eligibility(appointment_id: str) -> Dict[str, Any]:
     """
-    Checks if appointment is eligible for cancellation according to MediVerse policy:
+    Checks if appointment is eligible for cancellation according to Healvia policy:
     - Cancellations are permitted up to 24 hours prior to scheduled consultation.
     - Non-refundable fee policy applies for patient-initiated cancellations.
     """

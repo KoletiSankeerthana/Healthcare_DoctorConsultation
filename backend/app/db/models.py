@@ -963,7 +963,7 @@ class SymptomAssessment(Base):
     emergency_details = Column(JSON, nullable=True)
     ai_assessment_result = Column(JSON, nullable=True)
     recommended_specialties = Column(JSON, default=list)
-    model_version = Column(String(64), default="MediVerse AI Clinical Engine v3.0")
+    model_version = Column(String(64), default="Healvia AI Clinical Engine v3.0")
     is_deleted = Column(Boolean, default=False, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

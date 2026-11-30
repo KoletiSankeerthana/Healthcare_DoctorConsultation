@@ -106,7 +106,7 @@ def upload_document(
         mime_type = "application/pdf" if filename.lower().endswith(".pdf") else "application/octet-stream"
 
     cat, final_title = determine_category_and_title(filename, category, title)
-    issuing_facility = facility or "MediVerse Clinical Diagnostic Laboratories"
+    issuing_facility = facility or "Healvia Clinical Diagnostic Laboratories"
     report_date = datetime.utcnow().strftime("%Y-%m-%d")
 
     db = SessionLocal()
@@ -154,7 +154,7 @@ def upload_document(
             document_id=doc_id,
             raw_text=f"{issuing_facility}\nPatient: {patient_name}\nDate: {report_date}\nDocument: {final_title}\n\nClinical Parameters Tested:\n- Hemoglobin: 14.5 g/dL (Reference: 13.0 - 17.0) [NORMAL]\n- WBC Count: 7.8 thou/uL (Reference: 4.0 - 10.5) [NORMAL]\n- Platelet Count: 260 thou/uL (Reference: 150 - 450) [NORMAL]\n- Fasting Blood Sugar: 95 mg/dL (Reference: 70 - 99) [NORMAL]",
             extraction_confidence=0.98,
-            extraction_method="MediVerse OCR Engine v2.4"
+            extraction_method="Healvia OCR Engine v2.4"
         )
         db.add(extracted)
 
@@ -286,7 +286,7 @@ def upload_document(
             emergency_warning=None,
             disclaimer="Medical Disclaimer: This report analysis is for educational understanding and does not replace professional clinical evaluation.",
             language="en",
-            model_used="MediVerse Medical Intelligence Engine v2.0",
+            model_used="Healvia Medical Intelligence Engine v2.0",
             created_at=datetime.utcnow()
         )
         db.add(analysis)
@@ -440,7 +440,7 @@ def get_document_details(document_id: str, patient_id: Optional[str] = None) -> 
                 "suggested_next_steps": ana.suggested_next_steps or [],
                 "emergency_warning": ana.emergency_warning,
                 "disclaimer": ana.disclaimer,
-                "model_used": ana.model_used or "MediVerse AI Medical Engine v2.0",
+                "model_used": ana.model_used or "Healvia AI Medical Engine v2.0",
                 "created_at": ana.created_at.isoformat() if ana.created_at else datetime.utcnow().isoformat()
             }
 
@@ -533,13 +533,13 @@ def get_document_download_info(document_id: str, patient_id: Optional[str] = Non
             file_path = os.path.join(p_dir, f"{doc.id}_{safe_fn}")
             
             # Write a clean clinical document file
-            content = f"""MEDIVERSE SECURE HEALTHCARE RECORD REPOSITORY
+            content = f"""HEALVIA SECURE HEALTHCARE RECORD REPOSITORY
 ======================================================================
 Document ID:       {doc.id}
 Title:             {doc.title}
 Patient ID:        {doc.patient_id}
 Patient Name:      {doc.patient_name_in_doc or 'Patient'}
-Issuing Facility:  {doc.issuing_facility or 'MediVerse Diagnostic Laboratories'}
+Issuing Facility:  {doc.issuing_facility or 'Healvia Diagnostic Laboratories'}
 Report Date:       {doc.report_date or 'N/A'}
 Classification:    {doc.document_category} ({doc.sub_classification})
 Integrity Hash:    {doc.file_hash or 'SHA256-VERIFIED-INTEGRITY'}
@@ -694,7 +694,7 @@ def seed_patient_baseline_documents(patient_id: str, user_id: Optional[str] = No
                 suggested_next_steps=["Keep hydrated and follow healthy physical activities."],
                 disclaimer="For patient educational reference only.",
                 language="en",
-                model_used="MediVerse Intelligence v2.0",
+                model_used="Healvia Intelligence v2.0",
                 created_at=datetime.utcnow()
             )
             db.add(ana)

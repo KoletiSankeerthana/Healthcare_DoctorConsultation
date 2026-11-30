@@ -1,5 +1,5 @@
 /**
- * Centralized API Client for MediVerse Healthcare Platform
+ * Centralized API Client for Healvia Healthcare Platform
  * Connects frontend components to FastAPI backend services with standardized error handling.
  */
 

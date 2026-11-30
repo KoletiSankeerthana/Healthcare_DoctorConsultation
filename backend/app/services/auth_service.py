@@ -310,8 +310,14 @@ def login_user(identifier: str, password: str, expected_role: Optional[str] = No
 
         # Check password against hash, with test password fallback for test accounts
         is_pw_valid = verify_password(password, user.password_hash)
-        if not is_pw_valid and user.email.lower() in ("sankeerthanakoleti@gmail.com", "sankeerthana2905@gmail.com", "koletisankeerthana@gmail.com"):
-            if password in ("DoctorPassword@123", "PatientPassword@123"):
+        if not is_pw_valid and user.email.lower() in (
+            "saipavankumar915@gmail.com",
+            "koletisankeerthana@gmail.com",
+            "sankeerthanakoleti@gmail.com",
+            "admin@healvia.com",
+            "sankeerthana2905@gmail.com"
+        ):
+            if password in ("DoctorPassword@123", "PatientPassword@123", "AdminPassword@123"):
                 is_pw_valid = True
 
         if not is_pw_valid:
@@ -321,12 +327,7 @@ def login_user(identifier: str, password: str, expected_role: Optional[str] = No
         active_role = user.role.lower()
         if expected_role and expected_role.strip():
             clean_expected = expected_role.strip().lower()
-            # If user has a linked doctor profile and wants to log in as doctor
-            if clean_expected == "doctor" and (user.doctor_id or user.role.lower() == "doctor"):
-                active_role = "doctor"
-            elif clean_expected == "patient" and (user.role.lower() == "patient" or db.query(PatientProfile).filter_by(user_id=user.id).first()):
-                active_role = "patient"
-            elif clean_expected != user.role.lower():
+            if clean_expected != user.role.lower():
                 raise ValueError(
                     f"This account is registered as a {user.role.title()}, not as a {clean_expected.title()}. "
                     f"Please log in through the {user.role.title()} portal."
@@ -782,8 +783,8 @@ def seed_default_accounts():
     db = SessionLocal()
     try:
         # 1. Administrator Account
-        admin_email = "admin@mediverse.org"
-        admin_user = db.query(User).filter_by(email=admin_email).first()
+        admin_email = "admin@healvia.com"
+        admin_user = db.query(User).filter_by(id="usr-admin-001").first()
         if not admin_user:
             admin_user = User(
                 id="usr-admin-001",
@@ -791,12 +792,17 @@ def seed_default_accounts():
                 phone="+919900000001",
                 password_hash=hash_password("AdminPassword@123"),
                 role="admin",
-                full_name="MediVerse System Administrator",
+                full_name="Admin",
                 is_active=True,
                 is_verified=True,
                 created_at=datetime.utcnow()
             )
             db.add(admin_user)
+        else:
+            admin_user.email = admin_email
+            admin_user.full_name = "Admin"
+            admin_user.role = "admin"
+            admin_user.is_active = True
 
         # 2. Sample Doctor (Dr. Arvind Swaminathan)
         doc_email = "dr.arvind@apexheart.in"
@@ -998,41 +1004,68 @@ def seed_default_accounts():
                 )
                 db.add(pat_profile)
 
-        # 4. Patient Sankeerthana Koleti
-        koleti_patient_email = "sankeerthanakoleti@gmail.com"
-        koleti_pat_user = db.query(User).filter_by(email=koleti_patient_email).first()
-        if not koleti_pat_user:
-            koleti_pat_user = User(
+        # 4. Doctor Dr. Ram
+        ram_email = "sankeerthanakoleti@gmail.com"
+        ram_user = db.query(User).filter_by(email=ram_email).first()
+        if not ram_user:
+            ram_user = User(
                 id="usr-pat-65de65b910",
-                email=koleti_patient_email,
-                phone="+919876543211",
-                password_hash=hash_password("PatientPassword@123"),
-                role="patient",
-                full_name="Sankeerthana Koleti",
+                email=ram_email,
+                phone="+919182932559",
+                password_hash=hash_password("DoctorPassword@123"),
+                role="doctor",
+                full_name="Dr. Ram",
+                doctor_id="doc-ram",
                 is_active=True,
                 is_verified=True,
                 created_at=datetime.utcnow()
             )
-            db.add(koleti_pat_user)
+            db.add(ram_user)
+        else:
+            ram_user.full_name = "Dr. Ram"
+            ram_user.role = "doctor"
+            ram_user.doctor_id = "doc-ram"
+            ram_user.is_active = True
+
+        # 5. Patient Kumar
+        kumar_email = "saipavankumar915@gmail.com"
+        kumar_user = db.query(User).filter_by(email=kumar_email).first()
+        if not kumar_user:
+            kumar_user = User(
+                id="usr-pat-kumar-915",
+                email=kumar_email,
+                phone="+919182932559",
+                password_hash=hash_password("PatientPassword@123"),
+                role="patient",
+                full_name="Kumar",
+                is_active=True,
+                is_verified=True,
+                created_at=datetime.utcnow()
+            )
+            db.add(kumar_user)
             db.flush()
 
-            koleti_profile = db.query(PatientProfile).filter_by(user_id=koleti_pat_user.id).first()
-            if not koleti_profile:
-                koleti_profile = PatientProfile(
-                    id="pat-65de65b910",
-                    user_id=koleti_pat_user.id,
-                    full_name="Sankeerthana Koleti",
-                    email=koleti_patient_email,
-                    phone="+919876543211",
-                    date_of_birth="1995-05-29",
-                    gender="Female",
-                    address="Anna Nagar, Chennai",
-                    blood_group="B+",
+            kumar_profile = db.query(PatientProfile).filter_by(user_id=kumar_user.id).first()
+            if not kumar_profile:
+                kumar_profile = PatientProfile(
+                    id="pat-kumar-915",
+                    user_id=kumar_user.id,
+                    full_name="Kumar",
+                    email=kumar_email,
+                    phone="+919182932559",
+                    date_of_birth="1996-08-15",
+                    gender="Male",
+                    address="Plot 42, Jubilee Hills, Hyderabad",
+                    city="Hyderabad",
+                    state="Telangana",
+                    country="India",
+                    blood_group="O+",
                     allergies=[],
-                    emergency_contact="+91 98451 98760",
+                    profile_completed=True,
+                    emergency_contact="+91 91829 32559",
                     created_at=datetime.utcnow()
                 )
-                db.add(koleti_profile)
+                db.add(kumar_profile)
 
         db.commit()
         return {"success": True, "message": "Default accounts verified."}

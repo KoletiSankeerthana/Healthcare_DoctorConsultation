@@ -3,7 +3,7 @@ FastAPI Router: Doctors Discovery, Profile & Dynamic Scheduling
 """
 
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, Header, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Header, Query, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 try:

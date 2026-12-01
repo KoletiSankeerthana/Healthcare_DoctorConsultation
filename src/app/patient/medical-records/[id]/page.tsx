@@ -902,11 +902,11 @@ export default function DocumentDetailPage() {
 
             <div className="flex flex-wrap items-center gap-4 text-xs text-[#64748B]">
               <div>
-                Facility: <strong className="text-[#163B63] font-medium">{document.issuing_facility || "Diagnostic Center"}</strong>
+                Facility: <strong className="text-[#163B63] font-medium">{document.issuing_facility || "Not available in report"}</strong>
               </div>
               <div>•</div>
               <div>
-                Report Date: <strong className="text-[#163B63] font-medium">{document.report_date || "Recent"}</strong>
+                Report Date: <strong className="text-[#163B63] font-medium">{document.report_date || "Not available in report"}</strong>
               </div>
               <div>•</div>
               <div>
@@ -1040,7 +1040,7 @@ export default function DocumentDetailPage() {
               <div>
                 <span className="text-[10px] text-[#64748B] block">Issuing Facility:</span>
                 <strong className="text-[#163B63]">
-                  {document.issuing_facility || "Clinical Diagnostic Lab"}
+                  {document.issuing_facility || "Not available in report"}
                 </strong>
               </div>
 
@@ -1053,7 +1053,7 @@ export default function DocumentDetailPage() {
 
               <div>
                 <span className="text-[10px] text-[#64748B] block">Report Date:</span>
-                <span className="text-[#163B63] font-mono">{document.report_date || "Recent"}</span>
+                <span className="text-[#163B63] font-mono">{document.report_date || "Not available in report"}</span>
               </div>
 
               <div>
@@ -1320,7 +1320,7 @@ export default function DocumentDetailPage() {
                 }`}
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                AI Guidance (10 Sections)
+                AI Guidance (8 Sections)
               </button>
 
               <button

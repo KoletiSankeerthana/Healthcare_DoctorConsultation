@@ -76,12 +76,12 @@ class DemographicExtractor:
 
     # 7. Dates (Report Date, Sample Collection Date)
     COLLECTION_DATE_PATTERNS = [
-        r"(?:sample\s*collected|collection\s*date|collected\s*on|drawn\s*date)\s*[:\-–]\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})",
+        r"(?:sample\s*(?:collected|date)|collection\s*date|collected\s*on|collected|drawn\s*date)\s*[:\-–]\s*(\d{1,2}[\/\-\.\s]+[A-Za-z]{3,9}[\/\-\.\s]+\d{2,4}|\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})",
     ]
 
     REPORT_DATE_PATTERNS = [
-        r"(?:report\s*date|reported\s*on|date\s*of\s*report|dated|date)\s*[:\-–]\s*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})",
-        r"(?:report\s*date|date)\s*[:\-–]\s*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})",
+        r"(?:report\s*date|reported\s*on|date\s*of\s*report|reported)\s*[:\-–]\s*(\d{1,2}[\/\-\.\s]+[A-Za-z]{3,9}[\/\-\.\s]+\d{2,4}|\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})",
+        r"(?:\bdated|\bdate)\s*[:\-–]\s*(\d{1,2}[\/\-\.\s]+[A-Za-z]{3,9}[\/\-\.\s]+\d{2,4}|\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})",
     ]
 
     # 8. Specimen Type

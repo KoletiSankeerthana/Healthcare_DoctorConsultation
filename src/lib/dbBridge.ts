@@ -9,7 +9,7 @@ export function callDbBridge<T = any>(action: string, args: string[] = [], stdin
     const cmdArgs = [scriptPath, action, ...args];
     const opts: any = {
       encoding: "utf-8",
-      timeout: 15000,
+      timeout: 45000,
       maxBuffer: 25 * 1024 * 1024,
     };
     if (stdinPayload !== undefined) {

@@ -374,13 +374,13 @@ export default function MedicalRecordsOverviewPage() {
                         <Link href={`/patient/medical-records/${doc.id}`}>{doc.title}</Link>
                       </h3>
                       <p className="text-xs text-[#526A82] truncate">
-                        {doc.issuing_facility || "Clinical Laboratory / Diagnostic Center"}
+                        {doc.issuing_facility || "Facility not specified in report"}
                       </p>
                     </div>
 
                     {/* Report Date & File Size Metadata */}
                     <div className="flex items-center gap-3 text-[11px] text-[#526A82] pt-1 border-t border-[#D5E4EF]/60">
-                      <span>Date: <strong className="text-[#163B63] font-medium">{doc.report_date || "Recent"}</strong></span>
+                      <span>Date: <strong className="text-[#163B63] font-medium">{doc.report_date || "Not stated"}</strong></span>
                       <span>•</span>
                       <span>{doc.page_count} page{doc.page_count > 1 ? "s" : ""}</span>
                       <span>•</span>

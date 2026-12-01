@@ -1,29 +1,32 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
   Sparkles,
   AlertTriangle,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   ShieldCheck,
   CheckCircle2,
   Printer,
   HelpCircle,
   BookOpen,
-  ArrowRight,
-  Clock,
-  Heart,
   FileText,
   Activity,
   AlertCircle,
   ExternalLink,
   Info,
   Languages,
-  Check,
   Stethoscope,
-  ListFilter
+  RefreshCw,
+  User,
+  Pill,
+  FileSearch,
+  Eye,
+  HeartPulse,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 
@@ -49,11 +52,21 @@ interface ReportObservation {
   severity: string;
 }
 
+interface AnalysisSectionData {
+  section_index: number;
+  section_type: string;
+  title: string;
+  content_text: string;
+  structured_items: Record<string, any>;
+  source_citations: Array<Record<string, any>>;
+}
+
 interface DocumentAnalysis {
   id: string;
   document_id: string;
   language?: string;
   simple_summary: string;
+  detailed_explanation?: string;
   important_findings: string[];
   parameter_explanations: ParameterExplanation[];
   medical_terminology: MedicalTermGlossary[];
@@ -64,7 +77,128 @@ interface DocumentAnalysis {
   emergency_warning?: string | null;
   disclaimer: string;
   model_used: string;
+  sections?: AnalysisSectionData[];
   created_at: string;
+}
+
+interface DocumentDetailMeta {
+  id: string;
+  title: string;
+  document_category: string;
+  sub_classification?: string;
+  issuing_facility?: string;
+  report_date?: string;
+  status: string;
+  error_message?: string;
+  raw_text?: string;
+  demographics?: Record<string, any>;
+  demographics_json?: Record<string, any>;
+  laboratory_results?: Array<Record<string, any>>;
+  prescription_items?: Array<Record<string, any>>;
+  radiology?: Record<string, any> | null;
+  discharge_summary?: Record<string, any> | null;
+  verification?: Record<string, any> | null;
+}
+
+const NOT_AVAILABLE = "Not available in the uploaded report.";
+
+function formatStatusBadge(status?: string, flag?: string) {
+  const s = (status || flag || "").toLowerCase();
+  if (s === "critical" || s === "critical_high" || s === "critical_low") {
+    return {
+      label: "Critical — Review Urgently",
+      cls: "bg-rose-50 text-rose-700 border-rose-200",
+    };
+  }
+  if (s === "high" || s === "above_range") {
+    return {
+      label: "Above Reference",
+      cls: "bg-amber-50 text-amber-800 border-amber-200",
+    };
+  }
+  if (s === "low" || s === "below_range") {
+    return {
+      label: "Below Reference",
+      cls: "bg-amber-50 text-amber-800 border-amber-200",
+    };
+  }
+  if (s === "abnormal" || s === "borderline") {
+    return {
+      label: "Outside Reference",
+      cls: "bg-amber-50 text-amber-800 border-amber-200",
+    };
+  }
+  if (s.includes("verification") || s === "ambiguous" || s === "needs_review") {
+    return {
+      label: "Requires verification",
+      cls: "bg-orange-50 text-orange-800 border-orange-200",
+    };
+  }
+  if (s === "normal") {
+    return {
+      label: "Within Reference",
+      cls: "bg-emerald-50 text-emerald-700 border-emerald-200",
+    };
+  }
+  return {
+    label: "Range Not Specified",
+    cls: "bg-slate-50 text-slate-600 border-slate-200",
+  };
+}
+
+function renderTaggedText(text?: string) {
+  if (!text) return null;
+  const blocks = text.split(/\n{2,}/).filter((b) => b.trim().length > 0);
+  return (
+    <div className="space-y-4">
+      {blocks.map((block, idx) => {
+        const trimmed = block.trim();
+        let badge: { label: string; cls: string } | null = null;
+        let body = trimmed;
+
+        const tagMatch = trimmed.match(/^\[([^\]]+)\]\s*/);
+        if (tagMatch) {
+          const rawTag = tagMatch[1];
+          const tagLower = rawTag.toLowerCase();
+          body = trimmed.slice(tagMatch[0].length);
+          if (tagLower.startsWith("extracted fact") || tagLower.startsWith("extracted text")) {
+            badge = {
+              label: rawTag,
+              cls: "bg-[#E8F3FC] text-[#163B63] border-[#BAE0FC]",
+            };
+          } else if (tagLower.startsWith("ai explanation")) {
+            badge = {
+              label: rawTag,
+              cls: "bg-[#F0FDF9] text-[#0F766E] border-[#99F6E4]",
+            };
+          } else {
+            badge = {
+              label: rawTag,
+              cls: "bg-slate-100 text-slate-700 border-slate-200",
+            };
+          }
+        }
+
+        return (
+          <div
+            key={idx}
+            className="p-4 rounded-xl bg-white border border-slate-100 shadow-xs space-y-2"
+          >
+            {badge && (
+              <span
+                className={`inline-block text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${badge.cls}`}
+              >
+                {badge.label}
+              </span>
+            )}
+            <p className="text-sm text-[#1E293B] leading-relaxed whitespace-pre-line">
+              {body}
+            </p>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 export default function DocumentAnalysisPage() {
@@ -72,49 +206,89 @@ export default function DocumentAnalysisPage() {
   const id = params?.id as string;
 
   const [analysis, setAnalysis] = useState<DocumentAnalysis | null>(null);
-  const [docTitle, setDocTitle] = useState<string>("Medical Document");
-  const [docCategory, setDocCategory] = useState<string>("Diagnostic Report");
-  const [docDate, setDocDate] = useState<string>("Recent");
-  const [docFacility, setDocFacility] = useState<string>("Diagnostic Lab");
+  const [docMeta, setDocMeta] = useState<DocumentDetailMeta | null>(null);
   const [selectedLanguage, setSelectedLanguage] = useState<string>("en");
   const [loading, setLoading] = useState(true);
+  const [rerunning, setRerunning] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showDetailedNarrative, setShowDetailedNarrative] = useState(true);
+  const [showRawText, setShowRawText] = useState(false);
   const [expandedParam, setExpandedParam] = useState<string | null>(null);
+
+  const loadAnalysisData = useCallback(
+    async (lang: string = "en") => {
+      if (!id) return;
+      try {
+        setLoading(true);
+        setErrorMsg(null);
+
+        const [analysisRes, docRes] = await Promise.all([
+          fetch(`/api/medical-documents/${id}/analysis?language=${lang}`),
+          fetch(`/api/medical-documents/${id}`),
+        ]);
+
+        if (docRes.ok) {
+          const d = await docRes.json();
+          setDocMeta(d);
+        }
+
+        if (analysisRes.ok) {
+          const a = await analysisRes.json();
+          setAnalysis(a);
+        } else {
+          let detail = "Analysis is not yet available for this document.";
+          try {
+            const errJson = await analysisRes.json();
+            if (errJson?.detail) detail = String(errJson.detail);
+            else if (errJson?.error) detail = String(errJson.error);
+          } catch {
+            // ignore non-json
+          }
+          setAnalysis(null);
+          setErrorMsg(detail);
+        }
+      } catch (err) {
+        console.error("Failed to fetch analysis", err);
+        setErrorMsg("Unable to reach the analysis service. Please try again.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [id]
+  );
 
   useEffect(() => {
     if (id) {
-      loadAnalysisData("en");
+      loadAnalysisData(selectedLanguage);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+  }, [id, selectedLanguage, loadAnalysisData]);
 
-  const loadAnalysisData = async (lang: string = "en") => {
+  const handleRerunAnalysis = async () => {
+    if (!id) return;
     try {
-      setLoading(true);
-      const res = await fetch(`/api/medical-documents/${id}/analysis?language=${lang}`);
+      setRerunning(true);
+      setErrorMsg(null);
+      const res = await fetch(
+        `/api/medical-documents/${id}/analyze?language=${selectedLanguage}`,
+        { method: "POST" }
+      );
       if (res.ok) {
-        const data = await res.json();
-        setAnalysis(data);
+        await loadAnalysisData(selectedLanguage);
+      } else {
+        let detail = "Re-running analysis failed. Please try again.";
+        try {
+          const errJson = await res.json();
+          if (errJson?.detail) detail = String(errJson.detail);
+        } catch {
+          // ignore
+        }
+        setErrorMsg(detail);
       }
-
-      // Fetch document basic metadata
-      const docRes = await fetch(`/api/medical-documents/${id}`);
-      if (docRes.ok) {
-        const docData = await docRes.json();
-        setDocTitle(docData.title);
-        setDocCategory(docData.sub_classification || docData.document_category);
-        setDocDate(docData.report_date || "Recent");
-        setDocFacility(docData.issuing_facility || "Diagnostic Clinic");
-      }
-    } catch (err) {
-      console.error("Failed to fetch analysis", err);
+    } catch {
+      setErrorMsg("Network error while re-running AI analysis.");
     } finally {
-      setLoading(false);
+      setRerunning(false);
     }
-  };
-
-  const handleLanguageChange = (lang: string) => {
-    setSelectedLanguage(lang);
-    loadAnalysisData(lang);
   };
 
   const handlePrint = () => {
@@ -123,451 +297,1101 @@ export default function DocumentAnalysisPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#F5F9FC] py-24 text-center">
+      <div className="min-h-screen bg-[#F5F9FC] py-24 text-center px-4">
         <div className="w-10 h-10 border-2 border-[#258FE5] border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-        <h3 className="text-base font-serif text-[#163B63]">Generating 10-Section Clinical Interpretation...</h3>
-        <p className="text-xs text-[#64748B] mt-1">Grounded strictly in verified extracted document boundaries</p>
+        <h3 className="text-base font-serif text-[#163B63]">
+          Loading Evidence-Grounded Medical Report Analysis...
+        </h3>
+        <p className="text-xs text-[#64748B] mt-1">
+          Reading verified parameters, patient demographics, and source citations from your uploaded file
+        </p>
       </div>
     );
   }
 
   if (!analysis) {
     return (
-      <div className="min-h-screen bg-[#F5F9FC] py-20 text-center space-y-4">
-        <h2 className="text-xl font-serif text-[#163B63]">Analysis not ready or document unavailable</h2>
-        <Link href={`/patient/medical-records/${id}`}>
-          <Button variant="primary" size="sm">
-            View Extracted Data
-          </Button>
-        </Link>
+      <div className="min-h-screen bg-[#F5F9FC] py-16 px-4">
+        <div className="max-w-xl mx-auto bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-5 shadow-xs">
+          <div className="w-12 h-12 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
+            <AlertTriangle className="w-6 h-6" />
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-xl font-serif text-[#163B63]">
+              Medical Report Analysis Unavailable
+            </h2>
+            <p className="text-sm text-[#475569] leading-relaxed">
+              {errorMsg ||
+                docMeta?.error_message ||
+                "We could not load an analysis for this document."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={handleRerunAnalysis}
+              disabled={rerunning}
+            >
+              <RefreshCw
+                className={`w-4 h-4 mr-1.5 ${rerunning ? "animate-spin" : ""}`}
+              />
+              {rerunning ? "Re-running Analysis..." : "Retry / Run AI Analysis"}
+            </Button>
+            <Link href={`/patient/medical-records/${id}`}>
+              <Button variant="outline" size="sm">
+                <FileText className="w-4 h-4 mr-1.5" />
+                View Extracted Data
+              </Button>
+            </Link>
+            <a
+              href={`/api/medical-documents/${id}/download?inline=true`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 text-[#163B63] hover:bg-slate-50 transition-colors"
+            >
+              <Eye className="w-4 h-4 mr-1.5" />
+              View Original File
+            </a>
+          </div>
+        </div>
       </div>
     );
   }
 
+  // Index the 8 structured sections returned by the backend
+  const sectionMap = new Map<string, AnalysisSectionData>();
+  (analysis.sections || []).forEach((s) => {
+    sectionMap.set(s.section_type, s);
+  });
+
+  const sec1Overview = sectionMap.get("document_overview")?.structured_items || {
+    title: docMeta?.title || "Uploaded Medical Document",
+    category: docMeta?.document_category || NOT_AVAILABLE,
+    sub_classification: docMeta?.sub_classification || NOT_AVAILABLE,
+    issuing_facility: docMeta?.issuing_facility || NOT_AVAILABLE,
+    report_date: docMeta?.report_date || NOT_AVAILABLE,
+    verification_status: docMeta?.verification?.verification_status || "unknown",
+    accuracy_score: docMeta?.verification?.accuracy_score ?? null,
+    is_unreadable: false,
+  };
+
+  const demographicsSource =
+    docMeta?.demographics || docMeta?.demographics_json || {};
+  const sec2Patient = sectionMap.get("extracted_patient_info")?.structured_items || {
+    patient_name: demographicsSource.patient_name || NOT_AVAILABLE,
+    age: demographicsSource.age || NOT_AVAILABLE,
+    sex: demographicsSource.sex || NOT_AVAILABLE,
+    patient_or_report_id:
+      demographicsSource.patient_id ||
+      demographicsSource.uhid ||
+      demographicsSource.report_id ||
+      NOT_AVAILABLE,
+    hospital_or_lab_name:
+      demographicsSource.hospital_name ||
+      docMeta?.issuing_facility ||
+      NOT_AVAILABLE,
+    doctor_name: demographicsSource.referring_doctor || NOT_AVAILABLE,
+    report_title: docMeta?.title || NOT_AVAILABLE,
+    report_category:
+      docMeta?.sub_classification || docMeta?.document_category || NOT_AVAILABLE,
+    sample_collection_date:
+      demographicsSource.sample_collection_date || NOT_AVAILABLE,
+    report_generation_date:
+      demographicsSource.report_date || docMeta?.report_date || NOT_AVAILABLE,
+    specimen_type: demographicsSource.specimen_type || NOT_AVAILABLE,
+    clinical_history: demographicsSource.clinical_history || NOT_AVAILABLE,
+  };
+
+  const sec3Structured = sectionMap.get("structured_parameters")
+    ?.structured_items || {
+    parameters: (docMeta?.laboratory_results || []).map((r) => ({
+      id: r.id,
+      parameter: r.parameter_name,
+      observed_value: r.value,
+      unit: r.unit,
+      reference_range: r.reference_range,
+      status: r.flag === "unspecified" ? "unspecified" : r.flag,
+      flag: r.flag,
+      page_number: r.page_number,
+      source_text: r.raw_line,
+      confidence: r.confidence_score,
+    })),
+    prescriptions: docMeta?.prescription_items || [],
+    radiology: docMeta?.radiology || null,
+    discharge_summary: docMeta?.discharge_summary || null,
+  };
+
+  const sec4Summary = sectionMap.get("ai_summary")?.structured_items || {
+    ai_summary: analysis.simple_summary,
+    detailed_text_explanation: analysis.detailed_explanation,
+    important_findings: analysis.important_findings || [],
+    terminology: analysis.medical_terminology || [],
+    patient_understanding: analysis.what_patient_should_understand,
+  };
+
+  const sec5Findings = sectionMap.get("detailed_findings")?.structured_items || {
+    parameter_explanations: analysis.parameter_explanations || [],
+    report_observations: analysis.report_observations || [],
+    original_report_statements: [],
+  };
+
+  const sec6Suggestions = sectionMap.get("ai_suggestions")?.structured_items || {
+    relevant_specialty: "General Medicine / Primary Care",
+    suggested_next_steps: analysis.suggested_next_steps || [],
+    questions_for_doctor: analysis.questions_for_doctor || [],
+    informational_notice:
+      "AI suggestions are for educational preparation only and do not constitute medical diagnosis or treatment.",
+  };
+
+  const sec7DoctorReview = sectionMap.get("doctor_review")?.structured_items || {
+    items_requiring_review: [],
+    emergency_warning: analysis.emergency_warning,
+    isolation_warning:
+      "An isolated abnormal laboratory value or imaging observation cannot establish a medical diagnosis on its own.",
+  };
+
+  const sec8Traceability = sectionMap.get("source_traceability")
+    ?.structured_items || {
+    total_pages: docMeta?.verification?.total_pages ?? "Not available",
+    processed_pages: docMeta?.verification?.processed_pages ?? "Not available",
+    failed_pages: docMeta?.verification?.failed_pages || [],
+    uncertain_fields_count:
+      docMeta?.verification?.uncertain_fields_count ?? 0,
+    verification_status:
+      docMeta?.verification?.verification_status || "unknown",
+    accuracy_score: docMeta?.verification?.accuracy_score ?? null,
+    raw_text_preview: docMeta?.raw_text?.slice(0, 1200) || "",
+  };
+
+  const parametersList: Array<Record<string, any>> =
+    sec3Structured.parameters || [];
+  const prescriptionsList: Array<Record<string, any>> =
+    sec3Structured.prescriptions || [];
+  const radiologyData = sec3Structured.radiology;
+  const dischargeData = sec3Structured.discharge_summary;
+  const isUnreadable = Boolean(sec1Overview.is_unreadable);
+  const rawFullText = docMeta?.raw_text || sec8Traceability.raw_text_preview || "";
+
   return (
-    <div className="min-h-screen bg-[#F5F9FC] py-10 lg:py-14 text-left print:bg-white print:py-4">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
-        {/* Navigation Breadcrumb (hidden in print) */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 print:hidden">
-          <div className="flex items-center gap-2 text-xs font-medium text-[#64748B]">
-            <Link href="/patient/dashboard" className="hover:text-[#258FE5] transition-colors">
+    <div className="min-h-screen bg-[#F5F9FC] py-8 lg:py-12 text-left print:bg-white print:py-2">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+        {/* Navigation & Action Toolbar (hidden in print) */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 print:hidden">
+          <div className="flex items-center flex-wrap gap-1.5 text-xs font-medium text-[#64748B]">
+            <Link
+              href="/patient/dashboard"
+              className="hover:text-[#258FE5] transition-colors"
+            >
               Patient Sanctuary
             </Link>
             <ChevronRight className="w-3.5 h-3.5 text-[#20B8AD]" />
-            <Link href="/patient/medical-records" className="hover:text-[#258FE5] transition-colors">
+            <Link
+              href="/patient/medical-records"
+              className="hover:text-[#258FE5] transition-colors"
+            >
               Medical Records
             </Link>
             <ChevronRight className="w-3.5 h-3.5 text-[#20B8AD]" />
-            <Link href={`/patient/medical-records/${id}`} className="hover:text-[#258FE5] transition-colors truncate max-w-xs">
-              {docTitle}
+            <Link
+              href={`/patient/medical-records/${id}`}
+              className="hover:text-[#258FE5] transition-colors"
+            >
+              Extracted Data
             </Link>
             <ChevronRight className="w-3.5 h-3.5 text-[#20B8AD]" />
-            <span className="text-[#163B63] font-semibold">AI Clinical Understanding</span>
+            <span className="text-[#163B63] font-semibold">
+              AI Medical Report Analysis
+            </span>
           </div>
 
-          <div className="flex items-center gap-3">
-            {/* Multilingual Switcher */}
-            <div className="flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-xl border border-[#DCE6EF] shadow-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Language Selector */}
+            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-2 py-1 shadow-2xs">
               <Languages className="w-3.5 h-3.5 text-[#258FE5]" />
-              <select
-                value={selectedLanguage}
-                onChange={(e) => handleLanguageChange(e.target.value)}
-                className="text-xs font-medium bg-transparent text-[#163B63] focus:outline-none"
-              >
-                <option value="en">English (EN)</option>
-                <option value="te">Telugu (తెలుగు)</option>
-                <option value="hi">Hindi (हिंदी)</option>
-                <option value="ta">Tamil (தமிழ்)</option>
-                <option value="kn">Kannada (ಕನ್ನಡ)</option>
-                <option value="ml">Malayalam (മലയാളം)</option>
-              </select>
+              {(["en", "hi", "te", "ta"] as const).map((lang) => (
+                <button
+                  key={lang}
+                  onClick={() => setSelectedLanguage(lang)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-semibold uppercase transition-colors ${
+                    selectedLanguage === lang
+                      ? "bg-[#258FE5] text-white"
+                      : "text-[#64748B] hover:text-[#163B63]"
+                  }`}
+                >
+                  {lang}
+                </button>
+              ))}
             </div>
+
+            <a
+              href={`/api/medical-documents/${id}/download?inline=true`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-[#163B63] hover:bg-slate-50 transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5 mr-1.5 text-[#258FE5]" />
+              View Original File
+            </a>
+
+            <Link
+              href={`/patient/medical-records/${id}`}
+              className="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-[#163B63] hover:bg-slate-50 transition-colors"
+            >
+              <FileSearch className="w-3.5 h-3.5 mr-1.5 text-[#20B8AD]" />
+              View Extracted Data
+            </Link>
 
             <Button
               variant="outline"
               size="sm"
-              leftIcon={<Printer className="w-3.5 h-3.5 text-[#258FE5]" />}
-              onClick={handlePrint}
-              className="text-xs"
+              onClick={handleRerunAnalysis}
+              disabled={rerunning}
+              className="bg-white text-xs"
             >
+              <RefreshCw
+                className={`w-3.5 h-3.5 mr-1.5 ${rerunning ? "animate-spin" : ""}`}
+              />
+              {rerunning ? "Re-analyzing..." : "Re-run Analysis"}
+            </Button>
+
+            <Button variant="primary" size="sm" onClick={handlePrint} className="text-xs">
+              <Printer className="w-3.5 h-3.5 mr-1.5" />
               Print / Save PDF
             </Button>
           </div>
         </div>
 
-        {/* Clinical Document Header Card */}
-        <div className="bg-white rounded-3xl p-7 border border-[#DCE6EF] shadow-subtle space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE6EF] pb-4">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wider px-3 py-1 rounded-full bg-[#EAF5FC] text-[#258FE5] border border-[#20B8AD]/30">
-                {docCategory}
-              </span>
-              <span className="text-xs text-[#64748B]">
-                Facility: <strong className="text-[#163B63]">{docFacility}</strong>
-              </span>
-              <span className="text-xs text-[#64748B]">
-                Date: <strong className="text-[#163B63]">{docDate}</strong>
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 text-xs text-[#163B63] bg-[#EAF5FC] px-3 py-1 rounded-full border border-[#DCE6EF]">
-              <ShieldCheck className="w-3.5 h-3.5 text-[#20B8AD]" />
-              <span>Grounded in Extracted Source Data</span>
-            </div>
-          </div>
-
-          <div>
-            <h1 className="text-2xl sm:text-3xl font-serif text-[#163B63]">
-              Comprehensive Clinical Report Understanding
-            </h1>
-            <p className="text-xs text-[#64748B] mt-1">
-              Document Reference: {docTitle} • Model: {analysis.model_used}
-            </p>
-          </div>
-        </div>
-
-        {/* Emergency Alert Banner if populated */}
-        {analysis.emergency_warning && (
-          <div className="p-5 rounded-2xl bg-rose-50 border border-rose-200 flex items-start gap-4">
-            <AlertCircle className="w-6 h-6 text-rose-600 shrink-0 mt-0.5" />
-            <div className="space-y-1 text-xs">
-              <h4 className="font-bold text-rose-900 uppercase tracking-wide">
-                Urgent Medical Notice
-              </h4>
-              <p className="text-rose-800 leading-relaxed">
-                {analysis.emergency_warning}
+        {/* Unreadable / Action-Needed Warning Banner */}
+        {(isUnreadable ||
+          sec1Overview.verification_status === "action_needed") && (
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h3 className="text-sm font-semibold text-amber-900">
+                Document Text Could Not Be Reliably Extracted
+              </h3>
+              <p className="text-xs text-amber-800 leading-relaxed">
+                This file appears to be an image-based or low-clarity scan without readable embedded text, or OCR could not read it reliably. No medical values have been guessed or fabricated. Please upload a clearer PDF/image or verify the original document directly.
               </p>
             </div>
           </div>
         )}
 
-        {/* 10 STRUCTURED CLINICAL SECTIONS */}
-        <div className="space-y-6">
-          {/* SECTION 1: WHAT IS THIS DOCUMENT? */}
-          <div className="bg-white rounded-3xl p-6 border border-[#DCE6EF] shadow-subtle space-y-3">
-            <div className="flex items-center gap-2">
-              <span className="w-6 h-6 rounded-full bg-[#258FE5] text-white flex items-center justify-center text-xs font-bold font-mono">
-                1
-              </span>
-              <h3 className="text-base font-serif text-[#163B63]">What Is This Document?</h3>
-            </div>
-            <p className="text-xs leading-relaxed text-[#0F172A] bg-[#F5F9FC] p-4 rounded-2xl border border-[#DCE6EF]">
-              This document is an official <strong>{docCategory}</strong> issued by <strong>{docFacility}</strong>. It contains diagnostic measurements and clinical observations intended to help healthcare professionals evaluate biological status, organ function, or therapeutic progress.
-            </p>
-          </div>
-
-          {/* SECTION 2: SIMPLE PATIENT-FRIENDLY SUMMARY */}
-          <div className="bg-white rounded-3xl p-6 border border-[#DCE6EF] shadow-subtle space-y-3">
-            <div className="flex items-center gap-2">
-              <span className="w-6 h-6 rounded-full bg-[#258FE5] text-white flex items-center justify-center text-xs font-bold font-mono">
-                2
-              </span>
-              <h3 className="text-base font-serif text-[#163B63]">Simple Summary</h3>
-            </div>
-            <p className="text-xs leading-relaxed text-[#0F172A] bg-[#EAF5FC]/60 p-4 rounded-2xl border border-[#20B8AD]/40 font-medium">
-              {analysis.simple_summary}
-            </p>
-          </div>
-
-          {/* SECTION 3: DETAILED PARAMETER EXPLANATIONS */}
-          {analysis.parameter_explanations?.length > 0 && (
-            <div className="bg-white rounded-3xl p-6 border border-[#DCE6EF] shadow-subtle space-y-4">
-              <div className="flex items-center gap-2">
-                <span className="w-6 h-6 rounded-full bg-[#258FE5] text-white flex items-center justify-center text-xs font-bold font-mono">
-                  3
-                </span>
-                <h3 className="text-base font-serif text-[#163B63]">
-                  Detailed Parameter & Biomarker Explanations
-                </h3>
+        {/* Section 1: Document Overview */}
+        <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+          <div className="bg-linear-to-r from-[#163B63] to-[#1D4E85] text-white px-6 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-sky-200">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Section 1 • Document Overview</span>
               </div>
-              <p className="text-xs text-[#64748B]">
-                Clear explanations of each measured indicator, what it evaluates, and clinical interpretation limits.
+              <h1 className="text-xl sm:text-2xl font-serif font-semibold">
+                {sec1Overview.title || docMeta?.title || "Medical Report"}
+              </h1>
+              <p className="text-xs text-sky-100/90">
+                Facility: {sec1Overview.issuing_facility || NOT_AVAILABLE} • Date:{" "}
+                {sec1Overview.report_date || NOT_AVAILABLE}
               </p>
+            </div>
 
-              <div className="space-y-3">
-                {analysis.parameter_explanations.map((param, idx) => (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-3 py-1 rounded-full bg-white/15 border border-white/25 text-xs font-medium">
+                {sec1Overview.sub_classification ||
+                  sec1Overview.category ||
+                  "Medical Document"}
+              </span>
+              <span
+                className={`px-3 py-1 rounded-full text-xs font-semibold border ${
+                  sec1Overview.verification_status === "verified"
+                    ? "bg-emerald-500/20 text-emerald-100 border-emerald-300/40"
+                    : "bg-amber-500/20 text-amber-100 border-amber-300/40"
+                }`}
+              >
+                {sec1Overview.verification_status === "verified"
+                  ? "Extraction Verified"
+                  : sec1Overview.verification_status === "action_needed"
+                  ? "Unreadable / Action Needed"
+                  : "Requires Verification"}
+              </span>
+            </div>
+          </div>
+
+          <div className="px-6 py-4 bg-[#F8FBFE] border-t border-slate-100 flex items-start gap-2.5 text-xs text-[#475569]">
+            <ShieldCheck className="w-4 h-4 text-[#20B8AD] shrink-0 mt-0.5" />
+            <p>
+              <strong>Evidence-Grounded Report Policy:</strong> Values below are extracted strictly from your uploaded document. Unprinted reference ranges or missing patient metadata are explicitly labeled{" "}
+              <code className="px-1 py-0.5 bg-slate-100 rounded text-[11px]">
+                {NOT_AVAILABLE}
+              </code>{" "}
+              and are never guessed.
+            </p>
+          </div>
+        </section>
+
+        {/* Section 2: Extracted Patient & Document Information */}
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <User className="w-4 h-4 text-[#258FE5]" />
+              <h2 className="text-base font-serif font-semibold text-[#163B63]">
+                2. Extracted Patient Information
+              </h2>
+            </div>
+            <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#E8F3FC] text-[#163B63] border border-[#BAE0FC]">
+              Extracted from Document
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-sm">
+            {[
+              { label: "Patient Name", val: sec2Patient.patient_name },
+              { label: "Age", val: sec2Patient.age },
+              { label: "Sex / Gender", val: sec2Patient.sex },
+              { label: "Patient / Report ID", val: sec2Patient.patient_or_report_id },
+              { label: "Hospital / Lab Name", val: sec2Patient.hospital_or_lab_name },
+              { label: "Doctor Name", val: sec2Patient.doctor_name },
+              { label: "Sample Collection Date", val: sec2Patient.sample_collection_date },
+              { label: "Report Date", val: sec2Patient.report_generation_date },
+              { label: "Specimen Type", val: sec2Patient.specimen_type },
+            ].map((field) => {
+              const display = field.val || NOT_AVAILABLE;
+              const isMissing = display === NOT_AVAILABLE;
+              return (
+                <div
+                  key={field.label}
+                  className="p-3 rounded-xl bg-slate-50/70 border border-slate-100"
+                >
+                  <div className="text-[11px] font-medium text-[#64748B] uppercase tracking-wide">
+                    {field.label}
+                  </div>
+                  <div
+                    className={`mt-0.5 text-sm font-medium ${
+                      isMissing ? "text-slate-400 italic" : "text-[#163B63]"
+                    }`}
+                  >
+                    {display}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {sec2Patient.clinical_history &&
+            sec2Patient.clinical_history !== NOT_AVAILABLE && (
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs text-[#334155]">
+                <span className="font-semibold text-[#163B63]">
+                  Clinical History / Indication:{" "}
+                </span>
+                {sec2Patient.clinical_history}
+              </div>
+            )}
+        </section>
+
+        {/* Section 3: Structured Medical Parameters */}
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Activity className="w-4 h-4 text-[#258FE5]" />
+              <h2 className="text-base font-serif font-semibold text-[#163B63]">
+                3. Structured Medical Parameters
+              </h2>
+            </div>
+            <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#E8F3FC] text-[#163B63] border border-[#BAE0FC]">
+              Extracted from Document
+            </span>
+          </div>
+
+          {/* 3A: Lab Parameters Table */}
+          {parametersList.length > 0 && (
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full text-left border-collapse text-sm">
+                <thead>
+                  <tr className="bg-[#F5F9FC] border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-[#475569]">
+                    <th className="py-3 px-4">Parameter</th>
+                    <th className="py-3 px-4">Observed Value</th>
+                    <th className="py-3 px-4">Unit</th>
+                    <th className="py-3 px-4">Reference Range</th>
+                    <th className="py-3 px-4">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {parametersList.map((row, idx) => {
+                    const badge = formatStatusBadge(row.status, row.flag);
+                    return (
+                      <tr key={row.id || idx} className="hover:bg-slate-50/70 align-top">
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-[#163B63]">
+                            {row.parameter}
+                          </div>
+                          {row.source_text && (
+                            <div className="text-[11px] text-slate-400 mt-0.5 font-mono truncate max-w-xs" title={row.source_text}>
+                              {row.page_number ? `Page ${row.page_number}: ` : ""}
+                              {row.source_text}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 font-semibold text-[#0F172A]">
+                          {row.observed_value || NOT_AVAILABLE}
+                        </td>
+                        <td className="py-3 px-4 text-[#475569]">
+                          {row.unit || (
+                            <span className="text-slate-400 italic text-xs">
+                              Not available
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-[#475569]">
+                          {row.reference_range || (
+                            <span className="text-slate-400 italic text-xs">
+                              Not available in uploaded report
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${badge.cls}`}
+                          >
+                            {badge.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* 3B: Medications / Prescriptions */}
+          {prescriptionsList.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#163B63]">
+                <Pill className="w-4 h-4 text-[#20B8AD]" />
+                <span>Extracted Medications / Prescriptions</span>
+              </div>
+              <div className="overflow-x-auto rounded-xl border border-slate-200">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="bg-[#F5F9FC] border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-[#475569]">
+                      <th className="py-2.5 px-4">Medication</th>
+                      <th className="py-2.5 px-4">Dosage</th>
+                      <th className="py-2.5 px-4">Frequency</th>
+                      <th className="py-2.5 px-4">Duration</th>
+                      <th className="py-2.5 px-4">Verification</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {prescriptionsList.map((med, idx) => {
+                      const needsVerify =
+                        med.needs_verification ||
+                        (typeof med.confidence_score === "number" &&
+                          med.confidence_score < 0.75);
+                      return (
+                        <tr key={med.id || idx} className="hover:bg-slate-50/70">
+                          <td className="py-3 px-4 font-semibold text-[#163B63]">
+                            {med.medication_name || med.name || NOT_AVAILABLE}
+                            {med.instructions && (
+                              <div className="text-xs font-normal text-[#64748B] mt-0.5">
+                                {med.instructions}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-[#334155]">
+                            {med.dosage || (
+                              <span className="text-slate-400 italic text-xs">
+                                Not available
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-[#334155]">
+                            {med.frequency || (
+                              <span className="text-slate-400 italic text-xs">
+                                Not available
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-[#334155]">
+                            {med.duration || (
+                              <span className="text-slate-400 italic text-xs">
+                                Not available
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
+                                needsVerify
+                                  ? "bg-orange-50 text-orange-800 border-orange-200"
+                                  : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              }`}
+                            >
+                              {needsVerify ? "Requires verification" : "Extracted"}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* 3C: Radiology Report Structure */}
+          {radiologyData &&
+            (radiologyData.findings ||
+              radiologyData.impression ||
+              radiologyData.modality) && (
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="text-sm font-semibold text-[#163B63]">
+                  Radiology / Imaging Report Extract
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <span className="font-semibold text-[#475569]">Modality / Study: </span>
+                    <span className="text-[#163B63]">
+                      {radiologyData.modality || NOT_AVAILABLE}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="font-semibold text-[#475569]">Technique: </span>
+                    <span className="text-[#163B63]">
+                      {radiologyData.technique || NOT_AVAILABLE}
+                    </span>
+                  </div>
+                </div>
+                <div className="space-y-1 text-sm">
+                  <div className="text-xs font-bold uppercase text-[#475569]">
+                    Findings (Verbatim)
+                  </div>
+                  <p className="text-[#1E293B] whitespace-pre-line bg-white p-3 rounded-lg border border-slate-200">
+                    {radiologyData.findings || NOT_AVAILABLE}
+                  </p>
+                </div>
+                <div className="space-y-1 text-sm">
+                  <div className="text-xs font-bold uppercase text-[#475569]">
+                    Impression (Verbatim)
+                  </div>
+                  <p className="text-[#1E293B] whitespace-pre-line bg-white p-3 rounded-lg border border-slate-200">
+                    {radiologyData.impression || NOT_AVAILABLE}
+                  </p>
+                </div>
+                <div className="space-y-1 text-sm">
+                  <div className="text-xs font-bold uppercase text-[#475569]">
+                    Recommendations in Report
+                  </div>
+                  <p className="text-[#475569] whitespace-pre-line bg-white p-3 rounded-lg border border-slate-200">
+                    {radiologyData.recommendations || NOT_AVAILABLE}
+                  </p>
+                </div>
+              </div>
+            )}
+
+          {/* 3D: Discharge Summary Structure */}
+          {dischargeData &&
+            (dischargeData.discharge_diagnosis ||
+              dischargeData.admission_diagnosis ||
+              dischargeData.follow_up_instructions) && (
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="text-sm font-semibold text-[#163B63]">
+                  Discharge Summary Extract
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <span className="font-semibold text-[#475569]">Admission Date: </span>
+                    <span>{dischargeData.admission_date || NOT_AVAILABLE}</span>
+                  </div>
+                  <div>
+                    <span className="font-semibold text-[#475569]">Discharge Date: </span>
+                    <span>{dischargeData.discharge_date || NOT_AVAILABLE}</span>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <span className="font-semibold text-[#475569]">
+                      Admission Diagnosis:{" "}
+                    </span>
+                    <span>{dischargeData.admission_diagnosis || NOT_AVAILABLE}</span>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <span className="font-semibold text-[#475569]">
+                      Discharge Diagnosis:{" "}
+                    </span>
+                    <span>{dischargeData.discharge_diagnosis || NOT_AVAILABLE}</span>
+                  </div>
+                  {dischargeData.procedures && (
+                    <div className="sm:col-span-2">
+                      <span className="font-semibold text-[#475569]">
+                        Procedures / Hospital Course:{" "}
+                      </span>
+                      <span>{dischargeData.procedures}</span>
+                    </div>
+                  )}
+                  <div className="sm:col-span-2">
+                    <span className="font-semibold text-[#475569]">
+                      Follow-Up Instructions:{" "}
+                    </span>
+                    <span>
+                      {dischargeData.follow_up_instructions || NOT_AVAILABLE}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+          {parametersList.length === 0 &&
+            prescriptionsList.length === 0 &&
+            !(
+              radiologyData &&
+              (radiologyData.findings ||
+                radiologyData.impression ||
+                radiologyData.modality)
+            ) &&
+            !(
+              dischargeData &&
+              (dischargeData.discharge_diagnosis ||
+                dischargeData.admission_diagnosis ||
+                dischargeData.follow_up_instructions)
+            ) && (
+              <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-[#475569]">
+                No structured laboratory parameters, prescriptions, radiology findings, or discharge fields were identified in the uploaded document text. Review Section 8 (Source Document & Raw Extracted Text) or open the original file directly.
+              </div>
+            )}
+        </section>
+
+        {/* Section 4: AI Summary & Detailed Text-Based Explanation */}
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-[#20B8AD]" />
+              <h2 className="text-base font-serif font-semibold text-[#163B63]">
+                4. AI Summary & Detailed Explanation
+              </h2>
+            </div>
+            <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#F0FDF9] text-[#0F766E] border border-[#99F6E4]">
+              AI Educational Explanation
+            </span>
+          </div>
+
+          <div className="p-4 rounded-xl bg-[#F5F9FC] border border-[#DCEBF9] space-y-2">
+            <div className="text-xs font-bold uppercase tracking-wider text-[#163B63]">
+              Executive Summary
+            </div>
+            <p className="text-sm text-[#1E293B] leading-relaxed">
+              {sec4Summary.ai_summary || analysis.simple_summary}
+            </p>
+          </div>
+
+          {(sec4Summary.important_findings || []).length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs font-bold uppercase tracking-wider text-[#475569]">
+                Key Observations from Extracted Values
+              </div>
+              <ul className="space-y-1.5">
+                {(sec4Summary.important_findings || []).map(
+                  (finding: string, idx: number) => (
+                    <li
+                      key={idx}
+                      className="flex items-start gap-2 text-sm text-[#1E293B]"
+                    >
+                      <CheckCircle2 className="w-4 h-4 text-[#258FE5] shrink-0 mt-0.5" />
+                      <span>{finding}</span>
+                    </li>
+                  )
+                )}
+              </ul>
+            </div>
+          )}
+
+          {/* Detailed Text-Based Explanation (Expandable) */}
+          {(sec4Summary.detailed_text_explanation ||
+            analysis.detailed_explanation) && (
+            <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/50">
+              <button
+                type="button"
+                onClick={() => setShowDetailedNarrative(!showDetailedNarrative)}
+                className="w-full px-4 py-3 flex items-center justify-between text-left bg-slate-100/70 hover:bg-slate-100 transition-colors"
+              >
+                <span className="text-sm font-semibold text-[#163B63] flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-[#258FE5]" />
+                  Detailed Text-Based Explanation (Section-by-Section Narrative)
+                </span>
+                {showDetailedNarrative ? (
+                  <ChevronUp className="w-4 h-4 text-[#64748B]" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-[#64748B]" />
+                )}
+              </button>
+              {showDetailedNarrative && (
+                <div className="p-4">
+                  {renderTaggedText(
+                    sec4Summary.detailed_text_explanation ||
+                      analysis.detailed_explanation
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {(sec4Summary.patient_understanding ||
+            analysis.what_patient_should_understand) && (
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-100 space-y-1">
+              <div className="text-xs font-bold uppercase tracking-wider text-[#475569]">
+                What This Report Means for You
+              </div>
+              <p className="text-sm text-[#334155] leading-relaxed">
+                {sec4Summary.patient_understanding ||
+                  analysis.what_patient_should_understand}
+              </p>
+            </div>
+          )}
+
+          {(sec4Summary.terminology || analysis.medical_terminology || []).length >
+            0 && (
+            <div className="space-y-2">
+              <div className="text-xs font-bold uppercase tracking-wider text-[#475569]">
+                Medical Terminology Explained
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {(sec4Summary.terminology || analysis.medical_terminology).map(
+                  (t: MedicalTermGlossary, i: number) => (
+                    <div
+                      key={i}
+                      className="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs space-y-1"
+                    >
+                      <div className="font-semibold text-[#163B63]">
+                        {t.term}
+                      </div>
+                      <p className="text-[#475569] leading-relaxed">
+                        {t.simple_explanation}
+                      </p>
+                    </div>
+                  )
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Section 5: Detailed Findings and Observations */}
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <HeartPulse className="w-4 h-4 text-[#258FE5]" />
+              <h2 className="text-base font-serif font-semibold text-[#163B63]">
+                5. Detailed Findings and Observations
+              </h2>
+            </div>
+            <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#F0FDF9] text-[#0F766E] border border-[#99F6E4]">
+              Parameter-by-Parameter Context
+            </span>
+          </div>
+
+          {(sec5Findings.parameter_explanations || []).length > 0 ? (
+            <div className="space-y-3">
+              {(sec5Findings.parameter_explanations || []).map(
+                (p: ParameterExplanation, idx: number) => {
+                  const badge = formatStatusBadge(p.status);
+                  const isOpen =
+                    expandedParam === p.parameter ||
+                    (expandedParam === null && idx < 4);
+                  return (
+                    <div
+                      key={`${p.parameter}-${idx}`}
+                      className="border border-slate-200 rounded-xl overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedParam(isOpen ? "__none__" : p.parameter)
+                        }
+                        className="w-full px-4 py-3 flex items-center justify-between gap-3 bg-slate-50/70 hover:bg-slate-50 text-left"
+                      >
+                        <div className="flex items-center flex-wrap gap-2">
+                          <span className="font-semibold text-sm text-[#163B63]">
+                            {p.parameter}
+                          </span>
+                          <span className="text-xs font-mono text-[#0F172A] bg-white px-2 py-0.5 rounded border border-slate-200">
+                            {p.value} {p.unit || ""}
+                          </span>
+                          {p.reference_range && (
+                            <span className="text-[11px] text-[#64748B]">
+                              Ref: {p.reference_range}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${badge.cls}`}
+                          >
+                            {badge.label}
+                          </span>
+                          {isOpen ? (
+                            <ChevronUp className="w-4 h-4 text-[#64748B]" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4 text-[#64748B]" />
+                          )}
+                        </div>
+                      </button>
+
+                      {isOpen && (
+                        <div className="p-4 space-y-2.5 text-xs text-[#334155] bg-white border-t border-slate-100">
+                          <p>
+                            <strong className="text-[#163B63]">
+                              What it measures:{" "}
+                            </strong>
+                            {p.what_it_measures}
+                          </p>
+                          <p>
+                            <strong className="text-[#163B63]">
+                              Educational context:{" "}
+                            </strong>
+                            {p.clinical_context}
+                          </p>
+                          <p className="text-[#64748B]">
+                            <strong className="text-[#475569]">
+                              Important limitation:{" "}
+                            </strong>
+                            {p.what_it_cannot_establish}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+              )}
+            </div>
+          ) : (
+            <p className="text-sm text-[#64748B]">
+              No quantitative laboratory parameters were extracted for per-parameter breakdown.
+            </p>
+          )}
+
+          {(sec5Findings.report_observations || []).length > 0 && (
+            <div className="space-y-2 pt-2">
+              <div className="text-xs font-bold uppercase tracking-wider text-[#475569]">
+                Document-Level Observations
+              </div>
+              <div className="space-y-2">
+                {(sec5Findings.report_observations || []).map(
+                  (obs: ReportObservation, i: number) => (
+                    <div
+                      key={i}
+                      className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-start gap-2.5 text-xs text-[#1E293B]"
+                    >
+                      <Info className="w-4 h-4 text-[#258FE5] shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-semibold text-[#163B63] capitalize">
+                          {obs.type}:{" "}
+                        </span>
+                        {obs.observation}
+                      </div>
+                    </div>
+                  )
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Section 6: AI Suggestions and Next Steps */}
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Stethoscope className="w-4 h-4 text-[#20B8AD]" />
+              <h2 className="text-base font-serif font-semibold text-[#163B63]">
+                6. AI Suggestions and Next Steps
+              </h2>
+            </div>
+            <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+              Informational Guidance Only — Not Prescriptive
+            </span>
+          </div>
+
+          {sec6Suggestions.relevant_specialty && (
+            <div className="p-3.5 rounded-xl bg-[#F5F9FC] border border-[#DCEBF9] text-xs text-[#163B63]">
+              <strong>Suggested Medical Specialty for Review: </strong>
+              {sec6Suggestions.relevant_specialty}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div className="space-y-2.5">
+              <div className="text-xs font-bold uppercase tracking-wider text-[#475569]">
+                Suggested Non-Prescriptive Next Steps
+              </div>
+              <ul className="space-y-2">
+                {(sec6Suggestions.suggested_next_steps || []).map(
+                  (step: string, i: number) => (
+                    <li
+                      key={i}
+                      className="flex items-start gap-2 text-xs text-[#1E293B] bg-slate-50 p-2.5 rounded-lg border border-slate-100"
+                    >
+                      <CheckCircle2 className="w-4 h-4 text-[#20B8AD] shrink-0 mt-0.5" />
+                      <span>{step}</span>
+                    </li>
+                  )
+                )}
+              </ul>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="text-xs font-bold uppercase tracking-wider text-[#475569] flex items-center gap-1.5">
+                <HelpCircle className="w-3.5 h-3.5 text-[#258FE5]" />
+                <span>Questions to Ask Your Doctor</span>
+              </div>
+              <ul className="space-y-2">
+                {(sec6Suggestions.questions_for_doctor || []).map(
+                  (q: string, i: number) => (
+                    <li
+                      key={i}
+                      className="flex items-start gap-2 text-xs text-[#1E293B] bg-slate-50 p-2.5 rounded-lg border border-slate-100"
+                    >
+                      <span className="font-bold text-[#258FE5]">{i + 1}.</span>
+                      <span>{q}</span>
+                    </li>
+                  )
+                )}
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 7: Important Information Requiring Doctor Review */}
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-600" />
+            <h2 className="text-base font-serif font-semibold text-[#163B63]">
+              7. Important Information Requiring Doctor Review
+            </h2>
+          </div>
+
+          {sec7DoctorReview.emergency_warning && (
+            <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-1">
+              <div className="font-bold uppercase tracking-wide">
+                Urgent Follow-Up Note
+              </div>
+              <p className="leading-relaxed">
+                {sec7DoctorReview.emergency_warning}
+              </p>
+            </div>
+          )}
+
+          {(sec7DoctorReview.items_requiring_review || []).length > 0 ? (
+            <div className="space-y-2">
+              {(sec7DoctorReview.items_requiring_review || []).map(
+                (item: Record<string, any>, idx: number) => (
                   <div
                     key={idx}
-                    className="p-4 rounded-2xl border border-[#DCE6EF] bg-white hover:border-[#20B8AD] transition-all space-y-3 text-xs"
+                    className="p-3.5 rounded-xl bg-amber-50/60 border border-amber-200/80 text-xs space-y-1"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE6EF] pb-2">
-                      <div className="font-semibold text-sm text-[#163B63]">
-                        {param.parameter}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-[#258FE5] bg-[#F5F9FC] px-2 py-0.5 rounded border border-[#DCE6EF]">
-                          {param.value} {param.unit}
-                        </span>
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
-                            param.status.toLowerCase().includes("normal")
-                              ? "bg-[#EAF5FC] text-[#163B63] border border-[#DCE6EF]"
-                              : "bg-amber-50 text-amber-800 border border-amber-200"
-                          }`}
-                        >
-                          {param.status}
-                        </span>
-                      </div>
+                    <div className="font-semibold text-amber-900">
+                      {item.item || "Item Requiring Verification"}
+                      {item.detail ? ` — ${item.detail}` : ""}
                     </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                      <div>
-                        <strong className="text-[#64748B] block text-[11px]">What it measures:</strong>
-                        <span className="text-[#0F172A]">{param.what_it_measures}</span>
-                      </div>
-                      <div>
-                        <strong className="text-[#64748B] block text-[11px]">Clinical Context:</strong>
-                        <span className="text-[#0F172A]">{param.clinical_context}</span>
-                      </div>
-                    </div>
-
-                    {param.what_it_cannot_establish && (
-                      <div className="text-[11px] text-amber-900 bg-amber-50/80 p-2.5 rounded-xl border border-amber-200">
-                        <strong>Clinical Limitation: </strong>
-                        {param.what_it_cannot_establish}
-                      </div>
+                    {item.reason && (
+                      <p className="text-amber-800">{item.reason}</p>
                     )}
                   </div>
-                ))}
-              </div>
+                )
+              )}
             </div>
-          )}
-
-          {/* SECTION 4: IMPORTANT OBSERVATIONS */}
-          {analysis.important_findings?.length > 0 && (
-            <div className="bg-white rounded-3xl p-6 border border-[#DCE6EF] shadow-subtle space-y-3">
-              <div className="flex items-center gap-2">
-                <span className="w-6 h-6 rounded-full bg-[#258FE5] text-white flex items-center justify-center text-xs font-bold font-mono">
-                  4
-                </span>
-                <h3 className="text-base font-serif text-[#163B63]">Important Observations</h3>
-              </div>
-              <div className="space-y-2 text-xs">
-                {analysis.important_findings.map((f, i) => (
-                  <div
-                    key={i}
-                    className="flex items-start gap-2.5 p-3 rounded-xl bg-[#FFFFFF] border border-[#DCE6EF] text-[#0F172A]"
-                  >
-                    <CheckCircle2 className="w-4 h-4 text-[#258FE5] shrink-0 mt-0.5" />
-                    <span>{f}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* SECTION 5: MEDICAL TERMS IN SIMPLE LANGUAGE (GLOSSARY) */}
-          {analysis.medical_terminology?.length > 0 && (
-            <div className="bg-white rounded-3xl p-6 border border-[#DCE6EF] shadow-subtle space-y-4">
-              <div className="flex items-center gap-2">
-                <span className="w-6 h-6 rounded-full bg-[#258FE5] text-white flex items-center justify-center text-xs font-bold font-mono">
-                  5
-                </span>
-                <h3 className="text-base font-serif text-[#163B63]">
-                  Medical Terminology Glossary
-                </h3>
-              </div>
-              <p className="text-xs text-[#64748B]">
-                Clinical jargon translated into everyday vocabulary for easy comprehension.
-              </p>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                {analysis.medical_terminology.map((t, idx) => (
-                  <div
-                    key={idx}
-                    className="p-3.5 rounded-2xl bg-[#F5F9FC] border border-[#DCE6EF] space-y-1"
-                  >
-                    <div className="font-semibold text-[#163B63]">{t.term}</div>
-                    <div className="text-[#64748B] leading-relaxed">{t.simple_explanation}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* SECTION 6: WHAT SHOULD THE PATIENT UNDERSTAND? */}
-          <div className="bg-white rounded-3xl p-6 border border-[#DCE6EF] shadow-subtle space-y-3">
-            <div className="flex items-center gap-2">
-              <span className="w-6 h-6 rounded-full bg-[#258FE5] text-white flex items-center justify-center text-xs font-bold font-mono">
-                6
-              </span>
-              <h3 className="text-base font-serif text-[#163B63]">
-                What Should the Patient Understand?
-              </h3>
-            </div>
-            <p className="text-xs leading-relaxed text-[#0F172A] bg-[#F5F9FC] p-4 rounded-2xl border border-[#DCE6EF]">
-              {analysis.what_patient_should_understand}
+          ) : (
+            <p className="text-xs text-[#475569]">
+              No urgent flags or illegible extraction ambiguities were detected; share the full report with your clinician during follow-up.
             </p>
-          </div>
-
-          {/* SECTION 7: PRECAUTIONS & HEALTH GUIDANCE (6-PART STRUCTURED ADVICE) */}
-          <div className="bg-white rounded-3xl p-6 border border-[#DCE6EF] shadow-subtle space-y-4">
-            <div className="flex items-center gap-2">
-              <span className="w-6 h-6 rounded-full bg-[#258FE5] text-white flex items-center justify-center text-xs font-bold font-mono">
-                7
-              </span>
-              <h3 className="text-base font-serif text-[#163B63]">
-                Precautions and General Health Guidance
-              </h3>
-            </div>
-            <p className="text-xs text-[#64748B]">
-              Safe wellness practices to follow while waiting for your clinical consultation.
-            </p>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 text-xs">
-              <div className="p-3.5 rounded-2xl bg-[#F5F9FC] border border-[#DCE6EF] space-y-1">
-                <strong className="text-[#163B63] block">1. Routine Hydration</strong>
-                <span className="text-[#64748B]">
-                  Drink adequate water throughout the day to support optimal cellular metabolism.
-                </span>
-              </div>
-              <div className="p-3.5 rounded-2xl bg-[#F5F9FC] border border-[#DCE6EF] space-y-1">
-                <strong className="text-[#163B63] block">2. Dietary Consistency</strong>
-                <span className="text-[#64748B]">
-                  Emphasize whole foods, fresh vegetables, and lean proteins; avoid excess refined sugar.
-                </span>
-              </div>
-              <div className="p-3.5 rounded-2xl bg-[#F5F9FC] border border-[#DCE6EF] space-y-1">
-                <strong className="text-[#163B63] block">3. Medication Adherence</strong>
-                <span className="text-[#64748B]">
-                  Never start, adjust, or discontinue prescription drugs without direct physician direction.
-                </span>
-              </div>
-              <div className="p-3.5 rounded-2xl bg-[#F5F9FC] border border-[#DCE6EF] space-y-1">
-                <strong className="text-[#163B63] block">4. Physical Activity</strong>
-                <span className="text-[#64748B]">
-                  Engage in moderate daily walking and prioritize restorative nightly sleep (7-8 hours).
-                </span>
-              </div>
-              <div className="p-3.5 rounded-2xl bg-[#F5F9FC] border border-[#DCE6EF] space-y-1">
-                <strong className="text-[#163B63] block">5. Regular Monitoring</strong>
-                <span className="text-[#64748B]">
-                  Track vital parameters like blood pressure or resting heart rate if advised by your clinic.
-                </span>
-              </div>
-              <div className="p-3.5 rounded-2xl bg-[#F5F9FC] border border-[#DCE6EF] space-y-1">
-                <strong className="text-[#163B63] block">6. Symptom Awareness</strong>
-                <span className="text-[#64748B]">
-                  Note any new headaches, unusual fatigue, or dizziness to share during your doctor visit.
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* SECTION 8: WHEN TO SEEK MEDICAL HELP */}
-          <div className="bg-white rounded-3xl p-6 border border-[#DCE6EF] shadow-subtle space-y-4">
-            <div className="flex items-center gap-2">
-              <span className="w-6 h-6 rounded-full bg-[#258FE5] text-white flex items-center justify-center text-xs font-bold font-mono">
-                8
-              </span>
-              <h3 className="text-base font-serif text-[#163B63]">When to Seek Medical Help</h3>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-              <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2">
-                <h4 className="font-semibold text-amber-900 flex items-center gap-1.5">
-                  <Clock className="w-4 h-4 text-amber-700" />
-                  Routine Follow-up (Next 2-4 Weeks)
-                </h4>
-                <p className="text-amber-800 leading-relaxed">
-                  Review mildly elevated or borderline biomarkers with your primary care physician during your regular appointment to discuss trends and lifestyle adjustments.
-                </p>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-rose-50/70 border border-rose-200 space-y-2">
-                <h4 className="font-semibold text-rose-900 flex items-center gap-1.5">
-                  <AlertTriangle className="w-4 h-4 text-rose-700" />
-                  Urgent Evaluation (Immediate Care)
-                </h4>
-                <p className="text-rose-800 leading-relaxed">
-                  Seek immediate emergency medical attention if you experience severe chest discomfort, sudden shortness of breath, unexplained fainting, or high persistent fever.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* SECTION 9: QUESTIONS TO ASK YOUR DOCTOR */}
-          {analysis.questions_for_doctor?.length > 0 && (
-            <div className="bg-white rounded-3xl p-6 border border-[#DCE6EF] shadow-subtle space-y-4">
-              <div className="flex items-center gap-2">
-                <span className="w-6 h-6 rounded-full bg-[#258FE5] text-white flex items-center justify-center text-xs font-bold font-mono">
-                  9
-                </span>
-                <h3 className="text-base font-serif text-[#163B63]">
-                  Recommended Questions to Discuss With Your Doctor
-                </h3>
-              </div>
-              <p className="text-xs text-[#64748B]">
-                Bring this curated question list to your appointment to make the most of your consultation.
-              </p>
-
-              <div className="space-y-2 text-xs">
-                {analysis.questions_for_doctor.map((q, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-start gap-2.5 p-3.5 bg-[#EAF5FC]/60 rounded-xl border border-[#DCE6EF] text-[#163B63]"
-                  >
-                    <span className="font-bold text-[#258FE5] font-mono">{idx + 1}.</span>
-                    <span className="font-medium">{q}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
           )}
 
-          {/* SECTION 10: RECOMMENDED NEXT STEPS & CLINICAL DISCLAIMER */}
-          <div className="bg-white rounded-3xl p-6 border border-[#DCE6EF] shadow-subtle space-y-4">
+          {sec7DoctorReview.isolation_warning && (
+            <p className="text-xs text-[#64748B] italic">
+              {sec7DoctorReview.isolation_warning}
+            </p>
+          )}
+        </section>
+
+        {/* Section 8: Source Document and Extraction Notes */}
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
-              <span className="w-6 h-6 rounded-full bg-[#258FE5] text-white flex items-center justify-center text-xs font-bold font-mono">
-                10
-              </span>
-              <h3 className="text-base font-serif text-[#163B63]">Recommended Next Steps</h3>
+              <FileSearch className="w-4 h-4 text-[#258FE5]" />
+              <h2 className="text-base font-serif font-semibold text-[#163B63]">
+                8. Source Document and Extraction Notes
+              </h2>
             </div>
+            <span className="text-[11px] text-[#64748B]">
+              Engine: {analysis.model_used}
+            </span>
+          </div>
 
-            <div className="space-y-2 text-xs">
-              {analysis.suggested_next_steps?.map((step, idx) => (
-                <div
-                  key={idx}
-                  className="flex items-center gap-2.5 p-3 rounded-xl bg-[#FFFFFF] border border-[#DCE6EF] text-[#0F172A]"
-                >
-                  <ArrowRight className="w-3.5 h-3.5 text-[#258FE5] shrink-0" />
-                  <span>{step}</span>
-                </div>
-              ))}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[#64748B]">Pages Processed</div>
+              <div className="font-semibold text-[#163B63] mt-0.5">
+                {sec8Traceability.processed_pages} / {sec8Traceability.total_pages}
+              </div>
             </div>
-
-            {/* Official Medical Disclaimer */}
-            <div className="mt-4 p-4 rounded-2xl bg-[#F5F9FC] border border-[#DCE6EF] text-[11px] text-[#64748B] leading-relaxed">
-              <strong>Official Medical Disclaimer: </strong>
-              {analysis.disclaimer}
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[#64748B]">Verification Status</div>
+              <div className="font-semibold text-[#163B63] mt-0.5 capitalize">
+                {String(sec8Traceability.verification_status || "unknown").replace(
+                  "_",
+                  " "
+                )}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[#64748B]">Confidence / Accuracy</div>
+              <div className="font-semibold text-[#163B63] mt-0.5">
+                {typeof sec8Traceability.accuracy_score === "number"
+                  ? `${Math.round(sec8Traceability.accuracy_score * 100)}%`
+                  : "Not available"}
+              </div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <div className="text-[#64748B]">Uncertain Fields</div>
+              <div className="font-semibold text-[#163B63] mt-0.5">
+                {sec8Traceability.uncertain_fields_count ?? 0}
+              </div>
             </div>
           </div>
-        </div>
 
-        {/* Footer Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-4 pt-4 print:hidden">
-          <Link href={`/patient/medical-records/${id}`}>
-            <Button variant="outline" size="md">
-              ← Return to Document Workspace
-            </Button>
-          </Link>
-          <div className="flex items-center gap-3">
-            <Link href={`/patient/medical-records/compare?ids=${id}`}>
-              <Button variant="outline" size="md">
-                Compare Biomarker Trends
-              </Button>
-            </Link>
-            <Button
-              variant="primary"
-              size="md"
-              leftIcon={<Printer className="w-4 h-4" />}
-              onClick={handlePrint}
-              className="bg-[#258FE5] hover:bg-[#1D78C4]"
-            >
-              Print / Save Clinical Summary
-            </Button>
+          {Array.isArray(sec8Traceability.failed_pages) &&
+            sec8Traceability.failed_pages.length > 0 && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                <strong>Unreadable / Low-Text Pages: </strong>
+                {JSON.stringify(sec8Traceability.failed_pages)}
+              </div>
+            )}
+
+          {rawFullText && (
+            <div className="border border-slate-200 rounded-xl overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowRawText(!showRawText)}
+                className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-[#163B63] bg-slate-50 hover:bg-slate-100 transition-colors"
+              >
+                <span>View Raw Extracted Document Text</span>
+                {showRawText ? (
+                  <ChevronUp className="w-4 h-4" />
+                ) : (
+                  <ChevronDown className="w-4 h-4" />
+                )}
+              </button>
+              {showRawText && (
+                <pre className="p-4 text-[11px] leading-relaxed text-[#334155] bg-white overflow-x-auto whitespace-pre-wrap max-h-96 overflow-y-auto border-t border-slate-200 font-mono">
+                  {rawFullText}
+                </pre>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Disclaimer */}
+        <footer className="bg-slate-100/80 border border-slate-200 rounded-2xl p-5 text-xs text-[#475569] leading-relaxed space-y-2">
+          <div className="font-semibold text-[#163B63]">
+            Medical Disclaimer
           </div>
-        </div>
+          <p>{analysis.disclaimer}</p>
+        </footer>
       </div>
     </div>
   );

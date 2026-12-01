@@ -71,10 +71,23 @@ class ReportObservation(BaseModel):
     severity: str # "info", "attention", "notable"
 
 
+class AnalysisSectionSchema(BaseModel):
+    section_index: int = 0
+    section_type: str
+    title: str
+    content_text: str = ""
+    structured_items: Optional[Dict[str, Any]] = None
+    source_citations: List[Dict[str, Any]] = []
+
+    class Config:
+        from_attributes = True
+
+
 class DocumentAnalysisSchema(BaseModel):
     id: str
     document_id: str
     simple_summary: str
+    detailed_explanation: Optional[str] = None
     important_findings: List[str]
     parameter_explanations: List[ParameterExplanation] = []
     medical_terminology: List[MedicalTermGlossary] = []
@@ -86,6 +99,7 @@ class DocumentAnalysisSchema(BaseModel):
     disclaimer: str
     language: Optional[str] = "en"
     model_used: str
+    sections: List[AnalysisSectionSchema] = []
     created_at: datetime
 
     class Config:
@@ -150,6 +164,7 @@ class DocumentDetailSchema(DocumentSummarySchema):
     specimen_type: Optional[str] = None
     demographics_json: Optional[Dict[str, Any]] = None
     is_encrypted: bool = False
+    raw_text: Optional[str] = None
     laboratory_results: List[LaboratoryResultSchema] = []
     prescription_items: List[PrescriptionItemSchema] = []
     pages: List[DocumentPageSchema] = []

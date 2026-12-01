@@ -22,56 +22,108 @@ from fastapi import (
 from fastapi.responses import FileResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 
-from backend.app.db.database import get_db, SessionLocal
-from backend.app.db.models import (
-    MedicalDocument,
-    DocumentProcessingJob,
-    ExtractedMedicalData,
-    LaboratoryResult,
-    PrescriptionItem,
-    DocumentAnalysis,
-    DocumentCorrection,
-    DocumentAccessLog,
-    DocumentPage,
-    ExtractedTextBlock,
-    ExtractedTable,
-    ExtractedMedicalField,
-    AnalysisSection,
-    ExtractionVerification,
-    DocumentQAMessage,
-    DoctorProfile
-)
-from backend.app.schemas.document import (
-    DocumentSummarySchema,
-    DocumentDetailSchema,
-    ExtractedDataSchema,
-    DocumentAnalysisSchema,
-    DocumentCorrectionRequest,
-    DocumentCorrectionResponse,
-    ReportComparisonRequest,
-    ReportComparisonResponse,
-    LaboratoryResultSchema,
-    PrescriptionItemSchema,
-    DocumentPageSchema,
-    ExtractedTextBlockSchema,
-    ExtractedTableSchema,
-    ExtractionVerificationSchema,
-    DocumentQARequest,
-    DocumentQAResponse,
-    RadiologyReportSchema,
-    DischargeSummarySchema,
-    RecommendedDoctorSchema,
-    DoctorRecommendationResponse
-)
-from backend.app.services.storage import StorageService
-from backend.app.services.extractor import DocumentExtractor
-from backend.app.services.classifier import DocumentClassifier
-from backend.app.services.structurer import MedicalStructurer
-from backend.app.services.analysis_engine import MedicalAnalysisEngine
-from backend.app.services.comparator import ReportComparator
-from backend.app.services.demographic_extractor import DemographicExtractor
-from backend.app.services.qa_engine import ConversationalQAEngine
-from backend.app.services.doctor_recommender import DoctorRecommender
+try:
+    from backend.app.db.database import get_db, SessionLocal
+    from backend.app.db.models import (
+        MedicalDocument,
+        DocumentProcessingJob,
+        ExtractedMedicalData,
+        LaboratoryResult,
+        PrescriptionItem,
+        DocumentAnalysis,
+        DocumentCorrection,
+        DocumentAccessLog,
+        DocumentPage,
+        ExtractedTextBlock,
+        ExtractedTable,
+        ExtractedMedicalField,
+        AnalysisSection,
+        ExtractionVerification,
+        DocumentQAMessage,
+        DoctorProfile
+    )
+    from backend.app.schemas.document import (
+        DocumentSummarySchema,
+        DocumentDetailSchema,
+        ExtractedDataSchema,
+        DocumentAnalysisSchema,
+        DocumentCorrectionRequest,
+        DocumentCorrectionResponse,
+        ReportComparisonRequest,
+        ReportComparisonResponse,
+        LaboratoryResultSchema,
+        PrescriptionItemSchema,
+        DocumentPageSchema,
+        ExtractedTextBlockSchema,
+        ExtractedTableSchema,
+        ExtractionVerificationSchema,
+        DocumentQARequest,
+        DocumentQAResponse,
+        RadiologyReportSchema,
+        DischargeSummarySchema,
+        RecommendedDoctorSchema,
+        DoctorRecommendationResponse
+    )
+    from backend.app.services.storage import StorageService
+    from backend.app.services.extractor import DocumentExtractor
+    from backend.app.services.classifier import DocumentClassifier
+    from backend.app.services.structurer import MedicalStructurer
+    from backend.app.services.analysis_engine import MedicalAnalysisEngine
+    from backend.app.services.comparator import ReportComparator
+    from backend.app.services.demographic_extractor import DemographicExtractor
+    from backend.app.services.qa_engine import ConversationalQAEngine
+    from backend.app.services.doctor_recommender import DoctorRecommender
+except ImportError:
+    from app.db.database import get_db, SessionLocal
+    from app.db.models import (
+        MedicalDocument,
+        DocumentProcessingJob,
+        ExtractedMedicalData,
+        LaboratoryResult,
+        PrescriptionItem,
+        DocumentAnalysis,
+        DocumentCorrection,
+        DocumentAccessLog,
+        DocumentPage,
+        ExtractedTextBlock,
+        ExtractedTable,
+        ExtractedMedicalField,
+        AnalysisSection,
+        ExtractionVerification,
+        DocumentQAMessage,
+        DoctorProfile
+    )
+    from app.schemas.document import (
+        DocumentSummarySchema,
+        DocumentDetailSchema,
+        ExtractedDataSchema,
+        DocumentAnalysisSchema,
+        DocumentCorrectionRequest,
+        DocumentCorrectionResponse,
+        ReportComparisonRequest,
+        ReportComparisonResponse,
+        LaboratoryResultSchema,
+        PrescriptionItemSchema,
+        DocumentPageSchema,
+        ExtractedTextBlockSchema,
+        ExtractedTableSchema,
+        ExtractionVerificationSchema,
+        DocumentQARequest,
+        DocumentQAResponse,
+        RadiologyReportSchema,
+        DischargeSummarySchema,
+        RecommendedDoctorSchema,
+        DoctorRecommendationResponse
+    )
+    from app.services.storage import StorageService
+    from app.services.extractor import DocumentExtractor
+    from app.services.classifier import DocumentClassifier
+    from app.services.structurer import MedicalStructurer
+    from app.services.analysis_engine import MedicalAnalysisEngine
+    from app.services.comparator import ReportComparator
+    from app.services.demographic_extractor import DemographicExtractor
+    from app.services.qa_engine import ConversationalQAEngine
+    from app.services.doctor_recommender import DoctorRecommender
 
 router = APIRouter(prefix="/medical-documents", tags=["Medical Documents Intelligence"])
 
@@ -117,6 +169,10 @@ def process_document_pipeline(document_id: str):
 
         doc.page_count = ext_result.get("page_count", 1)
         doc.is_encrypted = ext_result.get("is_encrypted", False)
+        if ext_result.get("metadata", {}).get("unreadable"):
+            doc.error_message = ext_result.get("verification", {}).get("notes")
+        else:
+            doc.error_message = None
 
         extracted_data = db.query(ExtractedMedicalData).filter(ExtractedMedicalData.document_id == doc.id).first()
         if not extracted_data:
@@ -370,7 +426,13 @@ def process_document_pipeline(document_id: str):
             prescriptions=rx_schemas,
             raw_text=ext_result["raw_text"],
             facility=doc.issuing_facility,
-            report_date=doc.report_date
+            report_date=doc.report_date,
+            language="en",
+            demographics=demo,
+            radiology_data=structured.get("radiology_data"),
+            discharge_data=structured.get("discharge_summary_data"),
+            verification=v_info,
+            title=doc.title
         )
 
         # Clear existing analysis & sections
@@ -414,6 +476,8 @@ def process_document_pipeline(document_id: str):
         # Check if verification required
         requires_verification = (
             ext_result.get("uncertain_fields_count", 0) > 0 or
+            structured.get("uncertain_fields_count", 0) > 0 or
+            v_info.get("verification_status") in ("requires_review", "action_needed") or
             any(l.requires_verification for l in lab_schemas) or
             any(p.requires_verification for p in rx_schemas) or
             len(v_info.get("failed_pages", [])) > 0
@@ -494,7 +558,13 @@ async def upload_documents(
         db.add(job)
         db.commit()
 
-        background_tasks.add_task(process_document_pipeline, doc.id)
+        # Run extraction, structuring, and AI analysis immediately so results are
+        # persisted and ready when the user navigates to the document workspace.
+        try:
+            process_document_pipeline(doc.id)
+        except Exception as pipe_err:
+            background_tasks.add_task(process_document_pipeline, doc.id)
+        db.refresh(doc)
         uploaded_docs.append(doc)
 
     return uploaded_docs
@@ -510,7 +580,10 @@ def list_documents(
     """
     List medical documents for a patient with filtering and search.
     """
-    query = db.query(MedicalDocument).filter(MedicalDocument.patient_id == patient_id)
+    query = db.query(MedicalDocument).filter(
+        MedicalDocument.patient_id == patient_id,
+        MedicalDocument.is_deleted == False
+    )
 
     if category and category != "All":
         query = query.filter(MedicalDocument.document_category == category)
@@ -535,9 +608,9 @@ def get_document_details(
     db: Session = Depends(get_db)
 ):
     """
-    Get full document details, parameters, prescriptions, pages, and analysis.
+    Get full document details, raw text, parameters, prescriptions, pages, and persisted analysis.
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
+    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id, MedicalDocument.is_deleted == False).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Medical document not found.")
 
@@ -550,7 +623,35 @@ def get_document_details(
     db.add(log)
     db.commit()
 
-    return doc
+    ext = db.query(ExtractedMedicalData).filter(ExtractedMedicalData.document_id == doc.id).first()
+    raw_text = ext.raw_text if ext else None
+
+    rad_schema = None
+    dis_schema = None
+    cat_lower = (doc.document_category or "").lower()
+    if raw_text:
+        if any(k in cat_lower for k in ("radiology", "mri", "ct", "x-ray", "ultrasound", "imaging", "ecg")):
+            structured = MedicalStructurer.structure_document({"raw_text": raw_text}, doc.document_category)
+            if structured.get("radiology_data"):
+                rad_schema = RadiologyReportSchema.model_validate(structured["radiology_data"])
+        if "discharge" in cat_lower:
+            structured = MedicalStructurer.structure_document({"raw_text": raw_text}, doc.document_category)
+            if structured.get("discharge_summary_data"):
+                dis_schema = DischargeSummarySchema.model_validate(structured["discharge_summary_data"])
+
+    detail = DocumentDetailSchema.model_validate(doc)
+    detail.raw_text = raw_text
+    detail.radiology = rad_schema
+    detail.discharge_summary = dis_schema
+    if detail.analysis:
+        detail.analysis.sections = sorted(
+            detail.analysis.sections or [],
+            key=lambda s: s.section_index or 0
+        )
+        summary_sec = next((s for s in detail.analysis.sections if s.section_type == "ai_summary"), None)
+        if summary_sec:
+            detail.analysis.detailed_explanation = summary_sec.content_text
+    return detail
 
 
 @router.get("/{document_id}/status")
@@ -696,19 +797,31 @@ def get_document_analysis(
     db: Session = Depends(get_db)
 ):
     """
-    Retrieve patient-friendly AI analysis and clinical explanations across 10 sections.
+    Retrieve evidence-grounded AI analysis, detailed narrative explanation, and 8 structured report sections.
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
+    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id, MedicalDocument.is_deleted == False).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Medical document not found.")
 
     analysis = db.query(DocumentAnalysis).filter(DocumentAnalysis.document_id == document_id).first()
     if not analysis or language != "en":
-        # Compute analysis
         lab_schemas = [LaboratoryResultSchema.model_validate(r) for r in doc.laboratory_results]
         rx_schemas = [PrescriptionItemSchema.model_validate(p) for p in doc.prescription_items]
         ext = db.query(ExtractedMedicalData).filter(ExtractedMedicalData.document_id == document_id).first()
         raw_text = ext.raw_text if ext else ""
+
+        structured = MedicalStructurer.structure_document({"raw_text": raw_text}, doc.document_category) if raw_text else {}
+        ver_dict = None
+        if doc.verification:
+            ver_dict = {
+                "total_pages": doc.verification.total_pages,
+                "processed_pages": doc.verification.processed_pages,
+                "failed_pages": doc.verification.failed_pages or [],
+                "uncertain_fields_count": doc.verification.uncertain_fields_count,
+                "verification_status": doc.verification.verification_status,
+                "accuracy_score": doc.verification.accuracy_score,
+                "notes": doc.verification.notes
+            }
 
         analysis_dict = MedicalAnalysisEngine.generate_analysis(
             document_id=doc.id,
@@ -719,12 +832,30 @@ def get_document_analysis(
             raw_text=raw_text,
             facility=doc.issuing_facility,
             report_date=doc.report_date,
-            language=language
+            language=language,
+            demographics=doc.demographics_json or {
+                "patient_name": doc.patient_name_in_doc,
+                "patient_age_value": doc.patient_age_value,
+                "patient_age_unit": doc.patient_age_unit,
+                "patient_gender": doc.patient_gender,
+                "patient_dob": doc.patient_dob,
+                "patient_uhid": doc.patient_uhid,
+                "referring_doctor": doc.referring_doctor,
+                "sample_collection_date": doc.sample_collection_date,
+                "specimen_type": doc.specimen_type,
+                "issuing_facility": doc.issuing_facility,
+                "report_date": doc.report_date
+            },
+            radiology_data=structured.get("radiology_data"),
+            discharge_data=structured.get("discharge_summary_data"),
+            verification=ver_dict,
+            title=doc.title
         )
         return DocumentAnalysisSchema(
-            id=str(uuid.uuid4()),
+            id=analysis.id if analysis else str(uuid.uuid4()),
             document_id=doc.id,
             simple_summary=analysis_dict["simple_summary"],
+            detailed_explanation=analysis_dict.get("detailed_explanation"),
             important_findings=analysis_dict["important_findings"],
             parameter_explanations=analysis_dict["parameter_explanations"],
             medical_terminology=analysis_dict["medical_terminology"],
@@ -736,10 +867,18 @@ def get_document_analysis(
             disclaimer=analysis_dict["disclaimer"],
             language=language,
             model_used=analysis_dict["model_used"],
-            created_at=datetime.utcnow()
+            sections=analysis_dict.get("sections", []),
+            created_at=analysis.created_at if analysis else datetime.utcnow()
         )
 
-    return analysis
+    res_schema = DocumentAnalysisSchema.model_validate(analysis)
+    res_schema.sections = sorted(
+        res_schema.sections or [],
+        key=lambda s: s.section_index or 0
+    )
+    summary_sec = next((s for s in res_schema.sections if s.section_type == "ai_summary"), None)
+    res_schema.detailed_explanation = summary_sec.content_text if summary_sec else None
+    return res_schema
 
 
 @router.post("/{document_id}/qa", response_model=DocumentQAResponse)
@@ -989,10 +1128,11 @@ def submit_correction(
 def download_document(
     document_id: str,
     patient_id: str = Query(DEFAULT_PATIENT_ID),
+    inline: bool = Query(False),
     db: Session = Depends(get_db)
 ):
     """
-    Securely download original uploaded medical document.
+    Securely download or preview original uploaded medical document.
     """
     doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
     if not doc:
@@ -1005,7 +1145,7 @@ def download_document(
         document_id=doc.id,
         patient_id=patient_id,
         accessor_id=patient_id,
-        action="download"
+        action="download" if not inline else "preview"
     )
     db.add(log)
     db.commit()
@@ -1013,7 +1153,8 @@ def download_document(
     return FileResponse(
         path=doc.storage_path,
         media_type=doc.mime_type,
-        filename=doc.original_filename
+        filename=None if inline else doc.original_filename,
+        content_disposition_type="inline" if inline else "attachment"
     )
 
 

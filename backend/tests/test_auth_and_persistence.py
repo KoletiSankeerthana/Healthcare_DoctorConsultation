@@ -168,10 +168,16 @@ class TestPermanentMedicalDocumentStorage:
 
     def test_document_details_and_ai_analysis_retrieval(self):
         pat = f"pat-{uuid.uuid4().hex[:8]}"
+        cmp_report = (
+            b"COMPREHENSIVE METABOLIC PANEL\n"
+            b"Fasting Blood Glucose: 112 mg/dL (70 - 100)\n"
+            b"Serum Creatinine: 0.95 mg/dL (0.60 - 1.30)\n"
+            b"ALT (SGPT): 34 U/L (7 - 56)\n"
+        )
         uploaded = upload_document(
             patient_id=pat,
-            filename="comprehensive_metabolic_panel.pdf",
-            file_bytes=b"Sample bytes",
+            filename="comprehensive_metabolic_panel.txt",
+            file_bytes=cmp_report,
             category="Blood test reports",
             title="Comprehensive Metabolic Panel"
         )
@@ -180,9 +186,10 @@ class TestPermanentMedicalDocumentStorage:
         details = get_document_details(doc_id, pat)
         assert details is not None
         assert details["id"] == doc_id
-        assert len(details["laboratory_results"]) > 0
+        assert len(details["laboratory_results"]) >= 3
         assert details["analysis"] is not None
-        assert "Hemoglobin" in details["raw_text"] or "Clinical Parameters" in details["raw_text"]
+        assert "Glucose" in details["raw_text"]
+        assert "Hemoglobin" not in details["raw_text"]
 
     def test_document_download_file_resolution(self):
         pat = f"pat-{uuid.uuid4().hex[:8]}"

@@ -61,6 +61,7 @@ interface LabResult {
   ref_high?: number;
   flag: string;
   page_number: number;
+  original_text_snippet?: string;
   confidence: number;
   requires_verification: boolean;
   user_corrected: boolean;
@@ -176,6 +177,7 @@ interface DocumentDetail {
   file_size_bytes: number;
   mime_type: string;
   status: string;
+  error_message?: string;
   raw_text?: string;
   verification?: VerificationMeta;
   laboratory_results: LabResult[];
@@ -183,19 +185,25 @@ interface DocumentDetail {
   radiology?: {
     modality: string;
     body_part: string;
+    clinical_indication?: string;
     indication?: string;
     technique?: string;
     findings?: string;
     impression?: string;
-    urgency: string;
+    recommendations?: string;
+    radiologist_info?: string;
+    urgency?: string;
   };
   discharge_summary?: {
+    hospital_name?: string;
     admission_date?: string;
     discharge_date?: string;
+    diagnoses?: string[];
+    procedures?: string[];
+    treatments?: string[];
+    discharge_instructions?: string[];
+    follow_up_recommendations?: string[];
     primary_diagnosis?: string;
-    secondary_diagnoses?: string[];
-    hospital_course?: string;
-    discharge_instructions?: string;
   };
   created_at: string;
 }
@@ -347,6 +355,9 @@ export default function DocumentDetailPage() {
   const [analysisLang, setAnalysisLang] = useState<string>("en");
   const [analysisData, setAnalysisData] = useState<any>(null);
   const [loadingAnalysis, setLoadingAnalysis] = useState(false);
+  const [isReanalyzing, setIsReanalyzing] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [showDetailedNarrative, setShowDetailedNarrative] = useState(true);
 
   // Conversational Q&A State
   const [qaInput, setQaInput] = useState("");
@@ -404,7 +415,8 @@ export default function DocumentDetailPage() {
       }
     };
 
-    if (document?.status === "processing" || document?.status === "queued") {
+    const activeStates = ["processing", "queued", "extracting", "classifying", "structuring", "analyzing"];
+    if (document?.status && activeStates.includes(document.status)) {
       checkStatus();
       pollInterval = setInterval(checkStatus, 1500);
     }
@@ -456,15 +468,43 @@ export default function DocumentDetailPage() {
   const loadAnalysis = async (lang: string) => {
     try {
       setLoadingAnalysis(true);
+      setAnalysisError(null);
       const res = await fetch(`/api/medical-documents/${id}/analysis?language=${lang}`);
       if (res.ok) {
         const data = await res.json();
         setAnalysisData(data);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setAnalysisError(err?.error || "Analysis is not yet available. You can retry below.");
       }
     } catch (err) {
       console.error("Failed to load analysis", err);
+      setAnalysisError("Failed to load AI analysis. Please retry.");
     } finally {
       setLoadingAnalysis(false);
+    }
+  };
+
+  const handleReanalyze = async () => {
+    if (!id || isReanalyzing) return;
+    try {
+      setIsReanalyzing(true);
+      setAnalysisError(null);
+      const res = await fetch(`/api/medical-documents/${id}/analyze`, { method: "POST" });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.error || "Failed to re-run analysis.");
+      }
+      await Promise.all([
+        loadDocumentDetails(),
+        loadPagesData(),
+        loadRecommendedDoctors(),
+        loadAnalysis(analysisLang || "en")
+      ]);
+    } catch (err: any) {
+      setAnalysisError(err?.message || "Re-analysis failed. Your original uploaded document is safely preserved.");
+    } finally {
+      setIsReanalyzing(false);
     }
   };
 
@@ -681,7 +721,7 @@ export default function DocumentDetailPage() {
             <span className="text-[#163B63] font-semibold truncate max-w-sm">{document.title}</span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => setViewMode(viewMode === "split" ? "stacked" : "split")}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DCE6EF] bg-white text-xs font-medium text-[#163B63] hover:bg-[#F1F5F9] transition-all shadow-xs"
@@ -692,6 +732,25 @@ export default function DocumentDetailPage() {
                 {viewMode === "split" ? "Switch to Stacked View" : "Side-by-Side Split View"}
               </span>
             </button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => window.open(`/api/medical-documents/${document.id}/download?inline=true`, "_blank")}
+              leftIcon={<Eye className="w-3.5 h-3.5 text-[#258FE5]" />}
+              className="text-xs h-8 bg-white"
+            >
+              View Original File
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleReanalyze}
+              disabled={isReanalyzing}
+              leftIcon={<RotateCw className={`w-3.5 h-3.5 text-[#258FE5] ${isReanalyzing ? "animate-spin" : ""}`} />}
+              className="text-xs h-8 bg-white"
+            >
+              {isReanalyzing ? "Analyzing..." : "Re-run AI Analysis"}
+            </Button>
             <Link href={`/patient/medical-records/${document.id}/analysis`}>
               <Button
                 variant="primary"
@@ -699,7 +758,7 @@ export default function DocumentDetailPage() {
                 leftIcon={<Sparkles className="w-3.5 h-3.5" />}
                 className="bg-[#258FE5] hover:bg-[#1D78C4] text-xs h-8"
               >
-                10-Section Clinical Report
+                Full Structured AI Report
               </Button>
             </Link>
           </div>
@@ -1129,32 +1188,32 @@ export default function DocumentDetailPage() {
                   <div className="flex justify-between items-start">
                     <div>
                       <div className="text-[11px] font-mono uppercase tracking-widest text-[#258FE5] font-bold">
-                        {document.issuing_facility || "DIAGNOSTIC INSTITUTE"}
+                        {document.issuing_facility || "Facility Not Stated in Document"}
                       </div>
                       <div className="text-[9px] text-[#64748B]">
-                        Accredited Clinical Pathology & Imaging
+                        Uploaded Medical Document
                       </div>
                     </div>
                     <div className="text-[9px] text-right text-[#64748B]">
-                      <div>Date: {document.report_date || "2024-06-20"}</div>
+                      <div>Date: {document.report_date || "Not stated"}</div>
                       <div>Page {currentPage} of {totalPagesCount}</div>
                     </div>
                   </div>
                 </div>
 
-                {/* Patient Metadata Box */}
+                {/* Patient Metadata Box (Strictly zero fabrication) */}
                 <div className="bg-[#F5F9FC] p-2.5 rounded-lg border border-[#DCE6EF] text-[10px] grid grid-cols-2 gap-2 text-[#0F172A]">
                   <div>
                     <span className="text-[#64748B]">Patient: </span>
-                    <strong>{patientName || "John Doe"}</strong>
+                    <strong>{patientName || "Not available in report"}</strong>
                   </div>
                   <div>
                     <span className="text-[#64748B]">Age/Sex: </span>
-                    <span>{patientAge || "34 Y"} / {patientGender || "Male"}</span>
+                    <span>{patientAge || "Not stated"} / {patientGender || "Not stated"}</span>
                   </div>
                   <div>
                     <span className="text-[#64748B]">ID: </span>
-                    <span className="font-mono">{patientUhid || "UHID-84920"}</span>
+                    <span className="font-mono">{patientUhid || "Not available in report"}</span>
                   </div>
                   <div>
                     <span className="text-[#64748B]">Category: </span>
@@ -1292,21 +1351,46 @@ export default function DocumentDetailPage() {
             {/* TAB 1: STRUCTURED CLINICAL DATA */}
             {activeTab === "structured" && (
               <div className="space-y-5">
+                {/* Failed Processing / Retry Alert */}
+                {(document.status === "failed" || analysisError) && (
+                  <div className="p-5 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs">
+                    <div className="space-y-1">
+                      <h4 className="font-semibold text-amber-900 flex items-center gap-1.5">
+                        <AlertTriangle className="w-4 h-4 text-amber-700" />
+                        Automated Processing Notice
+                      </h4>
+                      <p className="text-amber-800">
+                        {document.error_message || analysisError || "Extraction or AI analysis encountered an issue. Your original uploaded document is preserved."}
+                      </p>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={handleReanalyze}
+                      disabled={isReanalyzing}
+                      leftIcon={<RotateCw className={`w-3.5 h-3.5 ${isReanalyzing ? "animate-spin" : ""}`} />}
+                      className="shrink-0 bg-white border-amber-300 text-amber-900"
+                    >
+                      {isReanalyzing ? "Retrying..." : "Retry Analysis"}
+                    </Button>
+                  </div>
+                )}
+
                 {/* Laboratory Results Table (if present) */}
                 {document.laboratory_results.length > 0 && (
                   <div className="bg-white rounded-3xl border border-[#DCE6EF] shadow-subtle overflow-hidden">
-                    <div className="p-5 border-b border-[#DCE6EF] flex items-center justify-between">
+                    <div className="p-5 border-b border-[#DCE6EF] flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 className="text-base font-serif text-[#163B63]">
-                          Biomarkers & Diagnostic Tests ({document.laboratory_results.length})
+                          Structured Medical Parameters ({document.laboratory_results.length})
                         </h3>
                         <p className="text-xs text-[#64748B]">
-                          Values parsed with numerical extraction, reference boundaries, and human audit status.
+                          Values, units, and reference ranges extracted verbatim from your report with source page provenance.
                         </p>
                       </div>
                       <span className="text-xs font-medium px-2.5 py-1 rounded-full bg-[#EAF5FC] text-[#163B63] border border-[#DCE6EF]">
-                        {document.laboratory_results.filter((l) => l.flag === "normal").length} Normal /{" "}
-                        {document.laboratory_results.filter((l) => l.flag !== "normal").length} Out of Range
+                        {document.laboratory_results.filter((l) => l.flag === "normal").length} Normal •{" "}
+                        {document.laboratory_results.filter((l) => ["high", "low", "abnormal"].includes(l.flag)).length} Out of Range
                       </span>
                     </div>
 
@@ -1314,25 +1398,49 @@ export default function DocumentDetailPage() {
                       <table className="w-full text-left text-xs border-collapse">
                         <thead>
                           <tr className="bg-[#F5F9FC] text-[#64748B] font-medium border-b border-[#DCE6EF]">
-                            <th className="py-3 px-4">Biomarker</th>
-                            <th className="py-3 px-4">Result</th>
+                            <th className="py-3 px-4">Parameter</th>
+                            <th className="py-3 px-4">Observed Value</th>
                             <th className="py-3 px-4">Unit</th>
-                            <th className="py-3 px-4">Standard Range</th>
-                            <th className="py-3 px-4">Clinical Range Bar</th>
+                            <th className="py-3 px-4">Reference Range</th>
+                            <th className="py-3 px-4">Status</th>
                             <th className="py-3 px-4 text-center">Audit</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#DCE6EF]">
                           {document.laboratory_results.map((lab) => {
-                            const isHigh = lab.flag.toLowerCase().includes("high");
-                            const isLow = lab.flag.toLowerCase().includes("low");
-                            const isNormal = lab.flag.toLowerCase().includes("normal");
+                            const fl = (lab.flag || "unspecified").toLowerCase();
+                            const isHigh = fl === "high";
+                            const isLow = fl === "low";
+                            const isNormal = fl === "normal";
+                            const isAbnormal = fl === "abnormal";
+
+                            const badgeClass = lab.requires_verification
+                              ? "bg-amber-50 text-amber-800 border-amber-200"
+                              : isNormal
+                              ? "bg-teal-50 text-teal-800 border-teal-200"
+                              : isHigh || isAbnormal
+                              ? "bg-amber-50 text-amber-800 border-amber-200"
+                              : isLow
+                              ? "bg-sky-50 text-sky-800 border-sky-200"
+                              : "bg-slate-50 text-slate-700 border-slate-200";
+
+                            const statusLabel = lab.requires_verification
+                              ? "Requires Verification"
+                              : isHigh
+                              ? "High"
+                              : isLow
+                              ? "Low"
+                              : isNormal
+                              ? "Normal"
+                              : isAbnormal
+                              ? "Abnormal"
+                              : "Not Stated";
 
                             return (
                               <tr
                                 key={lab.id}
                                 className={`hover:bg-[#F5F9FC]/60 transition-colors ${
-                                  lab.requires_verification ? "bg-amber-50/40" : ""
+                                  lab.requires_verification ? "bg-amber-50/30" : ""
                                 }`}
                               >
                                 <td className="py-3.5 px-4">
@@ -1340,44 +1448,31 @@ export default function DocumentDetailPage() {
                                   <div className="text-[10px] text-[#64748B] font-mono">
                                     Page {lab.page_number || 1} • {lab.confidence ? `${Math.round(lab.confidence * 100)}% conf` : "exact"}
                                   </div>
+                                  {lab.original_text_snippet && (
+                                    <div className="text-[10px] text-[#64748B] truncate max-w-[240px]" title={lab.original_text_snippet}>
+                                      Source: &quot;{lab.original_text_snippet}&quot;
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="py-3.5 px-4 font-mono font-bold text-[#163B63]">
                                   {lab.result_value}
                                 </td>
                                 <td className="py-3.5 px-4 text-[#64748B] font-mono">
-                                  {lab.unit || "—"}
+                                  {lab.unit || "Not stated"}
                                 </td>
                                 <td className="py-3.5 px-4 text-[#64748B] font-mono">
-                                  {lab.reference_range || "—"}
+                                  {lab.reference_range || "Not stated in report"}
                                 </td>
                                 <td className="py-3.5 px-4 min-w-[140px]">
-                                  {/* Visual Range Indicator Bar */}
-                                  <div className="space-y-1">
-                                    <div className="h-2 w-full bg-[#DCE6EF] rounded-full overflow-hidden flex">
-                                      <div className={`h-full ${isLow ? "w-1/3 bg-blue-500" : "w-1/3 bg-[#DCE6EF]"}`} />
-                                      <div className={`h-full ${isNormal ? "w-1/3 bg-[#20B8AD]" : "w-1/3 bg-[#DCE6EF]"}`} />
-                                      <div className={`h-full ${isHigh ? "w-1/3 bg-amber-500" : "w-1/3 bg-[#DCE6EF]"}`} />
-                                    </div>
-                                    <div className="flex justify-between items-center text-[10px]">
-                                      <span
-                                        className={`font-semibold ${
-                                          isNormal
-                                            ? "text-[#163B63]"
-                                            : isHigh
-                                            ? "text-amber-700"
-                                            : isLow
-                                            ? "text-blue-700"
-                                            : "text-[#64748B]"
-                                        }`}
-                                      >
-                                        {lab.flag.toUpperCase()}
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold border ${badgeClass}`}>
+                                      {statusLabel}
+                                    </span>
+                                    {lab.user_corrected && (
+                                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-[#EAF5FC] text-[#163B63] border border-[#DCE6EF]">
+                                        Audited
                                       </span>
-                                      {lab.user_corrected && (
-                                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-[#EAF5FC] text-[#163B63] border border-[#DCE6EF]">
-                                          User Audited
-                                        </span>
-                                      )}
-                                    </div>
+                                    )}
                                   </div>
                                 </td>
                                 <td className="py-3.5 px-4 text-center">
@@ -1397,6 +1492,78 @@ export default function DocumentDetailPage() {
                     </div>
                   </div>
                 )}
+
+                {/* Radiology Report Details (when present) */}
+                {document.radiology && (
+                  <div className="bg-white rounded-3xl border border-[#DCE6EF] shadow-subtle p-6 space-y-4 text-xs">
+                    <div className="border-b border-[#DCE6EF] pb-3 flex items-center justify-between">
+                      <div>
+                        <h3 className="text-base font-serif text-[#163B63]">
+                          Radiology Extraction ({document.radiology.modality} — {document.radiology.body_part})
+                        </h3>
+                        <p className="text-[#64748B]">Original findings and impression preserved verbatim from report.</p>
+                      </div>
+                    </div>
+                    <div className="space-y-3">
+                      {document.radiology.clinical_indication && (
+                        <div className="p-3 rounded-xl bg-[#F5F9FC] border border-[#DCE6EF]">
+                          <strong className="text-[#163B63] block mb-1">Clinical Indication (Original Report):</strong>
+                          <p className="text-[#0F172A]">{document.radiology.clinical_indication}</p>
+                        </div>
+                      )}
+                      <div className="p-3 rounded-xl bg-[#F5F9FC] border border-[#DCE6EF]">
+                        <strong className="text-[#163B63] block mb-1">Findings (Original Report):</strong>
+                        <p className="text-[#0F172A] whitespace-pre-wrap leading-relaxed">{document.radiology.findings}</p>
+                      </div>
+                      <div className="p-3 rounded-xl bg-[#EAF5FC]/70 border border-[#20B8AD]/40">
+                        <strong className="text-[#163B63] block mb-1">Impression / Conclusion (Original Radiologist Statement):</strong>
+                        <p className="text-[#163B63] font-medium whitespace-pre-wrap leading-relaxed">{document.radiology.impression}</p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Discharge Summary Details (when present) */}
+                {document.discharge_summary && (
+                  <div className="bg-white rounded-3xl border border-[#DCE6EF] shadow-subtle p-6 space-y-4 text-xs">
+                    <div className="border-b border-[#DCE6EF] pb-3">
+                      <h3 className="text-base font-serif text-[#163B63]">Discharge Summary Extraction</h3>
+                      <p className="text-[#64748B]">
+                        Hospital: {document.discharge_summary.hospital_name || "Not stated"} • Admitted: {document.discharge_summary.admission_date || "Not stated"} • Discharged: {document.discharge_summary.discharge_date || "Not stated"}
+                      </p>
+                    </div>
+                    {document.discharge_summary.diagnoses && document.discharge_summary.diagnoses.length > 0 && (
+                      <div className="p-3 rounded-xl bg-[#F5F9FC] border border-[#DCE6EF]">
+                        <strong className="text-[#163B63] block mb-1">Documented Diagnoses (Original Report):</strong>
+                        <ul className="list-disc pl-4 space-y-1 text-[#0F172A]">
+                          {document.discharge_summary.diagnoses.map((dx, i) => <li key={i}>{dx}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                    {document.discharge_summary.discharge_instructions && Array.isArray(document.discharge_summary.discharge_instructions) && document.discharge_summary.discharge_instructions.length > 0 && (
+                      <div className="p-3 rounded-xl bg-[#EAF5FC]/60 border border-[#DCE6EF]">
+                        <strong className="text-[#163B63] block mb-1">Discharge Instructions (Original Report):</strong>
+                        <ul className="list-disc pl-4 space-y-1 text-[#0F172A]">
+                          {document.discharge_summary.discharge_instructions.map((inst, i) => <li key={i}>{inst}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Empty Structured State Notice (Never fabricates parameters) */}
+                {document.laboratory_results.length === 0 &&
+                  document.prescription_items.length === 0 &&
+                  !document.radiology &&
+                  !document.discharge_summary && (
+                    <div className="bg-white rounded-3xl border border-[#DCE6EF] shadow-subtle p-6 text-xs space-y-3">
+                      <h3 className="text-base font-serif text-[#163B63]">No Tabular Lab or Prescription Entities Detected</h3>
+                      <p className="text-[#64748B] leading-relaxed">
+                        This document did not contain standard laboratory parameter tables or prescription lines (or scanned text was unreadable).
+                        Inspect the <strong>Extracted Text</strong> tab, open the <strong>Original File</strong>, or view the <strong>AI Guidance</strong> tab for text-level findings.
+                      </p>
+                    </div>
+                  )}
 
                 {/* Prescription Medications Section */}
                 {document.prescription_items.length > 0 && (
@@ -1780,7 +1947,7 @@ export default function DocumentDetailPage() {
               </div>
             )}
 
-            {/* TAB 5: AI GUIDANCE & 10 SECTIONS */}
+            {/* TAB 5: AI GUIDANCE, SUMMARY & DETAILED TEXT EXPLANATION */}
             {activeTab === "ai_analysis" && (
               <div className="space-y-5">
                 <div className="bg-white rounded-3xl border border-[#DCE6EF] shadow-subtle p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1788,15 +1955,15 @@ export default function DocumentDetailPage() {
                     <Sparkles className="w-5 h-5 text-[#258FE5]" />
                     <div>
                       <h3 className="text-base font-serif text-[#163B63]">
-                        AI Patient Understanding Center
+                        AI Summary &amp; Clinical Explanation
                       </h3>
                       <p className="text-xs text-[#64748B]">
-                        10-section structured clinical explanation in simple language.
+                        Report-specific text explanation and structured breakdown grounded in your upload.
                       </p>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Languages className="w-4 h-4 text-[#258FE5]" />
                     <select
                       value={analysisLang}
@@ -1810,29 +1977,66 @@ export default function DocumentDetailPage() {
                       <option value="kn">Kannada (ಕನ್ನಡ)</option>
                       <option value="ml">Malayalam (മലയാളം)</option>
                     </select>
+                    <Link href={`/patient/medical-records/${document.id}/analysis`}>
+                      <Button variant="primary" size="sm" className="text-xs bg-[#258FE5] hover:bg-[#1D78C4]">
+                        Open Full 8-Section Report
+                      </Button>
+                    </Link>
                   </div>
                 </div>
 
                 {loadingAnalysis ? (
                   <div className="bg-white rounded-3xl border border-[#DCE6EF] p-12 text-center">
                     <div className="w-8 h-8 border-2 border-[#258FE5] border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-                    <p className="text-xs text-[#64748B]">Translating and formatting 10 clinical sections...</p>
+                    <p className="text-xs text-[#64748B]">Loading evidence-grounded AI interpretation...</p>
+                  </div>
+                ) : analysisError ? (
+                  <div className="bg-white rounded-3xl border border-amber-200 p-8 text-center space-y-3 text-xs">
+                    <AlertCircle className="w-8 h-8 text-amber-600 mx-auto" />
+                    <h4 className="font-semibold text-[#163B63]">{analysisError}</h4>
+                    <Button variant="outline" size="sm" onClick={handleReanalyze} disabled={isReanalyzing}>
+                      {isReanalyzing ? "Retrying..." : "Retry Analysis"}
+                    </Button>
                   </div>
                 ) : analysisData ? (
                   <div className="space-y-4">
+                    {/* AI Summary */}
                     <div className="bg-white rounded-3xl border border-[#DCE6EF] shadow-subtle p-6 space-y-3">
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-[#258FE5] bg-[#EAF5FC] px-2.5 py-0.5 rounded-full border border-[#20B8AD]/30">
-                        Section 1 & 2 • Plain Language Summary
+                        AI Summary of Your Medical Report
                       </span>
-                      <h4 className="text-lg font-serif text-[#163B63]">What This Report Means</h4>
+                      <h4 className="text-lg font-serif text-[#163B63]">Report Overview &amp; Key Takeaways</h4>
                       <p className="text-xs leading-relaxed text-[#0F172A] bg-[#F5F9FC] p-4 rounded-2xl border border-[#DCE6EF]">
                         {analysisData.simple_summary}
                       </p>
                     </div>
 
+                    {/* Detailed Text-Based Explanation (Expandable) */}
+                    {analysisData.detailed_explanation && (
+                      <div className="bg-white rounded-3xl border border-[#DCE6EF] shadow-subtle p-6 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-[#163B63] bg-[#F5F9FC] px-2.5 py-0.5 rounded-full border border-[#DCE6EF]">
+                            Detailed Text-Based Explanation (Facts vs AI Interpretation)
+                          </span>
+                          <button
+                            onClick={() => setShowDetailedNarrative(!showDetailedNarrative)}
+                            className="text-xs font-medium text-[#258FE5] hover:underline"
+                          >
+                            {showDetailedNarrative ? "Collapse" : "Expand"}
+                          </button>
+                        </div>
+                        {showDetailedNarrative && (
+                          <div className="text-xs leading-relaxed text-[#0F172A] bg-[#F5F9FC] p-4 rounded-2xl border border-[#DCE6EF] whitespace-pre-wrap">
+                            {analysisData.detailed_explanation}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Detailed Findings & Observations */}
                     <div className="bg-white rounded-3xl border border-[#DCE6EF] shadow-subtle p-6 space-y-4">
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-[#258FE5] bg-[#EAF5FC] px-2.5 py-0.5 rounded-full border border-[#20B8AD]/30">
-                        Section 3 & 4 • Important Findings & Parameter Breakdown
+                        Detailed Findings and Observations
                       </span>
                       <div className="space-y-2">
                         {analysisData.important_findings?.map((finding: string, idx: number) => (
@@ -1846,6 +2050,22 @@ export default function DocumentDetailPage() {
                         ))}
                       </div>
                     </div>
+
+                    {/* AI Suggestions & Next Steps */}
+                    {analysisData.suggested_next_steps?.length > 0 && (
+                      <div className="bg-white rounded-3xl border border-[#DCE6EF] shadow-subtle p-6 space-y-3">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-[#163B63] bg-[#EAF5FC] px-2.5 py-0.5 rounded-full border border-[#DCE6EF]">
+                          AI Suggestions and Next Steps (Informational Only)
+                        </span>
+                        <div className="space-y-2 text-xs">
+                          {analysisData.suggested_next_steps.map((step: string, idx: number) => (
+                            <div key={idx} className="p-3 rounded-xl bg-[#F5F9FC] border border-[#DCE6EF] text-[#0F172A]">
+                              {step}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     <div className="p-4 rounded-2xl bg-[#F5F9FC] border border-[#DCE6EF] text-[11px] text-[#64748B] leading-relaxed">
                       {analysisData.disclaimer}

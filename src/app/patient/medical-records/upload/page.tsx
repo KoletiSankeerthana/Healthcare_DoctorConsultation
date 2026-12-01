@@ -149,15 +149,19 @@ export default function DocumentUploadPage() {
       });
 
       if (!res.ok) {
-        throw new Error(`Upload server returned status ${res.status}`);
+        const errPayload = await res.json().catch(() => ({}));
+        throw new Error(errPayload?.error || errPayload?.detail || `Upload server returned status ${res.status}`);
       }
 
       const uploadedDocs = await res.json();
       const allDocIds: string[] = Array.isArray(uploadedDocs)
-        ? uploadedDocs.map((d: any) => d.id)
-        : [uploadedDocs?.id || "doc-cbc-001"];
+        ? uploadedDocs.map((d: any) => d?.id).filter(Boolean)
+        : (uploadedDocs?.id ? [uploadedDocs.id] : []);
 
-      const firstDocId = allDocIds[0] || "doc-cbc-001";
+      const firstDocId = allDocIds[0];
+      if (!firstDocId) {
+        throw new Error("The server did not return a valid document ID. Please retry your upload.");
+      }
 
       setFileList((prev) =>
         prev.map((f) => ({ ...f, status: "success", progress: 100 }))

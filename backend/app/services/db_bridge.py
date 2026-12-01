@@ -96,7 +96,13 @@ from backend.app.services.document_service import (
     list_patient_documents as doc_list_patient_documents,
     get_document_details as doc_get_document_details,
     delete_patient_document as doc_delete_patient_document,
-    get_document_download_info as doc_get_document_download_info
+    get_document_download_info as doc_get_document_download_info,
+    get_document_analysis_data as doc_get_analysis_data,
+    trigger_document_analysis as doc_trigger_analysis,
+    get_document_pages_data as doc_get_pages_data,
+    get_document_status_data as doc_get_status_data,
+    qa_document_data as doc_qa_data,
+    recommend_doctors_for_document as doc_recommend_doctors
 )
 
 from backend.app.services.payment_service import (
@@ -1566,6 +1572,42 @@ if __name__ == "__main__":
             document_id = sys.argv[2]
             patient_id = sys.argv[3] if len(sys.argv) > 3 else None
             res = doc_get_document_download_info(document_id, patient_id)
+            print(json.dumps(res))
+        elif action == "get_patient_doc_analysis":
+            document_id = sys.argv[2]
+            language = sys.argv[3] if len(sys.argv) > 3 else "en"
+            patient_id = sys.argv[4] if len(sys.argv) > 4 else None
+            res = doc_get_analysis_data(document_id, language, patient_id)
+            print(json.dumps(res))
+        elif action == "analyze_patient_doc":
+            document_id = sys.argv[2]
+            patient_id = sys.argv[3] if len(sys.argv) > 3 else None
+            res = doc_trigger_analysis(document_id, patient_id)
+            print(json.dumps(res))
+        elif action == "get_patient_doc_pages":
+            document_id = sys.argv[2]
+            patient_id = sys.argv[3] if len(sys.argv) > 3 else None
+            res = doc_get_pages_data(document_id, patient_id)
+            print(json.dumps(res))
+        elif action == "get_patient_doc_status":
+            document_id = sys.argv[2]
+            patient_id = sys.argv[3] if len(sys.argv) > 3 else None
+            res = doc_get_status_data(document_id, patient_id)
+            print(json.dumps(res))
+        elif action == "qa_patient_doc":
+            payload_str = sys.stdin.read()
+            payload = json.loads(payload_str)
+            res = doc_qa_data(
+                document_id=payload["document_id"],
+                question=payload["question"],
+                history=payload.get("conversation_history", []),
+                patient_id=payload.get("patient_id")
+            )
+            print(json.dumps(res))
+        elif action == "recommend_doctors_doc":
+            document_id = sys.argv[2]
+            patient_id = sys.argv[3] if len(sys.argv) > 3 else None
+            res = doc_recommend_doctors(document_id, patient_id)
             print(json.dumps(res))
 
         # --- AI SYMPTOM ASSESSMENT & DOCTOR RECOMMENDATION DISPATCHER ---

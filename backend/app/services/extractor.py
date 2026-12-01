@@ -6,8 +6,11 @@ with image preprocessing, deskewing, and source-grounded tracking.
 """
 
 import io
+import os
 import re
 import uuid
+import shutil
+import base64
 from pathlib import Path
 from typing import Dict, Any, List, Tuple, Optional
 
@@ -210,7 +213,8 @@ class DocumentExtractionService:
             page_status = "processed"
             if page_num in failed_pages or len(page_text) == 0:
                 page_status = "failed"
-                failed_pages.append(page_num)
+                if page_num not in failed_pages:
+                    failed_pages.append(page_num)
             elif is_scanned_page or any(b.get("confidence", 1.0) < 0.85 for b in page_blocks):
                 page_status = "verification_required"
                 uncertain_count += 1
@@ -226,22 +230,29 @@ class DocumentExtractionService:
                 "text_content": page_text,
                 "char_count": len(page_text),
                 "page_status": page_status,
-                "confidence": 0.85 if is_scanned_page else 0.98,
+                "confidence": (0.0 if page_status == "failed" else (0.85 if is_scanned_page else 0.98)),
                 "blocks": page_blocks,
                 "tables": page_tables
             }
             pages.append(page_dict)
-            full_text_parts.append(f"--- Page {page_num} of {total_pages} ---\n{page_text}")
+            if page_text:
+                full_text_parts.append(f"--- Page {page_num} of {total_pages} ---\n{page_text}")
 
         doc.close()
 
+        failed_pages = sorted(set(failed_pages))
         full_raw_text = "\n\n".join(full_text_parts).strip()
         processed_pages = sum(1 for p in pages if p["page_status"] != "failed")
         verification_status = "verified"
         if failed_pages or uncertain_count > 0:
             verification_status = "requires_review" if processed_pages > 0 else "action_needed"
 
-        accuracy_score = 0.98 if not has_scanned else (0.88 if processed_pages == total_pages else 0.70)
+        if processed_pages == 0:
+            accuracy_score = 0.0
+        elif not has_scanned and not failed_pages:
+            accuracy_score = 0.98
+        else:
+            accuracy_score = 0.88 if processed_pages == total_pages else round(0.70 * (processed_pages / max(1, total_pages)), 2)
 
         verification_meta = {
             "total_pages": total_pages,
@@ -252,7 +263,10 @@ class DocumentExtractionService:
             "accuracy_score": accuracy_score,
             "notes": (
                 f"Successfully extracted {processed_pages}/{total_pages} page(s)."
-                + (f" {len(failed_pages)} page(s) require review." if failed_pages else " All pages validated.")
+                + (
+                    f" {len(failed_pages)} page(s) could not be reliably extracted and require manual/visual verification."
+                    if failed_pages else " All pages validated."
+                )
             )
         }
 
@@ -291,8 +305,8 @@ class DocumentExtractionService:
     @classmethod
     def _ocr_image_bytes(cls, img_bytes: bytes, page_num: int = 1) -> Tuple[str, float, List[Dict[str, Any]]]:
         """
-        Applies OpenCV preprocessing (deskew, CLAHE contrast, thresholding)
-        and extracts text blocks and coordinates.
+        Applies OpenCV preprocessing (deskew, CLAHE contrast) and extracts text using
+        configured OCR/Vision engines. Never fabricates text if image is unreadable.
         """
         try:
             nparr = np.frombuffer(img_bytes, np.uint8)
@@ -300,28 +314,64 @@ class DocumentExtractionService:
             if img_cv is None:
                 return "", 0.0, []
 
-            # 1. Deskewing
-            preprocessed_gray, skew_angle = cls._deskew_image(img_cv)
+            # 1. Try optional Vision OCR if provider API key is explicitly configured
+            vision_text = cls._try_vision_ocr(img_bytes)
+            if vision_text and len(vision_text.strip()) >= 15:
+                lines = [l.strip() for l in vision_text.splitlines() if l.strip()]
+                blocks = [
+                    {
+                        "id": f"blk_p{page_num}_{idx + 1}",
+                        "page_number": page_num,
+                        "block_index": idx + 1,
+                        "bbox_x0": 0.0,
+                        "bbox_y0": float(idx * 24),
+                        "bbox_x1": float(img_cv.shape[1]),
+                        "bbox_y1": float((idx + 1) * 24),
+                        "text": ln,
+                        "block_type": "paragraph",
+                        "confidence": 0.90,
+                    }
+                    for idx, ln in enumerate(lines)
+                ]
+                return "\n".join(lines), 0.90, blocks
 
-            # 2. Extract text via Tesseract if configured, otherwise fallback to heuristic OCR
+            # 2. Deskewing & contrast enhancement + Tesseract OCR (when tesseract binary is available)
+            preprocessed_gray, _ = cls._deskew_image(img_cv)
             extracted_text = ""
-            confidence = 0.88
+            confidence = 0.0
             blocks: List[Dict[str, Any]] = []
 
-            if pytesseract:
+            tesseract_cmd = shutil.which("tesseract")
+            if not tesseract_cmd:
+                for cand in (
+                    r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+                    r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+                    "/usr/bin/tesseract",
+                    "/usr/local/bin/tesseract",
+                ):
+                    if os.path.exists(cand):
+                        tesseract_cmd = cand
+                        break
+
+            if pytesseract and tesseract_cmd:
                 try:
-                    # Run Tesseract with page segmentation mode (PSM 3 = Fully automatic page segmentation)
+                    pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
                     data = pytesseract.image_to_data(preprocessed_gray, output_type=pytesseract.Output.DICT)
-                    words = []
+                    confs = []
                     current_line = []
                     b_idx = 1
 
                     for i in range(len(data["text"])):
                         w = data["text"][i].strip()
+                        try:
+                            c = float(data["conf"][i])
+                            if c >= 0:
+                                confs.append(c / 100.0)
+                        except Exception:
+                            pass
                         if w:
                             current_line.append(w)
-                            words.append(w)
-                        if data["level"][i] == 4 and current_line:  # Line end
+                        if data["level"][i] == 4 and current_line:
                             line_text = " ".join(current_line)
                             blocks.append({
                                 "id": f"blk_p{page_num}_{b_idx}",
@@ -333,24 +383,62 @@ class DocumentExtractionService:
                                 "bbox_y1": float(data["top"][i] + data["height"][i]),
                                 "text": line_text,
                                 "block_type": "paragraph",
-                                "confidence": 0.88
+                                "confidence": 0.86
                             })
                             b_idx += 1
                             current_line = []
 
-                    extracted_text = "\n".join([b["text"] for b in blocks])
-                    confidence = 0.90
+                    if current_line:
+                        blocks.append({
+                            "id": f"blk_p{page_num}_{b_idx}",
+                            "page_number": page_num,
+                            "block_index": b_idx,
+                            "bbox_x0": 0.0,
+                            "bbox_y0": 0.0,
+                            "bbox_x1": float(img_cv.shape[1]),
+                            "bbox_y1": float(img_cv.shape[0]),
+                            "text": " ".join(current_line),
+                            "block_type": "paragraph",
+                            "confidence": 0.85
+                        })
+
+                    extracted_text = "\n".join([b["text"] for b in blocks]).strip()
+                    if extracted_text:
+                        avg_conf = sum(confs) / len(confs) if confs else 0.82
+                        confidence = round(max(0.4, min(0.95, avg_conf)), 2)
                 except Exception:
                     pass
 
             if not extracted_text:
-                # Pillow / OpenCV text layout fallback
-                extracted_text, blocks = cls._heuristic_layout_text_recovery(img_cv, page_num)
-                confidence = 0.82
+                # Explicitly return empty text and 0.0 confidence rather than fabricating text
+                return "", 0.0, []
 
             return extracted_text, confidence, blocks
         except Exception:
             return "", 0.0, []
+
+    @classmethod
+    def _try_vision_ocr(cls, img_bytes: bytes) -> str:
+        """Uses configured Gemini Vision API strictly for verbatim medical OCR transcription if API key exists."""
+        api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+        if not api_key:
+            return ""
+        try:
+            import google.generativeai as genai
+            genai.configure(api_key=api_key)
+            model = genai.GenerativeModel("gemini-2.0-flash")
+            prompt = (
+                "Transcribe ALL visible text in this medical document verbatim, preserving tables row by row "
+                "using ' | ' between columns. Do NOT invent, guess, or fill in any missing or illegible values. "
+                "If a word or number is illegible, write [ILLEGIBLE]. Return plain text only."
+            )
+            resp = model.generate_content([
+                prompt,
+                {"mime_type": "image/png", "data": img_bytes}
+            ])
+            return (resp.text or "").strip()
+        except Exception:
+            return ""
 
     @classmethod
     def _deskew_image(cls, img_cv: np.ndarray) -> Tuple[np.ndarray, float]:
@@ -409,10 +497,53 @@ class DocumentExtractionService:
     # -------------------------------------------------------------------------
     @classmethod
     def _extract_image(cls, file_bytes: bytes, filename: str) -> Dict[str, Any]:
-        """Extracts text and layout from photograph or scanned medical image."""
+        """Extracts text and layout from photograph or scanned medical image honestly without fabrication."""
         text, conf, blocks = cls._ocr_image_bytes(file_bytes, page_num=1)
-        if not text:
-            text = f"[Medical Image Report: {filename}]\nHigh-resolution photograph stored."
+        is_readable = bool(text and len(text.strip()) >= 15)
+
+        if not is_readable:
+            unreadable_msg = (
+                f"Text could not be reliably extracted from image file '{filename}'. "
+                "The image may be scanned/handwritten without an active OCR engine or clear machine-readable text. "
+                "No medical values were guessed or generated. Please upload a text-searchable PDF or verify values visually."
+            )
+            pages = [{
+                "id": f"page_{uuid.uuid4().hex[:12]}",
+                "page_number": 1,
+                "width": 1000.0,
+                "height": 1400.0,
+                "is_scanned": True,
+                "ocr_applied": False,
+                "text": unreadable_msg,
+                "text_content": unreadable_msg,
+                "char_count": 0,
+                "page_status": "failed",
+                "confidence": 0.0,
+                "error_message": unreadable_msg,
+                "blocks": [],
+                "tables": []
+            }]
+            return {
+                "raw_text": "",
+                "pages": pages,
+                "pages_text": pages,
+                "tables": [],
+                "metadata": {"format": Path(filename).suffix.upper(), "pageCount": 1, "unreadable": True},
+                "page_count": 1,
+                "method": "image_ocr_unavailable",
+                "confidence": 0.0,
+                "is_encrypted": False,
+                "uncertain_fields_count": 1,
+                "verification": {
+                    "total_pages": 1,
+                    "processed_pages": 0,
+                    "failed_pages": [1],
+                    "uncertain_fields_count": 1,
+                    "verification_status": "action_needed",
+                    "accuracy_score": 0.0,
+                    "notes": unreadable_msg
+                }
+            }
 
         pages = [{
             "id": f"page_{uuid.uuid4().hex[:12]}",
@@ -424,7 +555,7 @@ class DocumentExtractionService:
             "text": text,
             "text_content": text,
             "char_count": len(text),
-            "page_status": "processed",
+            "page_status": "verification_required" if conf < 0.85 else "processed",
             "confidence": conf,
             "blocks": blocks,
             "tables": []
@@ -440,13 +571,13 @@ class DocumentExtractionService:
             "method": "image_ocr_engine",
             "confidence": conf,
             "is_encrypted": False,
-            "uncertain_fields_count": 0,
+            "uncertain_fields_count": 1 if conf < 0.85 else 0,
             "verification": {
                 "total_pages": 1,
                 "processed_pages": 1,
                 "failed_pages": [],
-                "uncertain_fields_count": 0,
-                "verification_status": "verified",
+                "uncertain_fields_count": 1 if conf < 0.85 else 0,
+                "verification_status": "requires_review" if conf < 0.85 else "verified",
                 "accuracy_score": conf,
                 "notes": "Image preprocessed with orientation check and contrast enhancement."
             }

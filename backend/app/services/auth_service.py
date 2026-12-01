@@ -933,7 +933,7 @@ def seed_default_accounts():
                 experience_years=10,
                 rating=4.95,
                 review_count=112,
-                consultation_fee=500.0,
+                consultation_fee=1.0,
                 consultation_types=["online", "in-person"],
                 languages=["English", "Telugu", "Hindi"],
                 clinic_name="Healvia Health Sanctuary Clinic",
@@ -958,7 +958,7 @@ def seed_default_accounts():
             doc_profile.name = "Dr. Sankeerthana"
             doc_profile.verified = True
             doc_profile.specialty = "General Physician"
-            doc_profile.consultation_fee = 500.0
+            doc_profile.consultation_fee = 1.0
         db.flush()
 
         dr_sankeerthana_user = (

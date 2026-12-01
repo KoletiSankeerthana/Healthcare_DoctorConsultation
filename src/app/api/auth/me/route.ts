@@ -14,6 +14,7 @@ export async function GET(request: NextRequest) {
       const response = NextResponse.json({ authenticated: false, user: null }, { status: 401 });
       response.cookies.delete("mediverse_session");
       response.cookies.delete("mediverse_role");
+      response.cookies.delete("mediverse_auth");
       return response;
     }
 

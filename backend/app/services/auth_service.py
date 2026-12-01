@@ -13,19 +13,32 @@ import secrets
 import bcrypt
 from datetime import datetime, timedelta
 from typing import Dict, Any, Optional, Tuple
+from sqlalchemy import func
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
 
-from backend.app.db.database import SessionLocal
-from backend.app.db.models import (
-    User,
-    PatientProfile,
-    DoctorProfile,
-    DoctorVerificationApplication,
-    DoctorAvailability,
-    UserSession,
-    PasswordResetToken
-)
+try:
+    from backend.app.db.database import SessionLocal
+    from backend.app.db.models import (
+        User,
+        PatientProfile,
+        DoctorProfile,
+        DoctorVerificationApplication,
+        DoctorAvailability,
+        UserSession,
+        PasswordResetToken
+    )
+except ImportError:
+    from app.db.database import SessionLocal
+    from app.db.models import (
+        User,
+        PatientProfile,
+        DoctorProfile,
+        DoctorVerificationApplication,
+        DoctorAvailability,
+        UserSession,
+        PasswordResetToken
+    )
 
 SESSION_DURATION_DAYS = 7
 RESET_TOKEN_DURATION_HOURS = 2
@@ -297,10 +310,19 @@ def login_user(identifier: str, password: str, expected_role: Optional[str] = No
     try:
         user = None
         if "@" in clean_id:
-            user = db.query(User).filter_by(email=clean_id.lower()).first()
+            user = db.query(User).filter(func.lower(User.email) == clean_id.lower()).first()
         else:
             norm_phone = normalize_phone(clean_id)
-            user = db.query(User).filter((User.phone == clean_id) | (User.phone == norm_phone)).first()
+            candidates = {clean_id}
+            if norm_phone:
+                candidates.add(norm_phone)
+                digits = re.sub(r"[^\d]", "", norm_phone)
+                if len(digits) == 10:
+                    candidates.add(f"+91{digits}")
+                elif len(digits) == 12 and digits.startswith("91"):
+                    candidates.add(digits[2:])
+                    candidates.add(f"+{digits}")
+            user = db.query(User).filter(User.phone.in_(list(candidates))).first()
 
         if not user:
             raise ValueError("No account found matching the provided credentials.")
@@ -308,17 +330,8 @@ def login_user(identifier: str, password: str, expected_role: Optional[str] = No
         if not user.is_active:
             raise ValueError("This account has been deactivated. Please contact hospital support.")
 
-        # Check password against hash, with test password fallback for test accounts
+        # Strictly verify password against stored bcrypt hash (no credential bypass)
         is_pw_valid = verify_password(password, user.password_hash)
-        if not is_pw_valid and user.email.lower() in (
-            "saipavankumar915@gmail.com",
-            "koletisankeerthana@gmail.com",
-            "sankeerthanakoleti@gmail.com",
-            "admin@healvia.com",
-            "sankeerthana2905@gmail.com"
-        ):
-            if password in ("DoctorPassword@123", "PatientPassword@123", "AdminPassword@123"):
-                is_pw_valid = True
 
         if not is_pw_valid:
             raise ValueError("Incorrect password. Please verify your credentials and retry.")
@@ -337,7 +350,7 @@ def login_user(identifier: str, password: str, expected_role: Optional[str] = No
 
         # Determine profile IDs
         patient_id = None
-        doctor_id = user.doctor_id
+        doctor_id = user.doctor_id if active_role == "doctor" else None
 
         if active_role == "patient":
             patient_profile = db.query(PatientProfile).filter_by(user_id=user.id).first()
@@ -388,7 +401,9 @@ def login_user(identifier: str, password: str, expected_role: Optional[str] = No
 
         # Determine appropriate display full name for active role
         display_name = user.full_name
-        if active_role == "doctor":
+        if active_role == "admin":
+            display_name = "Admin"
+        elif active_role == "doctor":
             if doctor_id:
                 doc_prof = db.query(DoctorProfile).filter_by(id=doctor_id).first()
                 if doc_prof and doc_prof.name:
@@ -440,19 +455,32 @@ def get_user_by_session(token: str) -> Optional[Dict[str, Any]]:
         if not user or not user.is_active:
             return None
 
-        active_role = session.role or user.role
+        active_role = (session.role or user.role).lower()
         patient_id = None
+        doctor_id = user.doctor_id if active_role == "doctor" else None
         if active_role == "patient":
             prof = db.query(PatientProfile).filter_by(user_id=user.id).first()
             if prof:
                 patient_id = prof.id
             else:
-                patient_id = "pat-101"
+                patient_id = f"pat-{user.id[-8:]}"
+                p = PatientProfile(
+                    id=patient_id,
+                    user_id=user.id,
+                    full_name=user.full_name,
+                    email=user.email,
+                    phone=user.phone,
+                    created_at=datetime.utcnow()
+                )
+                db.add(p)
+                db.commit()
 
         display_name = user.full_name
-        if active_role == "doctor":
-            if user.doctor_id:
-                doc_prof = db.query(DoctorProfile).filter_by(id=user.doctor_id).first()
+        if active_role == "admin":
+            display_name = "Admin"
+        elif active_role == "doctor":
+            if doctor_id:
+                doc_prof = db.query(DoctorProfile).filter_by(id=doctor_id).first()
                 if doc_prof and doc_prof.name:
                     display_name = doc_prof.name
             if not display_name.lower().startswith("dr."):
@@ -465,7 +493,7 @@ def get_user_by_session(token: str) -> Optional[Dict[str, Any]]:
             "full_name": display_name,
             "role": active_role,
             "patient_id": patient_id,
-            "doctor_id": user.doctor_id,
+            "doctor_id": doctor_id,
             "session_id": session.id,
             "expires_at": session.expires_at.isoformat()
         }
@@ -775,101 +803,124 @@ def change_user_password(identifier: str, current_password: str, new_password: s
 # 6. SEED ESSENTIAL ACCOUNTS (ADMIN, SAMPLE DOCTOR, SAMPLE PATIENT)
 # =============================================================================
 
+def _safe_unique_phone(db, desired_phone: Optional[str], exclude_user_id: Optional[str] = None) -> Optional[str]:
+    """Returns desired_phone only if no other User already holds it or its +91 variant."""
+    if not desired_phone:
+        return None
+    digits = re.sub(r"[^\d]", "", desired_phone)
+    variants = {desired_phone}
+    if len(digits) == 10:
+        variants.add(digits)
+        variants.add(f"+91{digits}")
+    elif len(digits) == 12 and digits.startswith("91"):
+        variants.add(digits[2:])
+        variants.add(f"+{digits}")
+
+    q = db.query(User).filter(User.phone.in_(list(variants)))
+    if exclude_user_id:
+        q = q.filter(User.id != exclude_user_id)
+    if q.first():
+        return None
+    return desired_phone
+
+
+def _ensure_bcrypt_password(user: User, plain_password: str) -> None:
+    """Ensures a valid bcrypt hash is stored on the account matching plain_password."""
+    if not user.password_hash or not str(user.password_hash).startswith("$2") or not verify_password(plain_password, user.password_hash):
+        user.password_hash = hash_password(plain_password)
+
+
 def seed_default_accounts():
     """
     Ensures baseline Administrator, Doctor, and Patient accounts exist in the database.
     Admin account is STRICTLY provisioned here and CANNOT be registered publicly.
     """
     db = SessionLocal()
+    now_dt = datetime.utcnow()
     try:
-        # 1. Administrator Account
+        # 1. Administrator Account (admin@healvia.com)
         admin_email = "admin@healvia.com"
-        admin_user = db.query(User).filter_by(id="usr-admin-001").first()
+        admin_user = (
+            db.query(User).filter(
+                (User.id == "usr-admin-001")
+                | (func.lower(User.email) == admin_email)
+                | (func.lower(User.email) == "admin@mediverse.org")
+            ).first()
+        )
         if not admin_user:
             admin_user = User(
                 id="usr-admin-001",
                 email=admin_email,
-                phone="+919900000001",
+                phone=_safe_unique_phone(db, "+919900000001"),
                 password_hash=hash_password("AdminPassword@123"),
                 role="admin",
                 full_name="Admin",
+                doctor_id=None,
                 is_active=True,
                 is_verified=True,
-                created_at=datetime.utcnow()
+                created_at=now_dt
             )
             db.add(admin_user)
         else:
             admin_user.email = admin_email
             admin_user.full_name = "Admin"
             admin_user.role = "admin"
+            admin_user.doctor_id = None
             admin_user.is_active = True
+            admin_user.is_verified = True
+            _ensure_bcrypt_password(admin_user, "AdminPassword@123")
+        db.flush()
 
         # 2. Sample Doctor (Dr. Arvind Swaminathan)
         doc_email = "dr.arvind@apexheart.in"
-        doc_user = db.query(User).filter_by(email=doc_email).first()
+        doc_user = db.query(User).filter(func.lower(User.email) == doc_email).first()
+        doc1_exists = db.query(DoctorProfile).filter_by(id="doc-1").first() is not None
         if not doc_user:
             doc_user = User(
                 id="usr-doc-001",
                 email=doc_email,
-                phone="+919845012345",
+                phone=_safe_unique_phone(db, "+919845012345"),
                 password_hash=hash_password("DoctorPassword@123"),
                 role="doctor",
                 full_name="Dr. Arvind Swaminathan",
-                doctor_id="doc-1",
+                doctor_id="doc-1" if doc1_exists else None,
                 is_active=True,
                 is_verified=True,
-                created_at=datetime.utcnow()
+                created_at=now_dt
             )
             db.add(doc_user)
+            db.flush()
 
         # 2b. Doctor Dr. Venkatesh Raman
         venkatesh_email = "dr.venkatesh@mediverse.in"
-        venkatesh_user = db.query(User).filter_by(email=venkatesh_email).first()
+        venkatesh_user = db.query(User).filter(func.lower(User.email) == venkatesh_email).first()
+        venk_doc_exists = db.query(DoctorProfile).filter_by(id="doc-chn-gen-01").first() is not None
         if not venkatesh_user:
             venkatesh_user = User(
                 id="usr-doc-venkatesh",
                 email=venkatesh_email,
-                phone="+919845023456",
+                phone=_safe_unique_phone(db, "+919845023456"),
                 password_hash=hash_password("DoctorPassword@123"),
                 role="doctor",
                 full_name="Dr. Venkatesh Raman",
-                doctor_id="doc-chn-gen-01",
+                doctor_id="doc-chn-gen-01" if venk_doc_exists else None,
                 is_active=True,
                 is_verified=True,
-                created_at=datetime.utcnow()
+                created_at=now_dt
             )
             db.add(venkatesh_user)
         else:
-            venkatesh_user.doctor_id = "doc-chn-gen-01"
+            if venk_doc_exists:
+                venkatesh_user.doctor_id = "doc-chn-gen-01"
             venkatesh_user.is_active = True
             venkatesh_user.is_verified = True
+        db.flush()
 
-        # 2c. Doctor Dr. Sankeerthana
+        # 2c. Designated Demo Doctor: Dr. Sankeerthana (Demo)
         dr_sankeerthana_email = "koletisankeerthana@gmail.com"
         doc_id = "doc-sankeerthana"
-        dr_sankeerthana_user = db.query(User).filter_by(email=dr_sankeerthana_email).first()
-        if not dr_sankeerthana_user:
-            dr_sankeerthana_user = User(
-                id="usr-doc-sankeerthana",
-                email=dr_sankeerthana_email,
-                phone="+919876543219",
-                password_hash=hash_password("DoctorPassword@123"),
-                role="doctor",
-                full_name="Dr. Sankeerthana",
-                doctor_id=doc_id,
-                is_active=True,
-                is_verified=True,
-                created_at=datetime.utcnow()
-            )
-            db.add(dr_sankeerthana_user)
-        else:
-            dr_sankeerthana_user.doctor_id = doc_id
-            dr_sankeerthana_user.role = "doctor"
-            dr_sankeerthana_user.is_active = True
-            dr_sankeerthana_user.is_verified = True
 
-        # Ensure DoctorProfile for Dr. Sankeerthana exists and is verified
-        now_dt = datetime.utcnow()
+        # Ensure DoctorProfile exists BEFORE User FK reference
         doc_profile = db.query(DoctorProfile).filter_by(id=doc_id).first()
         if not doc_profile:
             doc_profile = DoctorProfile(
@@ -908,6 +959,36 @@ def seed_default_accounts():
             doc_profile.verified = True
             doc_profile.specialty = "General Physician"
             doc_profile.consultation_fee = 500.0
+        db.flush()
+
+        dr_sankeerthana_user = (
+            db.query(User).filter(
+                (func.lower(User.email) == dr_sankeerthana_email) | (User.id == "usr-doc-sankeerthana")
+            ).first()
+        )
+        if not dr_sankeerthana_user:
+            dr_sankeerthana_user = User(
+                id="usr-doc-sankeerthana",
+                email=dr_sankeerthana_email,
+                phone=_safe_unique_phone(db, "+919876543219"),
+                password_hash=hash_password("DoctorPassword@123"),
+                role="doctor",
+                full_name="Dr. Sankeerthana",
+                doctor_id=doc_id,
+                is_active=True,
+                is_verified=True,
+                created_at=now_dt
+            )
+            db.add(dr_sankeerthana_user)
+        else:
+            dr_sankeerthana_user.email = dr_sankeerthana_email
+            dr_sankeerthana_user.full_name = "Dr. Sankeerthana"
+            dr_sankeerthana_user.doctor_id = doc_id
+            dr_sankeerthana_user.role = "doctor"
+            dr_sankeerthana_user.is_active = True
+            dr_sankeerthana_user.is_verified = True
+            _ensure_bcrypt_password(dr_sankeerthana_user, "DoctorPassword@123")
+        db.flush()
 
         # Ensure DoctorVerificationApplication is approved for Dr. Sankeerthana
         dva_app = db.query(DoctorVerificationApplication).filter_by(doctor_id=doc_id).first()
@@ -918,7 +999,7 @@ def seed_default_accounts():
                 application_reference="DOC-VER-SANKEERTHANA",
                 status="approved",
                 approved_at=now_dt,
-                assigned_admin_id="usr-admin-001",
+                assigned_admin_id=admin_user.id,
                 personal_info=json.dumps({
                     "full_name": "Dr. Sankeerthana",
                     "email": dr_sankeerthana_email,
@@ -967,108 +1048,265 @@ def seed_default_accounts():
                 dav.is_active = True
                 dav.start_time = "09:00"
                 dav.end_time = "18:00"
+        db.flush()
 
         # 3. Sample Patient (Keerthana / pat-101)
         patient_email = "sankeerthana2905@gmail.com"
-        pat_user = db.query(User).filter_by(email=patient_email).first()
+        pat_user = (
+            db.query(User).filter(
+                (func.lower(User.email) == patient_email) | (User.id == "usr-pat-101")
+            ).first()
+        )
         if not pat_user:
             pat_user = User(
                 id="usr-pat-101",
                 email=patient_email,
-                phone="+919876543210",
+                phone=_safe_unique_phone(db, "+919876543210"),
                 password_hash=hash_password("PatientPassword@123"),
                 role="patient",
                 full_name="Keerthana",
+                doctor_id=None,
                 is_active=True,
                 is_verified=True,
-                created_at=datetime.utcnow()
+                created_at=now_dt
             )
             db.add(pat_user)
-            db.flush()
+        else:
+            pat_user.email = patient_email
+            pat_user.full_name = "Keerthana"
+            pat_user.role = "patient"
+            pat_user.doctor_id = None
+            pat_user.is_active = True
+            pat_user.is_verified = True
+            _ensure_bcrypt_password(pat_user, "PatientPassword@123")
+        db.flush()
 
-            pat_profile = db.query(PatientProfile).filter_by(id="pat-101").first()
-            if not pat_profile:
-                pat_profile = PatientProfile(
-                    id="pat-101",
-                    user_id=pat_user.id,
-                    full_name="Keerthana",
-                    email=patient_email,
-                    phone="+919876543210",
-                    date_of_birth="1988-05-14",
-                    gender="Female",
-                    address="42 Green Glen Layout, Bellandur, Bengaluru",
-                    blood_group="O+",
-                    allergies=["Penicillin"],
-                    emergency_contact="+91 98451 98765",
-                    created_at=datetime.utcnow()
-                )
-                db.add(pat_profile)
+        pat_profile = (
+            db.query(PatientProfile).filter(
+                (PatientProfile.user_id == pat_user.id) | (PatientProfile.id == "pat-101")
+            ).first()
+        )
+        if not pat_profile:
+            pat_profile = PatientProfile(
+                id="pat-101",
+                user_id=pat_user.id,
+                full_name="Keerthana",
+                email=patient_email,
+                phone=pat_user.phone or "+919876543210",
+                date_of_birth="1988-05-14",
+                gender="Female",
+                address="42 Green Glen Layout, Bellandur, Bengaluru",
+                city="Bengaluru",
+                state="Karnataka",
+                country="India",
+                blood_group="O+",
+                allergies=["Penicillin"],
+                emergency_contact="+91 98451 98765",
+                created_at=now_dt
+            )
+            db.add(pat_profile)
+        db.flush()
 
-        # 4. Doctor Dr. Ram
+        # 4. Doctor Dr. Ram (sankeerthanakoleti@gmail.com -> doc-ram)
         ram_email = "sankeerthanakoleti@gmail.com"
-        ram_user = db.query(User).filter_by(email=ram_email).first()
+        ram_doc_id = "doc-ram"
+
+        # Ensure DoctorProfile for Dr. Ram exists BEFORE User FK reference
+        ram_profile = db.query(DoctorProfile).filter_by(id=ram_doc_id).first()
+        if not ram_profile:
+            ram_profile = DoctorProfile(
+                id=ram_doc_id,
+                name="Dr. Ram",
+                title="Senior Consultant Physician",
+                specialty="General Physician",
+                specialty_slug="general-physician",
+                qualifications=["MBBS", "MD (General Medicine)"],
+                experience_years=10,
+                rating=4.9,
+                review_count=64,
+                consultation_fee=500.0,
+                consultation_types=["online", "in-person"],
+                languages=["English", "Telugu", "Hindi"],
+                clinic_name="Healvia Care Clinic",
+                clinic_address="Road No. 12, Banjara Hills",
+                clinic_city="Hyderabad",
+                clinic_pincode="500034",
+                registration_number="TSMC-2016-44102",
+                about="Experienced General Physician focused on holistic primary healthcare, chronic illness prevention, and patient-centered medical consultations.",
+                expertise=["General Medicine", "Preventive Care", "Hypertension & Diabetes", "Telehealth"],
+                availability={
+                    "nextAvailable": "Today, 10:00 AM",
+                    "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                    "slots": ["09:00 AM", "10:00 AM", "11:00 AM", "02:00 PM", "03:00 PM", "04:00 PM", "05:00 PM"]
+                },
+                verified=True,
+                featured=True,
+                avatar="/images/doctor-examining-patient.jpg",
+                created_at=now_dt
+            )
+            db.add(ram_profile)
+        else:
+            ram_profile.name = "Dr. Ram"
+            ram_profile.verified = True
+        db.flush()
+
+        ram_user = (
+            db.query(User).filter(
+                (func.lower(User.email) == ram_email) | (User.id == "usr-pat-65de65b910")
+            ).first()
+        )
         if not ram_user:
             ram_user = User(
                 id="usr-pat-65de65b910",
                 email=ram_email,
-                phone="+919182932559",
+                phone=_safe_unique_phone(db, "+919182932559"),
                 password_hash=hash_password("DoctorPassword@123"),
                 role="doctor",
                 full_name="Dr. Ram",
-                doctor_id="doc-ram",
+                doctor_id=ram_doc_id,
                 is_active=True,
                 is_verified=True,
-                created_at=datetime.utcnow()
+                created_at=now_dt
             )
             db.add(ram_user)
         else:
+            ram_user.email = ram_email
             ram_user.full_name = "Dr. Ram"
             ram_user.role = "doctor"
-            ram_user.doctor_id = "doc-ram"
+            ram_user.doctor_id = ram_doc_id
             ram_user.is_active = True
+            ram_user.is_verified = True
+            _ensure_bcrypt_password(ram_user, "DoctorPassword@123")
+        db.flush()
 
-        # 5. Patient Kumar
+        ram_dva = db.query(DoctorVerificationApplication).filter_by(doctor_id=ram_doc_id).first()
+        if not ram_dva:
+            ram_dva = DoctorVerificationApplication(
+                id="dva-ram",
+                doctor_id=ram_doc_id,
+                application_reference="DOC-VER-RAM",
+                status="approved",
+                approved_at=now_dt,
+                assigned_admin_id=admin_user.id,
+                personal_info=json.dumps({
+                    "full_name": "Dr. Ram",
+                    "email": ram_email,
+                    "phone": "+91 91829 32559"
+                }),
+                professional_info=json.dumps({
+                    "specialty": "General Physician",
+                    "highest_qualification": "MBBS, MD",
+                    "experience_years": 10,
+                    "current_hospital": "Healvia Care Clinic"
+                }),
+                registration_info=json.dumps({
+                    "registration_number": "TSMC-2016-44102",
+                    "issuing_council": "Telangana State Medical Council"
+                }),
+                submitted_at=now_dt,
+                created_at=now_dt,
+                updated_at=now_dt
+            )
+            db.add(ram_dva)
+        else:
+            ram_dva.status = "approved"
+
+        for weekday in range(7):
+            dav_id = f"dav-ram-{weekday}"
+            existing_ram_dav = db.query(DoctorAvailability).filter_by(id=dav_id).first()
+            legacy_ram_dav = db.query(DoctorAvailability).filter_by(id=f"avail-ram-{weekday}").first()
+            if not existing_ram_dav and not legacy_ram_dav:
+                db.add(DoctorAvailability(
+                    id=dav_id,
+                    doctor_id=ram_doc_id,
+                    weekday=weekday,
+                    start_time="09:00",
+                    end_time="17:00",
+                    consultation_duration=30,
+                    buffer_duration=0,
+                    timezone="Asia/Kolkata",
+                    is_active=True,
+                    consultation_modes=["online", "in-person"],
+                    max_appointments=16,
+                    created_at=now_dt,
+                    updated_at=now_dt
+                ))
+        db.flush()
+
+        # 5. Patient Kumar (saipavankumar915@gmail.com -> pat-kumar-915)
+        # NOTE: Uses distinct phone '+919000091500' so it never collides with Dr. Ram's '+919182932559'
         kumar_email = "saipavankumar915@gmail.com"
-        kumar_user = db.query(User).filter_by(email=kumar_email).first()
+        kumar_phone = "+919000091500"
+        kumar_user = (
+            db.query(User).filter(
+                (func.lower(User.email) == kumar_email) | (User.id == "usr-pat-kumar-915")
+            ).first()
+        )
         if not kumar_user:
             kumar_user = User(
                 id="usr-pat-kumar-915",
                 email=kumar_email,
-                phone="+919182932559",
+                phone=_safe_unique_phone(db, kumar_phone),
                 password_hash=hash_password("PatientPassword@123"),
                 role="patient",
                 full_name="Kumar",
+                doctor_id=None,
                 is_active=True,
                 is_verified=True,
-                created_at=datetime.utcnow()
+                created_at=now_dt
             )
             db.add(kumar_user)
-            db.flush()
+        else:
+            kumar_user.email = kumar_email
+            kumar_user.full_name = "Kumar"
+            kumar_user.role = "patient"
+            kumar_user.doctor_id = None
+            kumar_user.is_active = True
+            kumar_user.is_verified = True
+            if kumar_user.phone in (None, "", "+919182932559", "9182932559"):
+                safe_p = _safe_unique_phone(db, kumar_phone, exclude_user_id=kumar_user.id)
+                if safe_p:
+                    kumar_user.phone = safe_p
+            _ensure_bcrypt_password(kumar_user, "PatientPassword@123")
+        db.flush()
 
-            kumar_profile = db.query(PatientProfile).filter_by(user_id=kumar_user.id).first()
-            if not kumar_profile:
-                kumar_profile = PatientProfile(
-                    id="pat-kumar-915",
-                    user_id=kumar_user.id,
-                    full_name="Kumar",
-                    email=kumar_email,
-                    phone="+919182932559",
-                    date_of_birth="1996-08-15",
-                    gender="Male",
-                    address="Plot 42, Jubilee Hills, Hyderabad",
-                    city="Hyderabad",
-                    state="Telangana",
-                    country="India",
-                    blood_group="O+",
-                    allergies=[],
-                    profile_completed=True,
-                    emergency_contact="+91 91829 32559",
-                    created_at=datetime.utcnow()
-                )
-                db.add(kumar_profile)
+        kumar_profile = (
+            db.query(PatientProfile).filter(
+                (PatientProfile.user_id == kumar_user.id) | (PatientProfile.id == "pat-kumar-915")
+            ).first()
+        )
+        if not kumar_profile:
+            kumar_profile = PatientProfile(
+                id="pat-kumar-915",
+                user_id=kumar_user.id,
+                full_name="Kumar",
+                email=kumar_email,
+                phone=kumar_user.phone or kumar_phone,
+                date_of_birth="1996-08-15",
+                gender="Male",
+                address="Plot 42, Jubilee Hills, Hyderabad",
+                city="Hyderabad",
+                state="Telangana",
+                country="India",
+                blood_group="O+",
+                allergies=[],
+                profile_completed=True,
+                emergency_contact="+91 90000 91500",
+                created_at=now_dt
+            )
+            db.add(kumar_profile)
+        else:
+            kumar_profile.user_id = kumar_user.id
+            kumar_profile.full_name = "Kumar"
+            kumar_profile.email = kumar_email
+            if kumar_user.phone:
+                kumar_profile.phone = kumar_user.phone
 
         db.commit()
         return {"success": True, "message": "Default accounts verified."}
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 

@@ -184,7 +184,7 @@ export async function getAuthenticatedUserAsync(request: NextRequest): Promise<A
     try {
       const backendUrl = getBackendApiUrl();
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
       const res = await fetch(`${backendUrl}/auth/me?token=${encodeURIComponent(sessionToken)}`, {
         headers: { Authorization: `Bearer ${sessionToken}` },
         signal: controller.signal

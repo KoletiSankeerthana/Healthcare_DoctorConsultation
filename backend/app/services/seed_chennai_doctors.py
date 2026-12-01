@@ -4,8 +4,12 @@ Seed verified specialist doctors in Chennai and metropolitan hubs with active we
 import uuid
 import json
 from datetime import datetime
-from backend.app.db.database import SessionLocal
-from backend.app.db.models import DoctorProfile, DoctorAvailability, DoctorLocation, DoctorVerificationApplication
+try:
+    from backend.app.db.database import SessionLocal
+    from backend.app.db.models import DoctorProfile, DoctorAvailability, DoctorLocation, DoctorVerificationApplication
+except ImportError:
+    from app.db.database import SessionLocal
+    from app.db.models import DoctorProfile, DoctorAvailability, DoctorLocation, DoctorVerificationApplication
 
 # Metropolitan default coordinates dictionary
 CITY_DEFAULT_COORDS = {

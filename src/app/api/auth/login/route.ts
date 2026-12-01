@@ -30,7 +30,7 @@ export async function POST(request: NextRequest) {
     // 1. Try FastAPI backend over HTTP (Render or Localhost)
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const timeoutId = setTimeout(() => controller.abort(), 25000);
       const apiRes = await fetch(`${backendUrl}/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

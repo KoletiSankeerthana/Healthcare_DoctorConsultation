@@ -72,8 +72,6 @@ export const Navbar: React.FC = () => {
       setUserDropdownOpen(false);
       setMobileMenuOpen(false);
       await logout();
-      router.push("/");
-      router.refresh();
     } catch (e) {
       console.error("Logout error", e);
     }
@@ -415,7 +413,13 @@ export const Navbar: React.FC = () => {
 
                         {/* Dropdown Navigation Options */}
                         <Link
-                          href="/patient/profile"
+                          href={
+                            user.role === "doctor"
+                              ? "/doctor/dashboard"
+                              : user.role === "admin"
+                              ? "/admin/dashboard"
+                              : "/patient/profile"
+                          }
                           className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-serif font-medium text-[#EAF5FC] hover:bg-white/10 hover:text-white transition-colors"
                         >
                           <User className="w-4 h-4 text-[#18B7AE]" />

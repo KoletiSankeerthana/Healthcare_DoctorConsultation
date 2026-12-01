@@ -2,7 +2,9 @@
 
 import React, { useState, useEffect } from "react";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { BRAND } from "@/lib/brand";
+import { useAuth } from "@/contexts/AuthContext";
 import { formatINR } from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -114,6 +116,8 @@ const REJECTION_CATEGORIES = [
 ];
 
 export default function AdminDashboardPage() {
+  const router = useRouter();
+  const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const [stats, setStats] = useState<VerificationStats>({
     total_applications: 3,
     pending_review: 1,
@@ -163,11 +167,20 @@ export default function AdminDashboardPage() {
   } | null>(null);
 
   useEffect(() => {
+    if (authLoading) return;
+    if (!isAuthenticated || !user) {
+      router.replace("/login?role=admin&redirect=/admin/dashboard");
+      return;
+    }
+    if (user.role !== "admin") {
+      router.replace(user.role === "doctor" ? "/doctor/dashboard" : "/patient/dashboard");
+      return;
+    }
     fetchStats();
     fetchApplications();
     fetchOauthStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusFilter]);
+  }, [authLoading, isAuthenticated, user?.id, user?.role, statusFilter]);
 
   const fetchOauthStatus = async () => {
     try {

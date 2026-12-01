@@ -60,20 +60,27 @@ if settings.DATABASE_URL.startswith("sqlite") and ":memory:" not in settings.DAT
 Base.metadata.create_all(bind=engine)
 ensure_schema_migrations(engine)
 
-# Seed default accounts and Chennai doctors automatically
+# Seed Chennai doctors and default accounts automatically
 try:
-    from backend.app.services.auth_service import seed_default_accounts
     from backend.app.services.seed_chennai_doctors import seed_chennai_doctors
-    seed_default_accounts()
+    from backend.app.services.auth_service import seed_default_accounts
+except ImportError:
+    from app.services.seed_chennai_doctors import seed_chennai_doctors
+    from app.services.auth_service import seed_default_accounts
+
+try:
     seed_chennai_doctors()
-except Exception:
-    try:
-        from app.services.auth_service import seed_default_accounts
-        from app.services.seed_chennai_doctors import seed_chennai_doctors
-        seed_default_accounts()
-        seed_chennai_doctors()
-    except Exception:
-        pass
+except Exception as seed_doc_err:
+    import traceback
+    print(f"[Healvia Database Error] Doctor seeding failed: {seed_doc_err}")
+    traceback.print_exc()
+
+try:
+    seed_default_accounts()
+except Exception as seed_auth_err:
+    import traceback
+    print(f"[Healvia Database Error] Default account seeding failed: {seed_auth_err}")
+    traceback.print_exc()
 
 print("[Healvia Database] Base schema tables, column migrations, and seed data verified and ready.")
 
@@ -112,17 +119,6 @@ def redirect_to_docs():
 def openapi_v1_alias():
     return RedirectResponse(url="/openapi.json")
 
-# Include API v1 Routers
-app.include_router(auth_router, prefix=settings.API_V1_STR)
-app.include_router(auth_router, prefix="", tags=["Auth Direct Alias"])
-app.include_router(medical_docs_router, prefix=settings.API_V1_STR)
-app.include_router(doctor_verification_router, prefix=f"{settings.API_V1_STR}/doctor-verification", tags=["Doctor Verification"])
-app.include_router(payments_router, prefix=settings.API_V1_STR)
-app.include_router(doctors_router, prefix=settings.API_V1_STR)
-app.include_router(doctors_router, prefix="", tags=["Doctors Direct Alias"])
-app.include_router(symptom_assessments_router, prefix=settings.API_V1_STR)
-app.include_router(patient_router, prefix=settings.API_V1_STR)
-
 @app.get("/health", tags=["Health"])
 def health_check():
     """Health check endpoint that validates database connectivity and operational status."""
@@ -156,6 +152,17 @@ def root():
         "health": "/health",
         "status": "healthy"
     }
+
+# Include API v1 Routers (registered AFTER /health and / so /{doctor_id} direct alias never intercepts health probes)
+app.include_router(auth_router, prefix=settings.API_V1_STR)
+app.include_router(auth_router, prefix="", tags=["Auth Direct Alias"])
+app.include_router(medical_docs_router, prefix=settings.API_V1_STR)
+app.include_router(doctor_verification_router, prefix=f"{settings.API_V1_STR}/doctor-verification", tags=["Doctor Verification"])
+app.include_router(payments_router, prefix=settings.API_V1_STR)
+app.include_router(doctors_router, prefix=settings.API_V1_STR)
+app.include_router(doctors_router, prefix="", tags=["Doctors Direct Alias"])
+app.include_router(symptom_assessments_router, prefix=settings.API_V1_STR)
+app.include_router(patient_router, prefix=settings.API_V1_STR)
 
 if __name__ == "__main__":
     import uvicorn

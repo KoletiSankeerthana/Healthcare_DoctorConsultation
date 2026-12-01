@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
 import { BRAND } from "@/lib/brand";
 import { useAuth } from "@/contexts/AuthContext";
 import { DOCTORS } from "@/data/doctors";
@@ -35,6 +36,7 @@ import {
 } from "lucide-react";
 
 export default function PatientDashboardPage() {
+  const router = useRouter();
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const [selectedPrescription, setSelectedPrescription] = useState<any | null>(null);
   const [selectedRecord, setSelectedRecord] = useState<any | null>(null);
@@ -58,11 +60,27 @@ export default function PatientDashboardPage() {
   };
 
   useEffect(() => {
+    if (authLoading) return;
+    if (!isAuthenticated || !user) {
+      router.replace("/login?role=patient&redirect=/patient/dashboard");
+      return;
+    }
+    if (user.role === "doctor") {
+      router.replace("/doctor/dashboard");
+      return;
+    }
+    if (user.role === "admin") {
+      router.replace("/admin/dashboard");
+      return;
+    }
+    setPatientProfile(null);
+    setLiveAppointments([]);
     fetchAppointments();
     fetchPatientProfile();
     fetchDocuments();
     fetchNotifications();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authLoading, isAuthenticated, user?.id, user?.role]);
 
   const fetchPatientProfile = async () => {
     try {

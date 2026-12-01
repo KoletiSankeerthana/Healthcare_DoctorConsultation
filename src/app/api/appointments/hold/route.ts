@@ -1,87 +1,90 @@
 import { NextRequest, NextResponse } from "next/server";
-import crypto from "crypto";
 import { callDbBridge } from "@/lib/dbBridge";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { getAuthenticatedUserAsync, getBackendAuthorizationHeader } from "@/lib/server-auth";
+import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
 
-const BACKEND_URL = getBackendApiUrl();
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate"
+};
 
 export async function POST(request: NextRequest) {
   try {
+    const authUser = await getAuthenticatedUserAsync(request);
     const body = await request.json();
     const doctorId = body.doctor_id;
+    const patientId = authUser?.patient_id || authUser?.id || body.patient_id;
 
-    // 1. Try FastAPI backend over HTTP (Production on Render)
+    if (!doctorId) {
+      return NextResponse.json({ success: false, error: "doctor_id is required." }, { status: 400 });
+    }
+    if (!patientId) {
+      return NextResponse.json(
+        { success: false, error: "Authentication required to hold an appointment slot." },
+        { status: 401 }
+      );
+    }
+
+    const backendUrl = getBackendApiUrl();
+    const authHeader = getBackendAuthorizationHeader(request, authUser);
+
+    // 1. Try FastAPI backend over HTTP
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const endpoint = `${backendUrl}/doctors/${encodeURIComponent(doctorId)}/hold-slot`;
 
-      const endpoint = doctorId
-        ? `${BACKEND_URL}/doctors/${encodeURIComponent(doctorId)}/hold-slot`
-        : `${BACKEND_URL}/appointments/hold`;
-
-      const apiRes = await fetch(endpoint, {
+      const apiRes = await fetchBackendWithRetry(endpoint, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(authHeader ? { Authorization: authHeader } : {})
+        },
         body: JSON.stringify({
           doctor_id: doctorId,
           date: body.date,
           start_time: body.start_time,
           end_time: body.end_time,
-          patient_id: body.patient_id || "pat-101",
+          patient_id: patientId,
           hold_seconds: body.hold_seconds || 300
         }),
-        signal: controller.signal
+        timeoutMs: 12000
       });
-      clearTimeout(timeoutId);
 
       if (apiRes.ok) {
         const data = await apiRes.json();
-        return NextResponse.json(data, { status: 200 });
-      } else if (apiRes.status === 409) {
-        // Genuine slot collision in backend database
+        return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
+      }
+      if (apiRes.status === 409 || isRemoteBackendUrl(backendUrl)) {
         const errData = await apiRes.json().catch(() => ({}));
         return NextResponse.json(
           {
             success: false,
             error: errData.detail || errData.error || "This slot is currently held or unavailable. Please choose another slot."
           },
-          { status: 409 }
+          { status: apiRes.status, headers: NO_STORE_HEADERS }
         );
       }
     } catch (e: any) {
       console.warn("[Hold API] FastAPI hold call failed or timed out:", e.message);
+      if (isRemoteBackendUrl(backendUrl)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Slot reservation service temporarily unreachable. Please retry."
+          },
+          { status: 503, headers: NO_STORE_HEADERS }
+        );
+      }
     }
 
     // 2. Local Python DB bridge fallback (Local dev environment only)
-    try {
-      const res = callDbBridge("hold_slot", [], body);
-      if (res) {
-        if (res.success) {
-          return NextResponse.json(res, { status: 200 });
-        } else {
-          return NextResponse.json(
-            { error: res.error || "This slot is currently held or unavailable. Please choose another slot." },
-            { status: 409 }
-          );
-        }
-      }
-    } catch (bridgeErr: any) {
-      console.warn("[Hold API] DB bridge unavailable:", bridgeErr.message);
+    const res = callDbBridge("hold_slot", [], { ...body, patient_id: patientId });
+    if (res && res.success) {
+      return NextResponse.json(res, { status: 200, headers: NO_STORE_HEADERS });
     }
-
-    // 3. Graceful fallback on serverless
-    // When the backend is spinning up or bridge is absent, do NOT falsely block the user.
-    // Provide a valid temporary hold token so checkout can proceed seamlessly.
-    const fallbackHoldId = `ash-hold-${crypto.randomBytes(6).toString("hex")}`;
     return NextResponse.json(
-      {
-        success: true,
-        hold_id: fallbackHoldId,
-        expires_at: new Date(Date.now() + 300000).toISOString(),
-        hold_seconds: 300,
-        fallback: true
-      },
-      { status: 200 }
+      { error: res?.error || "This slot is currently held or unavailable. Please choose another slot." },
+      { status: 409, headers: NO_STORE_HEADERS }
     );
   } catch (err: any) {
     console.error("[Hold API] Error handling hold request:", err);
@@ -94,9 +97,11 @@ export async function DELETE(request: NextRequest) {
   const holdId = searchParams.get("hold_id");
   if (!holdId) return NextResponse.json({ success: false }, { status: 400 });
 
+  const backendUrl = getBackendApiUrl();
   try {
-    fetch(`${BACKEND_URL}/appointments/hold?hold_id=${encodeURIComponent(holdId)}`, {
-      method: "DELETE"
+    await fetchBackendWithRetry(`${backendUrl}/appointments/hold?hold_id=${encodeURIComponent(holdId)}`, {
+      method: "DELETE",
+      timeoutMs: 8000
     }).catch(() => {});
   } catch (e) {}
 
@@ -104,5 +109,5 @@ export async function DELETE(request: NextRequest) {
     callDbBridge("release_hold", [holdId]);
   } catch (e) {}
 
-  return NextResponse.json({ success: true }, { status: 200 });
+  return NextResponse.json({ success: true }, { status: 200, headers: NO_STORE_HEADERS });
 }

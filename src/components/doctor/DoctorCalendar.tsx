@@ -75,6 +75,11 @@ export interface CalendarAppointmentItem {
 interface DoctorCalendarProps {
   doctorId: string;
   doctorName?: string;
+  onDataUpdated?: (data: {
+    availabilities: DateAvailabilityItem[];
+    blocked_periods: BlockedPeriodItem[];
+    appointments: CalendarAppointmentItem[];
+  }) => void;
 }
 
 const DURATION_OPTIONS = [15, 20, 30, 45, 60];
@@ -114,7 +119,8 @@ function getAuthHeaders(): Record<string, string> {
 
 export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
   doctorId,
-  doctorName = "Doctor"
+  doctorName = "Doctor",
+  onDataUpdated
 }) => {
   const calendarRef = useRef<any>(null);
   const todayIso = toIsoDate(new Date());
@@ -124,6 +130,21 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
   const [blockedPeriods, setBlockedPeriods] = useState<BlockedPeriodItem[]>([]);
   const [appointments, setAppointments] = useState<CalendarAppointmentItem[]>([]);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  // Modal: Weekday Recurring Schedule Generator
+  const [isWeekdayModalOpen, setIsWeekdayModalOpen] = useState(false);
+  const [weekdayWeeksAhead, setWeekdayWeeksAhead] = useState<number>(4);
+  const [weekdayRules, setWeekdayRules] = useState<
+    { weekday: number; label: string; is_active: boolean; start_time: string; end_time: string; appointment_duration: number; consultation_modes: string[] }[]
+  >([
+    { weekday: 0, label: "Monday", is_active: true, start_time: "09:00", end_time: "13:00", appointment_duration: 30, consultation_modes: ["online", "in-person"] },
+    { weekday: 1, label: "Tuesday", is_active: true, start_time: "09:00", end_time: "13:00", appointment_duration: 30, consultation_modes: ["online", "in-person"] },
+    { weekday: 2, label: "Wednesday", is_active: true, start_time: "14:00", end_time: "18:00", appointment_duration: 30, consultation_modes: ["online", "in-person"] },
+    { weekday: 3, label: "Thursday", is_active: true, start_time: "09:00", end_time: "13:00", appointment_duration: 30, consultation_modes: ["online", "in-person"] },
+    { weekday: 4, label: "Friday", is_active: true, start_time: "09:00", end_time: "13:00", appointment_duration: 30, consultation_modes: ["online", "in-person"] },
+    { weekday: 5, label: "Saturday", is_active: false, start_time: "10:00", end_time: "13:00", appointment_duration: 30, consultation_modes: ["online", "in-person"] },
+    { weekday: 6, label: "Sunday", is_active: false, start_time: "10:00", end_time: "13:00", appointment_duration: 30, consultation_modes: ["online"] }
+  ]);
 
   // Modal: Create or Edit Availability
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -167,9 +188,13 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
       });
       if (res.ok) {
         const data = await res.json();
-        setAvailabilities(data.availabilities || []);
-        setBlockedPeriods(data.blocked_periods || []);
-        setAppointments(data.appointments || []);
+        const avs = data.availabilities || [];
+        const blks = data.blocked_periods || [];
+        const apts = data.appointments || [];
+        setAvailabilities(avs);
+        setBlockedPeriods(blks);
+        setAppointments(apts);
+        onDataUpdated?.({ availabilities: avs, blocked_periods: blks, appointments: apts });
       } else {
         const errData = await res.json().catch(() => ({}));
         setFeedback({
@@ -186,9 +211,13 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [doctorId]);
+  }, [doctorId, onDataUpdated]);
 
   useEffect(() => {
+    setAvailabilities([]);
+    setBlockedPeriods([]);
+    setAppointments([]);
+    setFeedback(null);
     loadCalendar();
   }, [loadCalendar]);
 
@@ -433,6 +462,7 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
       const payload = editingItem
         ? {
             availability_id: editingItem.id,
+            availability_date: formDate,
             start_time: formStartTime,
             end_time: formEndTime,
             appointment_duration: formDuration,
@@ -595,6 +625,54 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
     );
   };
 
+  const handleApplyWeekdaySchedule = async () => {
+    setFormSubmitting(true);
+    setFeedback(null);
+    try {
+      const activeRules = weekdayRules.filter((r) => r.is_active);
+      if (activeRules.length === 0) {
+        setFeedback({ type: "error", text: "Enable at least one weekday before applying schedule." });
+        return;
+      }
+      const res = await fetch(`/api/doctors/${encodeURIComponent(doctorId)}/calendar`, {
+        method: "POST",
+        headers: getAuthHeaders(),
+        credentials: "include",
+        body: JSON.stringify({
+          action: "weekday_schedule",
+          start_date: todayIso,
+          weeks_ahead: weekdayWeeksAhead,
+          weekday_schedules: activeRules
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setFeedback({ type: "error", text: data.error || "Failed to apply weekday schedule." });
+        return;
+      }
+      setFeedback({
+        type: "success",
+        text: `Saved ${data.created_count || 0} availability period(s) across ${weekdayWeeksAhead} weeks in database.${data.skipped_count ? ` (${data.skipped_count} existing overlapping range(s) kept intact.)` : ""}`
+      });
+      setIsWeekdayModalOpen(false);
+      await loadCalendar();
+    } catch (err: any) {
+      setFeedback({ type: "error", text: err.message || "Error saving weekday schedule." });
+    } finally {
+      setFormSubmitting(false);
+    }
+  };
+
+  const handleJumpToDate = (dateStr: string) => {
+    try {
+      calendarRef.current?.getApi()?.gotoDate(dateStr);
+    } catch (e) {}
+  };
+
+  const upcomingSavedAvailabilities = availabilities
+    .filter((a) => a.availability_status === "available" && a.availability_date >= todayIso)
+    .sort((a, b) => (a.availability_date + a.start_time).localeCompare(b.availability_date + b.start_time));
+
   return (
     <div className="space-y-6">
       {/* Top Banner & Quick Controls */}
@@ -630,6 +708,15 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
           >
             <Plus className="w-4 h-4" />
             Add Availability
+          </Button>
+
+          <Button
+            variant="outline"
+            onClick={() => setIsWeekdayModalOpen(true)}
+            className="border-[#258FE5]/40 text-[#163B63] hover:bg-[#EAF5FC] rounded-xl px-3.5 py-2.5 text-xs font-semibold flex items-center gap-1.5"
+          >
+            <CalendarIcon className="w-3.5 h-3.5 text-[#258FE5]" />
+            Weekday Schedule
           </Button>
 
           <Button
@@ -781,9 +868,8 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
               type="date"
               min={todayIso}
               value={formDate}
-              disabled={Boolean(editingItem)}
               onChange={(e) => setFormDate(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-[#DCE8E5] text-sm text-[#163B63] disabled:bg-slate-100"
+              className="w-full px-3 py-2 rounded-xl border border-[#DCE8E5] text-sm text-[#163B63]"
             />
           </div>
 
@@ -1021,6 +1107,185 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
               className="bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs px-5"
             >
               {formSubmitting ? "Blocking..." : "Confirm Block"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Saved Upcoming Availability & Blocked Periods Directory (Persisted in SQLite) */}
+      <div className="bg-white rounded-3xl border border-[#E2ECE9] p-5 sm:p-6 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#F1F5F4]">
+          <div>
+            <h3 className="text-sm font-bold text-[#163B63]">
+              Saved Upcoming Availability Windows ({upcomingSavedAvailabilities.length})
+            </h3>
+            <p className="text-[11px] text-[#526A82]">
+              Permanently stored in database across logout, login, and navigation. Click any entry to jump on calendar or edit.
+            </p>
+          </div>
+          {blockedPeriods.length > 0 && (
+            <span className="text-[11px] font-semibold text-rose-700 bg-rose-50 px-3 py-1 rounded-full border border-rose-200">
+              {blockedPeriods.length} Blocked Period(s)
+            </span>
+          )}
+        </div>
+
+        {upcomingSavedAvailabilities.length === 0 ? (
+          <div className="p-6 rounded-2xl bg-[#F8FBFA] border border-dashed border-[#DCE8E5] text-center text-xs text-[#526A82]">
+            No upcoming availability saved yet. Click <strong>Add Availability</strong> or <strong>Weekday Schedule</strong> above to publish bookable slots.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {upcomingSavedAvailabilities.map((item) => (
+              <div
+                key={item.id}
+                className="p-3.5 rounded-2xl border border-[#DCE8E5] bg-[#F8FBFA] flex items-start justify-between gap-2 hover:bg-white hover:border-[#20B8AD]/50 transition-all"
+              >
+                <div className="space-y-1 text-xs min-w-0">
+                  <div className="font-bold text-[#163B63] flex items-center gap-1.5">
+                    <CalendarIcon className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+                    <span>{item.availability_date}</span>
+                  </div>
+                  <div className="text-[#244C3B] font-semibold">
+                    {formatTime12h(item.start_time)} – {formatTime12h(item.end_time)}
+                  </div>
+                  <div className="text-[10px] text-[#526A82]">
+                    {item.appointment_duration}m slots • {(item.consultation_modes || ["online", "in-person"]).join(", ")}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleJumpToDate(item.availability_date)}
+                    title="Jump to date on calendar"
+                    className="p-1.5 rounded-lg text-[#258FE5] hover:bg-[#EAF5FC]"
+                  >
+                    <CalendarIcon className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingItem(item);
+                      setFormDate(item.availability_date);
+                      setFormStartTime(item.start_time);
+                      setFormEndTime(item.end_time);
+                      setFormDuration(item.appointment_duration || 30);
+                      setFormBuffer(item.buffer_duration || 0);
+                      setFormModes(item.consultation_modes || ["online", "in-person"]);
+                      setFormNotes(item.notes || "");
+                      setConflictWarning(null);
+                      setIsModalOpen(true);
+                    }}
+                    title="Edit availability"
+                    className="p-1.5 rounded-lg text-[#163B63] hover:bg-[#EAF5FC]"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Modal: Apply Weekday Recurring Schedule */}
+      <Modal
+        isOpen={isWeekdayModalOpen}
+        onClose={() => setIsWeekdayModalOpen(false)}
+        title="Configure Weekly Schedule by Weekday"
+      >
+        <div className="space-y-4 text-xs">
+          <p className="text-[#526A82]">
+            Set different consultation hours per weekday and generate persistent availability dates directly in the database.
+          </p>
+
+          <div>
+            <label className="block font-semibold text-[#163B63] mb-1">Apply for upcoming duration</label>
+            <select
+              value={weekdayWeeksAhead}
+              onChange={(e) => setWeekdayWeeksAhead(parseInt(e.target.value, 10))}
+              className="w-full px-3 py-2 rounded-xl border border-[#DCE8E5] text-[#163B63] font-semibold"
+            >
+              <option value={2}>Next 2 Weeks</option>
+              <option value={4}>Next 4 Weeks (1 Month)</option>
+              <option value={8}>Next 8 Weeks (2 Months)</option>
+              <option value={12}>Next 12 Weeks (3 Months)</option>
+            </select>
+          </div>
+
+          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+            {weekdayRules.map((rule, idx) => (
+              <div
+                key={rule.weekday}
+                className={`p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+                  rule.is_active ? "bg-white border-[#DCE8E5]" : "bg-slate-50 border-dashed border-slate-200 opacity-75"
+                }`}
+              >
+                <label className="flex items-center gap-2 font-semibold text-[#163B63] min-w-[95px] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rule.is_active}
+                    onChange={(e) => {
+                      const next = [...weekdayRules];
+                      next[idx] = { ...rule, is_active: e.target.checked };
+                      setWeekdayRules(next);
+                    }}
+                  />
+                  <span>{rule.label}</span>
+                </label>
+
+                {rule.is_active && (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <input
+                      type="time"
+                      value={rule.start_time}
+                      onChange={(e) => {
+                        const next = [...weekdayRules];
+                        next[idx] = { ...rule, start_time: e.target.value };
+                        setWeekdayRules(next);
+                      }}
+                      className="px-2 py-1 rounded-lg border border-[#DCE8E5]"
+                    />
+                    <span>to</span>
+                    <input
+                      type="time"
+                      value={rule.end_time}
+                      onChange={(e) => {
+                        const next = [...weekdayRules];
+                        next[idx] = { ...rule, end_time: e.target.value };
+                        setWeekdayRules(next);
+                      }}
+                      className="px-2 py-1 rounded-lg border border-[#DCE8E5]"
+                    />
+                    <select
+                      value={rule.appointment_duration}
+                      onChange={(e) => {
+                        const next = [...weekdayRules];
+                        next[idx] = { ...rule, appointment_duration: parseInt(e.target.value, 10) };
+                        setWeekdayRules(next);
+                      }}
+                      className="px-2 py-1 rounded-lg border border-[#DCE8E5]"
+                    >
+                      {DURATION_OPTIONS.map((d) => (
+                        <option key={d} value={d}>{d}m</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#F1F5F4]">
+            <Button variant="outline" onClick={() => setIsWeekdayModalOpen(false)} className="rounded-xl text-xs">
+              Cancel
+            </Button>
+            <Button
+              onClick={handleApplyWeekdaySchedule}
+              disabled={formSubmitting}
+              className="bg-[#163B63] hover:bg-[#0F2A47] text-white rounded-xl text-xs px-5 font-semibold"
+            >
+              {formSubmitting ? "Saving..." : "Save Weekday Schedule"}
             </Button>
           </div>
         </div>

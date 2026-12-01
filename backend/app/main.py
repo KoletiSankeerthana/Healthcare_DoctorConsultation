@@ -121,7 +121,13 @@ def openapi_v1_alias():
 
 @app.get("/health", tags=["Health"])
 def health_check():
-    """Health check endpoint that validates database connectivity and operational status."""
+    """Health check endpoint that validates database connectivity, persistence, and operational status."""
+    try:
+        from backend.app.config import get_database_persistence_diagnostics
+    except ImportError:
+        from app.config import get_database_persistence_diagnostics
+
+    db_diag = get_database_persistence_diagnostics(settings.DATABASE_URL)
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
@@ -132,7 +138,8 @@ def health_check():
             content={
                 "status": "unhealthy",
                 "service": "Healthcare Platform API",
-                "database": f"error: {str(e)}"
+                "database": f"error: {str(e)}",
+                "persistence": db_diag,
             }
         )
 
@@ -140,6 +147,7 @@ def health_check():
         "status": "healthy",
         "service": "Healthcare Platform API",
         "database": db_status,
+        "persistence": db_diag,
         "api_version": settings.API_V1_STR,
         "docs": "/docs"
     }

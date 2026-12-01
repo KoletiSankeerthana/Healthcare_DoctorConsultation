@@ -105,6 +105,15 @@ interface AvailabilityManagerProps {
   doctorName?: string;
 }
 
+function getAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (typeof window !== "undefined") {
+    const token = localStorage.getItem("mediverse_session_token");
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({
   doctorId,
   doctorName = "Doctor"
@@ -159,9 +168,14 @@ export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({
   const [loadingPreview, setLoadingPreview] = useState(false);
 
   const fetchSchedule = React.useCallback(async () => {
+    if (!doctorId) return;
     try {
       setLoading(true);
-      const res = await fetch(`/api/doctors/${doctorId}/schedule`);
+      const res = await fetch(`/api/doctors/${encodeURIComponent(doctorId)}/schedule`, {
+        headers: getAuthHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         setWeeklySchedule(data.weekly_schedule || []);
@@ -266,9 +280,10 @@ export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({
     setSaving(true);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/doctors/${doctorId}/schedule`, {
+      const res = await fetch(`/api/doctors/${encodeURIComponent(doctorId)}/schedule`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders(),
+        credentials: "include",
         body: JSON.stringify({ weekly_schedule: weeklySchedule })
       });
       if (res.ok) {
@@ -299,9 +314,10 @@ export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({
         end_time: newOverrideAllDay ? null : newOverrideEnd
       };
 
-      const res = await fetch(`/api/doctors/${doctorId}/availability`, {
+      const res = await fetch(`/api/doctors/${encodeURIComponent(doctorId)}/availability`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders(),
+        credentials: "include",
         body: JSON.stringify(payload)
       });
       if (res.ok) {
@@ -317,9 +333,10 @@ export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({
 
   const handleRemoveOverride = async (overrideId: string) => {
     try {
-      const res = await fetch(`/api/doctors/${doctorId}/availability`, {
+      const res = await fetch(`/api/doctors/${encodeURIComponent(doctorId)}/availability`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders(),
+        credentials: "include",
         body: JSON.stringify({ action: "remove_override", override_id: overrideId })
       });
       if (res.ok) {
@@ -349,9 +366,10 @@ export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({
         reason: leaveReason || "Personal Leave"
       };
 
-      const res = await fetch(`/api/doctors/${doctorId}/availability`, {
+      const res = await fetch(`/api/doctors/${encodeURIComponent(doctorId)}/availability`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders(),
+        credentials: "include",
         body: JSON.stringify(payload)
       });
       const data = await res.json();
@@ -379,9 +397,10 @@ export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({
 
   const handleCancelLeave = async (leaveId: string) => {
     try {
-      const res = await fetch(`/api/doctors/${doctorId}/availability`, {
+      const res = await fetch(`/api/doctors/${encodeURIComponent(doctorId)}/availability`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders(),
+        credentials: "include",
         body: JSON.stringify({ action: "cancel_leave", leave_id: leaveId })
       });
       if (res.ok) {
@@ -399,9 +418,10 @@ export const AvailabilityManager: React.FC<AvailabilityManagerProps> = ({
     setSaving(true);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/doctors/${doctorId}/availability`, {
+      const res = await fetch(`/api/doctors/${encodeURIComponent(doctorId)}/availability`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders(),
+        credentials: "include",
         body: JSON.stringify({ action: "save_settings", ...settings })
       });
       if (res.ok) {

@@ -1,7 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/pythonBridge";
-import { requireAuth } from "@/lib/server-auth";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
 import { sendAppointmentConfirmationEmails } from "@/lib/emailService";
+import {
+  fetchBackendWithRetry,
+  getBackendApiUrl,
+  isRemoteBackendUrl
+} from "@/lib/backendUrl";
+
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate"
+};
 
 export async function POST(
   request: NextRequest,
@@ -30,19 +41,61 @@ export async function POST(
       type: body.type || "online",
       symptoms: body.symptoms || "General medical consultation",
       notes: body.notes || "",
-      patient_id: user.patient_id || user.id
+      patient_id: user.patient_id || user.id,
+      hold_id: body.hold_id
     };
+
+    const backendUrl = getBackendApiUrl();
+    const authHeader = getBackendAuthorizationHeader(request, user);
+
+    // 1. Authoritative FastAPI backend booking
+    try {
+      const apiRes = await fetchBackendWithRetry(`${backendUrl}/doctors/${encodeURIComponent(id)}/book`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(authHeader ? { Authorization: authHeader } : {})
+        },
+        body: JSON.stringify(payload),
+        timeoutMs: 15000
+      });
+
+      const data = await apiRes.json().catch(() => ({}));
+      if (apiRes.ok) {
+        if (data.appointment) {
+          try {
+            await sendAppointmentConfirmationEmails(data.appointment);
+          } catch (e) {
+            console.error("Non-fatal: Email dispatch failed after confirmed booking:", e);
+          }
+        }
+        return NextResponse.json(data, { status: 201, headers: NO_STORE_HEADERS });
+      }
+      if (isRemoteBackendUrl(backendUrl) || [400, 401, 403, 404, 409].includes(apiRes.status)) {
+        return NextResponse.json(
+          { error: data.detail || data.error || "Unable to reserve appointment slot." },
+          { status: apiRes.status, headers: NO_STORE_HEADERS }
+        );
+      }
+    } catch (netErr: any) {
+      console.warn("[BookDoctor] FastAPI unreachable, falling back locally:", netErr.message);
+      if (isRemoteBackendUrl(backendUrl)) {
+        return NextResponse.json(
+          { error: "Booking service temporarily unreachable. Please try again." },
+          { status: 503, headers: NO_STORE_HEADERS }
+        );
+      }
+    }
 
     const res = callDbBridge("book_appointment", [], payload);
 
     if (!res || !res.success) {
       return NextResponse.json(
         { error: res?.error || "Unable to reserve appointment slot. Slot may be taken or doctor unavailable." },
-        { status: 400 }
+        { status: 400, headers: NO_STORE_HEADERS }
       );
     }
 
-    // Trigger Gmail confirmation & notification
     if (res.appointment) {
       try {
         await sendAppointmentConfirmationEmails(res.appointment);
@@ -51,7 +104,7 @@ export async function POST(
       }
     }
 
-    return NextResponse.json(res, { status: 201 });
+    return NextResponse.json(res, { status: 201, headers: NO_STORE_HEADERS });
   } catch (err: any) {
     return NextResponse.json(
       { error: err.message || "Failed to process appointment booking" },

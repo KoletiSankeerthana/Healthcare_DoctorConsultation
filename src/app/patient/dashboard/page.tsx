@@ -35,12 +35,22 @@ import {
   Edit3
 } from "lucide-react";
 
+function getPatientRequestHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (typeof window !== "undefined") {
+    const token = localStorage.getItem("mediverse_session_token");
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 export default function PatientDashboardPage() {
   const router = useRouter();
   const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const [selectedPrescription, setSelectedPrescription] = useState<any | null>(null);
   const [selectedRecord, setSelectedRecord] = useState<any | null>(null);
   const [liveAppointments, setLiveAppointments] = useState<any[]>([]);
+  const [appointmentsError, setAppointmentsError] = useState<string | null>(null);
   const [liveDocuments, setLiveDocuments] = useState<any[]>([]);
   const [isLoadingAppointments, setIsLoadingAppointments] = useState(true);
   const [patientProfile, setPatientProfile] = useState<any>(null);
@@ -49,7 +59,11 @@ export default function PatientDashboardPage() {
 
   const fetchNotifications = async () => {
     try {
-      const res = await fetch("/api/notifications");
+      const res = await fetch("/api/notifications", {
+        headers: getPatientRequestHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
@@ -62,6 +76,10 @@ export default function PatientDashboardPage() {
   useEffect(() => {
     if (authLoading) return;
     if (!isAuthenticated || !user) {
+      setPatientProfile(null);
+      setLiveAppointments([]);
+      setLiveDocuments([]);
+      setNotifications([]);
       router.replace("/login?role=patient&redirect=/patient/dashboard");
       return;
     }
@@ -75,6 +93,9 @@ export default function PatientDashboardPage() {
     }
     setPatientProfile(null);
     setLiveAppointments([]);
+    setLiveDocuments([]);
+    setNotifications([]);
+    setAppointmentsError(null);
     fetchAppointments();
     fetchPatientProfile();
     fetchDocuments();
@@ -84,7 +105,11 @@ export default function PatientDashboardPage() {
 
   const fetchPatientProfile = async () => {
     try {
-      const res = await fetch("/api/patient/profile");
+      const res = await fetch("/api/patient/profile", {
+        headers: getPatientRequestHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         setPatientProfile(data);
@@ -96,8 +121,10 @@ export default function PatientDashboardPage() {
 
   const fetchAppointments = async () => {
     setIsLoadingAppointments(true);
+    setAppointmentsError(null);
     try {
       const res = await fetch("/api/appointments?status=all", {
+        headers: getPatientRequestHeaders(),
         credentials: "include",
         cache: "no-store"
       });
@@ -128,9 +155,13 @@ export default function PatientDashboardPage() {
 
           setLiveAppointments(mapped);
         }
+      } else {
+        const errBody = await res.json().catch(() => ({}));
+        setAppointmentsError(errBody.error || errBody.detail || `Unable to load appointments (HTTP ${res.status}).`);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to fetch live patient appointments:", err);
+      setAppointmentsError(err?.message || "Network error loading appointments.");
     } finally {
       setIsLoadingAppointments(false);
     }
@@ -138,7 +169,11 @@ export default function PatientDashboardPage() {
 
   const fetchDocuments = async () => {
     try {
-      const res = await fetch("/api/medical-documents");
+      const res = await fetch("/api/medical-documents", {
+        headers: getPatientRequestHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
@@ -152,6 +187,7 @@ export default function PatientDashboardPage() {
 
   const upcomingApts = liveAppointments.filter((a) => a.status === "upcoming" || a.status === "confirmed");
   const pastApts = liveAppointments.filter((a) => a.status === "completed");
+  const cancelledApts = liveAppointments.filter((a) => a.status === "cancelled");
 
   const displayName = patientProfile?.full_name || user?.full_name || "Valued Patient";
   const displayEmail = patientProfile?.email || user?.email || "";
@@ -440,6 +476,14 @@ export default function PatientDashboardPage() {
                   </h2>
                 </div>
                 <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={fetchAppointments}
+                    className="p-1.5 rounded-lg text-[#526A82] hover:text-[#258FE5] hover:bg-[#F5F9FC]"
+                    title="Refresh appointments"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${isLoadingAppointments ? "animate-spin" : ""}`} />
+                  </button>
                   <Link href="/patient/appointments" className="text-xs font-semibold text-[#258FE5] hover:underline">
                     View All & Manage &rarr;
                   </Link>
@@ -449,7 +493,18 @@ export default function PatientDashboardPage() {
                 </div>
               </div>
 
-              {upcomingApts.length > 0 ? (
+              {appointmentsError && (
+                <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                  <span>{appointmentsError}</span>
+                </div>
+              )}
+
+              {isLoadingAppointments ? (
+                <div className="py-6 text-center text-xs text-[#526A82]">
+                  Loading your appointments from database...
+                </div>
+              ) : upcomingApts.length > 0 ? (
                 <div className="space-y-4">
                   {upcomingApts.map((apt) => (
                     <div
@@ -579,36 +634,54 @@ export default function PatientDashboardPage() {
               )}
             </div>
 
-            {/* Previous Consultations */}
+            {/* Previous & Cancelled Consultations */}
             <div className="rounded-[32px] bg-white border border-[#D5E4EF] p-7 sm:p-8 shadow-subtle space-y-5">
-              <h2 className="text-xl font-serif font-normal text-[#163B63] pb-3 border-b border-[#D5E4EF]">
-                Consultation Archive
-              </h2>
-              <div className="space-y-3">
-                {pastApts.map((apt) => (
-                  <div
-                    key={apt.id}
-                    className="p-4 rounded-2xl bg-[#FFFFFF] border border-[#D5E4EF] flex items-center justify-between"
-                  >
-                    <div>
-                      <div className="text-sm font-semibold text-[#163B63]">{apt.doctorName}</div>
-                      <div className="text-xs text-[#526A82]">
-                        {apt.doctorSpecialty} • {formatDate(apt.date)}
+              <div className="flex items-center justify-between pb-3 border-b border-[#D5E4EF]">
+                <h2 className="text-xl font-serif font-normal text-[#163B63]">
+                  Completed &amp; Cancelled Consultations
+                </h2>
+                <Link href="/patient/appointments" className="text-xs font-semibold text-[#258FE5] hover:underline">
+                  Manage All &rarr;
+                </Link>
+              </div>
+              {pastApts.length === 0 && cancelledApts.length === 0 ? (
+                <p className="text-xs text-[#526A82] py-2">No completed or cancelled consultations on record.</p>
+              ) : (
+                <div className="space-y-3">
+                  {[...pastApts, ...cancelledApts].map((apt) => (
+                    <div
+                      key={apt.id}
+                      className="p-4 rounded-2xl bg-[#FFFFFF] border border-[#D5E4EF] flex items-center justify-between gap-3"
+                    >
+                      <div>
+                        <div className="text-sm font-semibold text-[#163B63]">{apt.doctorName}</div>
+                        <div className="text-xs text-[#526A82]">
+                          {apt.doctorSpecialty} • {formatDate(apt.date)} • {apt.time} • {apt.type}
+                        </div>
+                        {apt.appointment_reference && (
+                          <div className="text-[10px] font-mono text-[#64748B] mt-0.5">
+                            Ref: {apt.appointment_reference} • Payment: {apt.paymentStatus}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className={`text-xs font-medium px-2.5 py-0.5 rounded-full border ${
+                          apt.status === "cancelled"
+                            ? "text-rose-700 bg-rose-50 border-rose-200"
+                            : "text-[#163B63] bg-[#EAF5FC] border-[#20B8AD]/40"
+                        }`}>
+                          {apt.status === "cancelled" ? "Cancelled" : "Completed"}
+                        </span>
+                        <Link href={`/doctor/${apt.doctorId}`}>
+                          <Button variant="ghost" size="sm">
+                            Re-consult
+                          </Button>
+                        </Link>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-medium text-[#163B63] bg-[#EAF5FC] px-2.5 py-0.5 rounded-full border border-[#20B8AD]/40">
-                        Completed
-                      </span>
-                      <Link href={`/doctor/${apt.doctorId}`}>
-                        <Button variant="ghost" size="sm">
-                          Re-consult
-                        </Button>
-                      </Link>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 

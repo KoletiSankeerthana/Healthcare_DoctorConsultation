@@ -58,7 +58,12 @@ export default function PaymentHistoryPage() {
   const fetchPayments = async () => {
     setLoading(true);
     try {
+      const token = typeof window !== "undefined" ? localStorage.getItem("mediverse_session_token") || "" : "";
+      const headers: Record<string, string> = {};
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
       const res = await fetch("/api/payments/history", {
+        headers,
         credentials: "include",
         cache: "no-store"
       });

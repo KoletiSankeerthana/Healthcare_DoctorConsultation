@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: healthcare-doctorconsultation
+    runtime: python
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    disk:
+      name: healvia-sqlite-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: SQLITE_DB_PATH
+        value: /var/data/healthcare_records.db
+      - key: PAYMENT_MODE
+        value: cashfree
+      - key: CASHFREE_API_VERSION
+        value: 2023-08-01
+      - key: HEALVIA_PLATFORM_FEE
+        value: "10.0"

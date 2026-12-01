@@ -137,12 +137,12 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
     setBookingError(null);
 
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 6000);
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
 
     try {
       const res = await fetch(
-        `/api/doctors/${doctor.id}/availability?date=${targetDate}&mode=${mode}`,
-        { signal: controller.signal }
+        `/api/doctors/${encodeURIComponent(doctor.id)}/availability?date=${encodeURIComponent(targetDate)}&mode=${encodeURIComponent(mode)}`,
+        { signal: controller.signal, cache: "no-store" }
       );
       clearTimeout(timeoutId);
 
@@ -164,6 +164,12 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
             setAvailabilityErrorMessage(data.reason);
           }
         }
+      } else if (res.status >= 500) {
+        const errData = await res.json().catch(() => ({}));
+        setAvailableSlots([]);
+        setSelectedSlot(null);
+        setAvailabilityErrorMessage(errData.reason || errData.error || `Availability service returned HTTP ${res.status}. Please retry.`);
+        setAvailabilityState("ERROR");
       } else {
         setAvailableSlots([]);
         setSelectedSlot(null);
@@ -173,10 +179,14 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
       clearTimeout(timeoutId);
       if (currentRequestId !== activeRequestIdRef.current) return;
 
-      // Graceful fallback: show no availability with guidance to pick another date
       setAvailableSlots([]);
       setSelectedSlot(null);
-      setAvailabilityState("NO_AVAILABILITY");
+      setAvailabilityErrorMessage(
+        err?.name === "AbortError"
+          ? "Server took too long to respond while checking slots. Please click Retry."
+          : err?.message || "Network delay checking doctor availability. Please click Retry."
+      );
+      setAvailabilityState("ERROR");
     }
   }, [doctor.id]);
 
@@ -215,7 +225,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
   };
 
   // Pricing calculations
-  const doctorFee = Number(doctor?.consultationFee || 500);
+  const doctorFee = Number(doctor?.consultationFee ?? 500);
   const platformFee = 10;
   const totalPayable = doctorFee + platformFee;
 
@@ -223,17 +233,27 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
     setSelectedSlot(slot);
     setBookingError(null);
 
-    // Try acquiring a 5-minute temporary slot hold
+    const activePatientId = user?.patient_id || user?.id;
+    if (!activePatientId) return;
+
+    // Try acquiring a 5-minute temporary slot hold for authenticated patient
     try {
+      const token = typeof window !== "undefined"
+        ? (localStorage.getItem("mediverse_session_token") || (user as any)?.session_token || "")
+        : "";
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
       const res = await fetch("/api/appointments/hold", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
+        credentials: "include",
         body: JSON.stringify({
           doctor_id: doctor.id,
           date: selectedDate,
           start_time: slot.start_time,
           end_time: slot.end_time,
-          patient_id: user?.patient_id || user?.id || "pt-101",
+          patient_id: activePatientId,
           hold_seconds: 300
         })
       });
@@ -518,7 +538,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
                   <input
                     type="date"
                     value={selectedDate}
-                    min={new Date().toISOString().split("T")[0]}
+                    min={new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date())}
                     onChange={(e) => {
                       setSelectedDate(e.target.value);
                       setSelectedSlot(null);

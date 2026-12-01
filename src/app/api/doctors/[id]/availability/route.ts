@@ -91,7 +91,7 @@ export async function POST(
   const id = resolved.id;
 
   // Enforce doctor ownership or administrative access
-  if (user.role === "doctor" && user.doctor_id && user.doctor_id !== id) {
+  if (user.role === "doctor" && user.doctor_id !== id) {
     return NextResponse.json(
       { error: "Forbidden: You are not authorized to modify availability for this practitioner.", code: "UNAUTHORIZED_DOCTOR" },
       { status: 403 }
@@ -108,7 +108,10 @@ export async function POST(
     try {
       let targetPath = `/doctors/${encodeURIComponent(id)}/schedule`;
       if (action === "add_leave") targetPath = `/doctors/${encodeURIComponent(id)}/leaves`;
+      else if (action === "cancel_leave") targetPath = `/doctors/${encodeURIComponent(id)}/leaves/cancel`;
       else if (action === "save_settings") targetPath = `/doctors/${encodeURIComponent(id)}/settings`;
+      else if (action === "add_override" || action === "remove_override") targetPath = `/doctors/${encodeURIComponent(id)}/overrides`;
+      else if (action === "apply_weekday_schedule") targetPath = `/doctors/${encodeURIComponent(id)}/weekday-schedule`;
 
       const apiRes = await fetchBackendWithRetry(`${backendUrl}${targetPath}`, {
         method: "POST",

@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { BRAND } from "@/lib/brand";
 import { formatINR } from "@/lib/utils";
+import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { DoctorCalendar } from "@/components/doctor/DoctorCalendar";
@@ -73,20 +74,32 @@ const DEFAULT_DOCTORS_LIST = [
   { id: "doc-chn-cardio-03", name: "Dr. Anandha Kumar", specialty: "Cardiology", clinic: "Fortis Malar, Adyar" }
 ];
 
+function getDoctorRequestHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (typeof window !== "undefined") {
+    const token = localStorage.getItem("mediverse_session_token");
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
 function DoctorDashboardContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
+  const { user: authUser, isAuthenticated, isLoading: authLoading } = useAuth();
 
-  // Selected doctor ID from URL param, auth session, or default
+  // Selected doctor ID strictly derived from authenticated doctor or admin param
   const paramDoctorId = searchParams.get("doctor_id") || searchParams.get("id") || "";
   const [currentUser, setCurrentUser] = useState<any>(null);
-  const [authLoading, setAuthLoading] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [currentDoctorId, setCurrentDoctorId] = useState<string>("");
   const [currentDoctor, setCurrentDoctor] = useState<DoctorData | null>(null);
 
   const [selectedPatientApt, setSelectedPatientApt] = useState<any | null>(null);
   const [activeDashboardTab, setActiveDashboardTab] = useState<"calendar" | "appointments">("calendar");
+  const [appointmentStatusTab, setAppointmentStatusTab] = useState<"all" | "today" | "upcoming" | "completed" | "cancelled">("all");
   const [liveDoctorAppointments, setLiveDoctorAppointments] = useState<any[]>([]);
+  const [appointmentsError, setAppointmentsError] = useState<string | null>(null);
   const [loadingDoctor, setLoadingDoctor] = useState(false);
   const [loadingAppointments, setLoadingAppointments] = useState(true);
   const [doctorNotifications, setDoctorNotifications] = useState<any[]>([]);
@@ -94,7 +107,11 @@ function DoctorDashboardContent() {
 
   const fetchDoctorNotifications = useCallback(async (docId: string) => {
     try {
-      const res = await fetch(`/api/notifications?doctor_id=${encodeURIComponent(docId)}`);
+      const res = await fetch(`/api/notifications?doctor_id=${encodeURIComponent(docId)}`, {
+        headers: getDoctorRequestHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
@@ -120,57 +137,53 @@ function DoctorDashboardContent() {
   const [selectedFileName, setSelectedFileName] = useState("");
   const [uploadSuccessFeedback, setUploadSuccessFeedback] = useState<string | null>(null);
 
-  // 1. Resolve logged in user from session with strict role-based access control
+  // 1. Resolve logged in user from AuthContext with strict role-based isolation
   useEffect(() => {
-    async function checkAuthSession() {
-      try {
-        setAuthLoading(true);
-        const res = await fetch("/api/auth/me");
-        if (!res.ok) {
-          router.push("/login?role=doctor&redirect=/doctor/dashboard");
-          return;
-        }
-        const authData = await res.json();
-        if (!authData.authenticated || !authData.user) {
-          router.push("/login?role=doctor&redirect=/doctor/dashboard");
-          return;
-        }
+    if (authLoading) return;
+    setAuthError(null);
 
-        // Strict role isolation: patient accounts cannot access doctor workspace
-        if (authData.user.role === "patient") {
-          router.push("/patient/dashboard");
-          return;
-        }
-
-        setCurrentUser(authData.user);
-
-        // For authenticated doctor: lock dashboard strictly to their own doctor profile
-        if (authData.user.role === "doctor") {
-          const resolvedId = authData.user.doctor_id || "doc-sankeerthana";
-          setCurrentDoctorId(resolvedId);
-        } else if (authData.user.role === "admin") {
-          // Admin may inspect specific doctor profile
-          const resolvedId = paramDoctorId || authData.user.doctor_id || "doc-sankeerthana";
-          setCurrentDoctorId(resolvedId);
-        } else {
-          router.push("/login?role=doctor&redirect=/doctor/dashboard");
-        }
-      } catch (e) {
-        console.error("Session verification check error", e);
-        router.push("/login?role=doctor&redirect=/doctor/dashboard");
-      } finally {
-        setAuthLoading(false);
-      }
+    if (!isAuthenticated || !authUser) {
+      setCurrentUser(null);
+      setCurrentDoctorId("");
+      setCurrentDoctor(null);
+      setLiveDoctorAppointments([]);
+      setDoctorNotifications([]);
+      router.replace("/login?role=doctor&redirect=/doctor/dashboard");
+      return;
     }
-    checkAuthSession();
-  }, [paramDoctorId, router]);
+
+    const role = (authUser.role || "").toLowerCase();
+    if (role === "patient") {
+      router.replace("/patient/dashboard");
+      return;
+    }
+
+    setCurrentUser(authUser);
+
+    if (role === "doctor") {
+      if (!authUser.doctor_id) {
+        setAuthError("Your practitioner account is not linked to a verified doctor profile. Please contact administrator.");
+        setCurrentDoctorId("");
+        return;
+      }
+      setCurrentDoctorId(authUser.doctor_id);
+    } else if (role === "admin") {
+      const resolvedId = paramDoctorId || authUser.doctor_id || "doc-sankeerthana";
+      setCurrentDoctorId(resolvedId);
+    } else {
+      router.replace("/login?role=doctor&redirect=/doctor/dashboard");
+    }
+  }, [authLoading, isAuthenticated, authUser, paramDoctorId, router]);
 
   // 2. Fetch Doctor Details
   const fetchDoctorProfile = useCallback(async (docId: string) => {
     try {
       setLoadingDoctor(true);
-      // 1. Fetch workspace profile which returns doctor details even when verification is pending
-      const res = await fetch(`/api/doctors/${docId}?workspace=true`);
+      const res = await fetch(`/api/doctors/${encodeURIComponent(docId)}?workspace=true`, {
+        headers: getDoctorRequestHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         if (data && data.id) {
@@ -179,8 +192,11 @@ function DoctorDashboardContent() {
         }
       }
 
-      // 2. Fallback: standard profile endpoint
-      const stdRes = await fetch(`/api/doctors/${docId}`);
+      const stdRes = await fetch(`/api/doctors/${encodeURIComponent(docId)}`, {
+        headers: getDoctorRequestHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
       if (stdRes.ok) {
         const data = await stdRes.json();
         if (data && data.id) {
@@ -189,8 +205,11 @@ function DoctorDashboardContent() {
         }
       }
 
-      // 3. Fallback: reconstruct profile from doctor verification application
-      const verRes = await fetch(`/api/doctor-verification/doctor/${docId}`);
+      const verRes = await fetch(`/api/doctor-verification/doctor/${encodeURIComponent(docId)}`, {
+        headers: getDoctorRequestHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
       if (verRes.ok) {
         const appData = await verRes.json();
         if (appData) {
@@ -235,9 +254,12 @@ function DoctorDashboardContent() {
 
   // 3. Fetch Doctor Appointments
   const fetchDoctorAppointments = useCallback(async (docId: string) => {
+    if (!docId) return;
     try {
       setLoadingAppointments(true);
+      setAppointmentsError(null);
       const res = await fetch(`/api/appointments?role=doctor&doctor_id=${encodeURIComponent(docId)}&status=all`, {
+        headers: getDoctorRequestHeaders(),
         credentials: "include",
         cache: "no-store"
       });
@@ -249,8 +271,6 @@ function DoctorDashboardContent() {
             patientName: item.patient_name || "Patient Consultation",
             patientPhone: item.patient_phone || "+91 98401 23456",
             patientEmail: item.patient_email || "patient@healvia.com",
-            patientAge: 38,
-            patientGender: "M",
             reason: item.symptoms || "Scheduled Medical Evaluation",
             notes: item.notes || "",
             time: item.time || (item.start_time ? item.start_time.split(" ")[1] : "10:00 AM"),
@@ -258,7 +278,7 @@ function DoctorDashboardContent() {
             start_time: item.start_time,
             end_time: item.end_time,
             type: item.type || "online",
-            status: item.status,
+            status: (item.status || "confirmed").toLowerCase(),
             fee: item.total_amount ?? item.fee ?? 0,
             payment_status: (item.payment_status || "paid").toUpperCase(),
             meeting_room_id: item.meeting_room_id || `ROOM-${item.id}`,
@@ -266,9 +286,13 @@ function DoctorDashboardContent() {
           }));
           setLiveDoctorAppointments(mapped);
         }
+      } else {
+        const errBody = await res.json().catch(() => ({}));
+        setAppointmentsError(errBody.error || errBody.detail || `Failed to load appointments (HTTP ${res.status}).`);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("Failed to fetch doctor appointments:", err);
+      setAppointmentsError(err?.message || "Network error while loading scheduled consultations.");
     } finally {
       setLoadingAppointments(false);
     }
@@ -299,6 +323,9 @@ function DoctorDashboardContent() {
 
   useEffect(() => {
     if (currentDoctorId) {
+      setCurrentDoctor(null);
+      setLiveDoctorAppointments([]);
+      setDoctorNotifications([]);
       fetchDoctorProfile(currentDoctorId);
       fetchDoctorAppointments(currentDoctorId);
       fetchDoctorVerification(currentDoctorId);
@@ -335,6 +362,19 @@ function DoctorDashboardContent() {
     setSelectedFileName("");
     setTimeout(() => setUploadSuccessFeedback(null), 4000);
   };
+
+  if (authError) {
+    return (
+      <div className="min-h-screen bg-[#EDF5FA] py-20 px-4 flex flex-col items-center justify-center font-serif text-[#163B63] text-center space-y-4">
+        <AlertCircle className="w-10 h-10 text-rose-600" />
+        <h2 className="text-xl font-medium">Practitioner Profile Error</h2>
+        <p className="text-xs text-[#526A82] max-w-md">{authError}</p>
+        <Button variant="primary" size="sm" onClick={() => router.push("/login?role=doctor")}>
+          Return to Doctor Login
+        </Button>
+      </div>
+    );
+  }
 
   if (authLoading || !currentDoctorId || (!currentDoctor && loadingDoctor)) {
     return (
@@ -552,7 +592,7 @@ function DoctorDashboardContent() {
           <div className="p-6 rounded-3xl bg-white border border-[#D5E4EF] shadow-subtle space-y-1">
             <span className="text-xs font-medium text-[#526A82]">Consultation Rate</span>
             <div className="text-2xl font-serif font-bold text-[#163B63]">
-              ₹{activeDoctor.consultationFee || 750}
+              ₹{activeDoctor.consultationFee ?? 0}
             </div>
             <div className="text-[11px] text-[#526A82]">
               Online & In-Clinic Fee
@@ -593,7 +633,10 @@ function DoctorDashboardContent() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveDashboardTab("appointments")}
+            onClick={() => {
+              setActiveDashboardTab("appointments");
+              if (currentDoctorId) fetchDoctorAppointments(currentDoctorId);
+            }}
             className={`px-4 py-2.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${activeDashboardTab === "appointments"
               ? "bg-[#163B63] text-white shadow-xs"
               : "bg-white text-[#526A82] hover:text-[#163B63] border border-[#D5E4EF]"
@@ -609,13 +652,16 @@ function DoctorDashboardContent() {
             key={activeDoctor.id}
             doctorId={activeDoctor.id}
             doctorName={activeDoctor.name}
+            onDataUpdated={() => {
+              if (currentDoctorId) fetchDoctorAppointments(currentDoctorId);
+            }}
           />
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Left Column: Schedule & Patient Roster */}
             <div className="lg:col-span-8 space-y-6">
               <div className="rounded-[32px] bg-white border border-[#D5E4EF] p-7 sm:p-8 shadow-subtle space-y-5">
-                <div className="flex items-center justify-between pb-4 border-b border-[#D5E4EF]">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#D5E4EF]">
                   <div className="flex items-center gap-2.5">
                     <Calendar className="w-5 h-5 text-[#244C3B]" />
                     <h2 className="text-xl font-serif font-normal text-[#18372B]">
@@ -625,28 +671,76 @@ function DoctorDashboardContent() {
                   <button
                     type="button"
                     onClick={() => fetchDoctorAppointments(currentDoctorId)}
-                    className="p-1.5 rounded-lg text-[#526A82] hover:text-[#258FE5] hover:bg-[#F5F9FC]"
+                    className="p-1.5 rounded-lg text-[#526A82] hover:text-[#258FE5] hover:bg-[#F5F9FC] self-start sm:self-auto"
                     title="Refresh appointments"
                   >
                     <RefreshCw className={`w-4 h-4 ${loadingAppointments ? "animate-spin" : ""}`} />
                   </button>
                 </div>
 
-                {loadingAppointments ? (
-                  <div className="p-8 text-center text-xs text-[#526A82]">
-                    Loading patient appointments from database...
-                  </div>
-                ) : liveDoctorAppointments.length === 0 ? (
-                  <div className="p-10 rounded-2xl bg-[#F5F9FC] border border-[#D5E4EF] text-center space-y-2">
-                    <Calendar className="w-8 h-8 text-[#20B8AD] mx-auto" />
-                    <h4 className="text-sm font-semibold text-[#163B63]">No Appointments Scheduled</h4>
-                    <p className="text-xs text-[#526A82] max-w-sm mx-auto">
-                      There are currently no patient visits scheduled for {activeDoctor.name}. Patients can book available slots through the platform.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-3.5">
-                    {liveDoctorAppointments.map((item) => (
+                {/* Doctor Appointment Category Filters (Today / Upcoming / Completed / Cancelled) */}
+                {(() => {
+                  const todayIst = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+                  const todayCount = liveDoctorAppointments.filter((a) => a.date === todayIst && a.status !== "cancelled").length;
+                  const upcomingCount = liveDoctorAppointments.filter((a) => ["confirmed", "upcoming", "in-progress"].includes(a.status)).length;
+                  const completedCount = liveDoctorAppointments.filter((a) => a.status === "completed").length;
+                  const cancelledCount = liveDoctorAppointments.filter((a) => a.status === "cancelled").length;
+                  const tabs = [
+                    { id: "all", label: `All (${liveDoctorAppointments.length})` },
+                    { id: "today", label: `Today's (${todayCount})` },
+                    { id: "upcoming", label: `Upcoming (${upcomingCount})` },
+                    { id: "completed", label: `Completed (${completedCount})` },
+                    { id: "cancelled", label: `Cancelled (${cancelledCount})` }
+                  ] as const;
+                  const filteredRoster = liveDoctorAppointments.filter((a) => {
+                    if (appointmentStatusTab === "today") return a.date === todayIst && a.status !== "cancelled";
+                    if (appointmentStatusTab === "upcoming") return ["confirmed", "upcoming", "in-progress"].includes(a.status);
+                    if (appointmentStatusTab === "completed") return a.status === "completed";
+                    if (appointmentStatusTab === "cancelled") return a.status === "cancelled";
+                    return true;
+                  });
+
+                  return (
+                    <>
+                      <div className="flex flex-wrap gap-1.5">
+                        {tabs.map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => setAppointmentStatusTab(t.id)}
+                            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
+                              appointmentStatusTab === t.id
+                                ? "bg-[#163B63] text-white"
+                                : "bg-[#F5F9FC] text-[#526A82] hover:text-[#163B63] border border-[#D5E4EF]"
+                            }`}
+                          >
+                            {t.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {appointmentsError && (
+                        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center gap-2">
+                          <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                          <span>{appointmentsError}</span>
+                        </div>
+                      )}
+
+                      {loadingAppointments ? (
+                        <div className="p-8 text-center text-xs text-[#526A82]">
+                          Loading patient appointments from database...
+                        </div>
+                      ) : filteredRoster.length === 0 ? (
+                        <div className="p-10 rounded-2xl bg-[#F5F9FC] border border-[#D5E4EF] text-center space-y-2">
+                          <Calendar className="w-8 h-8 text-[#20B8AD] mx-auto" />
+                          <h4 className="text-sm font-semibold text-[#163B63]">No Appointments Scheduled</h4>
+                          <p className="text-xs text-[#526A82] max-w-sm mx-auto">
+                            There are no {appointmentStatusTab === "all" ? "" : `${appointmentStatusTab} `}patient visits scheduled for {activeDoctor.name}. Patients can book available slots through the platform.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-3.5">
+                          {filteredRoster.map((item) => (
                       <div
                         key={item.id}
                         className="p-5 rounded-2xl bg-[#F5F9FC] border border-[#D5E4EF] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 transition-all hover:bg-white hover:shadow-xs"
@@ -717,6 +811,9 @@ function DoctorDashboardContent() {
                     ))}
                   </div>
                 )}
+                    </>
+                  );
+                })()}
               </div>
             </div>
 

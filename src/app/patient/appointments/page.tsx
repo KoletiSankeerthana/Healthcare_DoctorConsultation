@@ -82,7 +82,12 @@ export default function PatientAppointmentsPage() {
   const fetchAppointments = async () => {
     setIsLoading(true);
     try {
+      const token = typeof window !== "undefined" ? localStorage.getItem("mediverse_session_token") || "" : "";
+      const headers: Record<string, string> = {};
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
       const res = await fetch("/api/appointments?role=patient&status=all", {
+        headers,
         credentials: "include",
         cache: "no-store"
       });
@@ -102,11 +107,13 @@ export default function PatientAppointmentsPage() {
   useEffect(() => {
     if (authLoading) return;
     if (!isAuthenticated || !user) {
+      setAppointments([]);
       router.replace("/login?role=patient&redirect=/patient/appointments");
       return;
     }
+    setAppointments([]);
     fetchAppointments();
-  }, [authLoading, isAuthenticated, user, router]);
+  }, [authLoading, isAuthenticated, user?.id, router]);
 
   const openCancelModal = async (apt: AppointmentItem) => {
     setCancellingApt(apt);

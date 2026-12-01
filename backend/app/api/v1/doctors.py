@@ -16,12 +16,15 @@ try:
         get_doctor_leaves,
         add_doctor_leave,
         cancel_doctor_leave,
+        add_schedule_override,
+        remove_schedule_override,
         get_available_slots,
         get_doctor_available_dates,
         get_doctor_calendar_data,
         create_date_availability,
         update_date_availability,
         delete_date_availability,
+        apply_weekday_availability,
         block_date_or_range,
         unblock_date_or_range,
         hold_appointment_slot,
@@ -46,12 +49,15 @@ except ImportError:
         get_doctor_leaves,
         add_doctor_leave,
         cancel_doctor_leave,
+        add_schedule_override,
+        remove_schedule_override,
         get_available_slots,
         get_doctor_available_dates,
         get_doctor_calendar_data,
         create_date_availability,
         update_date_availability,
         delete_date_availability,
+        apply_weekday_availability,
         block_date_or_range,
         unblock_date_or_range,
         hold_appointment_slot,
@@ -78,8 +84,10 @@ def _verify_doctor_authorization(doctor_id: str, authorization: Optional[str]) -
     role = (auth_user.get("role") or "").lower()
     if role not in ("doctor", "admin"):
         raise HTTPException(status_code=403, detail="Only doctors or admins can manage availability.")
-    if role == "doctor" and auth_user.get("doctor_id") and auth_user.get("doctor_id") != doctor_id:
-        raise HTTPException(status_code=403, detail="Forbidden: You can only manage your own calendar.")
+    if role == "doctor":
+        auth_doc_id = (auth_user.get("doctor_id") or "").strip()
+        if not auth_doc_id or auth_doc_id != doctor_id:
+            raise HTTPException(status_code=403, detail="Forbidden: You can only manage your own calendar.")
     return auth_user
 
 class BookAppointmentRequest(BaseModel):
@@ -298,9 +306,105 @@ def get_schedule(doctor_id: str):
     return get_doctor_schedule(doctor_id)
 
 @router.post("/doctors/{doctor_id}/schedule")
-def update_schedule(doctor_id: str, payload: Dict[str, Any]):
-    """Update weekly working sessions for the doctor."""
+def update_schedule(
+    doctor_id: str,
+    payload: Dict[str, Any],
+    authorization: Optional[str] = Header(None)
+):
+    """Update weekly working sessions for the authenticated doctor."""
+    _verify_doctor_authorization(doctor_id, authorization)
     return save_doctor_schedule(doctor_id, payload)
+
+
+@router.post("/doctors/{doctor_id}/weekday-schedule")
+def apply_doctor_weekday_schedule(
+    doctor_id: str,
+    payload: Dict[str, Any],
+    authorization: Optional[str] = Header(None)
+):
+    """Generate/persist date-specific availability ranges from weekday rules for the authenticated doctor."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    res = apply_weekday_availability(doctor_id, payload)
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Unable to apply weekday schedule."))
+    return res
+
+
+@router.get("/doctors/{doctor_id}/leaves")
+def list_doctor_leaves(
+    doctor_id: str,
+    status: str = Query("all")
+):
+    """Retrieve leaves configured by the doctor."""
+    return get_doctor_leaves(doctor_id, status)
+
+
+@router.post("/doctors/{doctor_id}/leaves")
+def create_doctor_leave(
+    doctor_id: str,
+    payload: Dict[str, Any],
+    authorization: Optional[str] = Header(None)
+):
+    """Register or cancel a doctor leave period."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    if payload.get("action") == "cancel" and payload.get("leave_id"):
+        return cancel_doctor_leave(doctor_id, str(payload["leave_id"]))
+    return add_doctor_leave(doctor_id, payload)
+
+
+@router.post("/doctors/{doctor_id}/leaves/cancel")
+def cancel_doctor_leave_endpoint(
+    doctor_id: str,
+    payload: Dict[str, Any],
+    authorization: Optional[str] = Header(None)
+):
+    """Cancel an active doctor leave."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    leave_id = payload.get("leave_id")
+    if not leave_id:
+        raise HTTPException(status_code=400, detail="leave_id is required.")
+    return cancel_doctor_leave(doctor_id, str(leave_id))
+
+
+@router.get("/doctors/{doctor_id}/settings")
+def read_doctor_settings(doctor_id: str):
+    """Get schedule configuration settings for the doctor."""
+    return get_doctor_schedule_settings(doctor_id)
+
+
+@router.post("/doctors/{doctor_id}/settings")
+def update_doctor_settings(
+    doctor_id: str,
+    payload: Dict[str, Any],
+    authorization: Optional[str] = Header(None)
+):
+    """Persist schedule configuration settings for the authenticated doctor."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    return save_doctor_schedule_settings(doctor_id, payload)
+
+
+@router.post("/doctors/{doctor_id}/overrides")
+def create_doctor_override(
+    doctor_id: str,
+    payload: Dict[str, Any],
+    authorization: Optional[str] = Header(None)
+):
+    """Add a date-specific override or remove an existing override."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    if payload.get("action") == "remove_override" and payload.get("override_id"):
+        return remove_schedule_override(doctor_id, str(payload["override_id"]))
+    return add_schedule_override(doctor_id, payload)
+
+
+@router.delete("/doctors/{doctor_id}/overrides/{override_id}")
+def delete_doctor_override(
+    doctor_id: str,
+    override_id: str,
+    authorization: Optional[str] = Header(None)
+):
+    """Delete a date-specific schedule override."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    return remove_schedule_override(doctor_id, override_id)
 
 @router.get("/doctors/{doctor_id}/appointments")
 def list_specific_doctor_appointments(

@@ -104,17 +104,80 @@ def resolve_sqlite_db_path(raw_url: str = None, explicit_path: str = None) -> Pa
         _verify_dir_writable(resolved.parent)
         return resolved
 
-    # 3. Default fallback: search for existing database in standard locations
-    if (BASE_DIR / "healthcare_records.db").exists():
-        resolved = (BASE_DIR / "healthcare_records.db").resolve()
-    elif (ROOT_DIR / "backend" / "healthcare_records.db").exists():
-        resolved = (ROOT_DIR / "backend" / "healthcare_records.db").resolve()
-    else:
-        resolved = (BASE_DIR / "healthcare_records.db").resolve()
+    # 3. Default fallback: search for existing non-empty database in standard locations
+    # Also check Render persistent disk mount paths (/var/data, /data) automatically if present
+    render_mount_candidates = [
+        Path("/var/data/healthcare_records.db"),
+        Path("/data/healthcare_records.db"),
+    ]
+    for mount_candidate in render_mount_candidates:
+        try:
+            if mount_candidate.parent.exists() and mount_candidate.parent.is_dir():
+                _verify_dir_writable(mount_candidate.parent)
+                return mount_candidate.resolve()
+        except Exception:
+            pass
 
+    standard_candidates = [
+        (BASE_DIR / "healthcare_records.db").resolve(),
+        (ROOT_DIR / "backend" / "healthcare_records.db").resolve(),
+    ]
+    # Prefer an existing populated database over an empty 0-byte trap file
+    for cand in standard_candidates:
+        if cand.exists() and cand.stat().st_size > 0:
+            _verify_dir_writable(cand.parent)
+            return cand
+
+    for cand in standard_candidates:
+        if cand.exists():
+            _verify_dir_writable(cand.parent)
+            return cand
+
+    resolved = (BASE_DIR / "healthcare_records.db").resolve()
     resolved.parent.mkdir(parents=True, exist_ok=True)
     _verify_dir_writable(resolved.parent)
     return resolved
+
+
+def get_database_persistence_diagnostics(database_url: str) -> dict:
+    """Returns non-sensitive database path and persistence diagnostics for /health & ops checks."""
+    url = (database_url or "").strip()
+    if any(url.startswith(prefix) for prefix in ("postgresql://", "postgres://", "mysql://", "cockroachdb://")):
+        return {
+            "engine": url.split("://", 1)[0],
+            "storage_persistent": True,
+            "is_ephemeral_render": False,
+            "sqlite_path": None,
+        }
+
+    raw_path = url
+    if url.startswith("sqlite:////"):
+        raw_path = "/" + url[11:]
+    elif url.startswith("sqlite:///"):
+        raw_path = url[10:]
+    elif url.startswith("sqlite://"):
+        raw_path = url[9:]
+
+    is_render = bool(os.getenv("RENDER") or os.getenv("RENDER_SERVICE_ID"))
+    persistent_prefixes = ("/var/data", "/data", "/mnt/")
+    is_persistent = (not is_render) or any(raw_path.startswith(p) for p in persistent_prefixes)
+
+    db_size = None
+    try:
+        p = Path(raw_path)
+        if p.exists():
+            db_size = p.stat().st_size
+    except Exception:
+        pass
+
+    return {
+        "engine": "sqlite",
+        "sqlite_path": raw_path,
+        "sqlite_size_bytes": db_size,
+        "running_on_render": is_render,
+        "storage_persistent": is_persistent,
+        "is_ephemeral_render": bool(is_render and not is_persistent),
+    }
 
 
 def _verify_dir_writable(directory: Path) -> None:

@@ -14,7 +14,7 @@ const NO_STORE_HEADERS = {
 };
 
 function checkDoctorOwnership(user: any, doctorId: string): NextResponse | null {
-  if (user.role === "doctor" && user.doctor_id && user.doctor_id !== doctorId) {
+  if (user.role === "doctor" && (!user.doctor_id || user.doctor_id !== doctorId)) {
     return NextResponse.json(
       { error: "Forbidden: You can only manage your own calendar.", code: "UNAUTHORIZED_DOCTOR" },
       { status: 403 }
@@ -98,10 +98,13 @@ export async function POST(
     const backendUrl = getBackendApiUrl();
     const authHeader = getBackendAuthorizationHeader(request, user);
     const isBlock = action === "block";
+    const isWeekdaySchedule = action === "weekday_schedule";
 
     try {
       const endpoint = isBlock
         ? `${backendUrl}/doctors/${encodeURIComponent(id)}/block-date`
+        : isWeekdaySchedule
+        ? `${backendUrl}/doctors/${encodeURIComponent(id)}/weekday-schedule`
         : `${backendUrl}/doctors/${encodeURIComponent(id)}/date-availability`;
 
       const apiRes = await fetchBackendWithRetry(endpoint, {

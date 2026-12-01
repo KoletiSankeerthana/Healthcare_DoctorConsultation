@@ -98,6 +98,15 @@ MEDICAL_ONTOLOGY: Dict[str, Dict[str, Any]] = {
         "clinical_significance": "Protective lipoprotein facilitating reverse cholesterol transport to the liver.",
         "specialty": "Cardiologist / General Physician"
     },
+    "vldl cholesterol": {
+        "canonical": "VLDL Cholesterol",
+        "synonyms": ["vldl", "vldl cholesterol", "very low density lipoprotein"],
+        "organ_system": "Lipid & Cardiovascular",
+        "unit": "mg/dL",
+        "standard_ref": "5 - 40 mg/dL",
+        "clinical_significance": "Lipoprotein carrier rich in triglycerides that transports endogenous fats through the bloodstream.",
+        "specialty": "Cardiologist / General Physician"
+    },
     "triglycerides": {
         "canonical": "Triglycerides",
         "synonyms": ["triglycerides", "tg", "serum triglycerides", "triglyceride"],

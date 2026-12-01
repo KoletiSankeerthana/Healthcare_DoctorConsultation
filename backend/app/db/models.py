@@ -350,6 +350,19 @@ class DocumentQAMessage(Base):
     document = relationship("MedicalDocument", back_populates="qa_messages")
 
 
+class DocumentChatSession(Base):
+    __tablename__ = "document_chat_sessions"
+
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    document_id = Column(String(64), ForeignKey("medical_documents.id"), nullable=False, index=True)
+    patient_id = Column(String(64), nullable=False, index=True)
+    title = Column(String(255), nullable=False)
+    messages_json = Column(JSON, nullable=False, default=list)
+    message_count = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class DoctorProfile(Base):
     __tablename__ = "doctor_profiles"
 

@@ -827,11 +827,11 @@ class MedicalDataStructurer:
     def _extract_ref_range_from_tail(tail_str: str) -> Optional[str]:
         if not tail_str:
             return None
-        # Check for range patterns like "13.0 - 17.0", "(4.0 - 10.5)", "4,000 - 11,000", "< 200", "> 40", "Up to 40"
+        # Check for range patterns like "13.0 - 17.0", "(4.0 - 10.5)", "4,000 - 11,000", "< 200", "Less than 200", "Above 40", "Up to 40"
         patterns = [
             r"\(?\s*(\d+(?:,\d{2,3})*(?:\.\d+)?\s*[\-\–]\s*\d+(?:,\d{2,3})*(?:\.\d+)?)\s*\)?",
+            r"(?i)((?:less\s*than|below|under|above|greater\s*than|more\s*than|up\s*to)\s*\d+(?:,\d{2,3})*(?:\.\d+)?)",
             r"([<>≤≥]\s*=?\s*\d+(?:,\d{2,3})*(?:\.\d+)?)",
-            r"(?i)(up\s*to\s*\d+(?:,\d{2,3})*(?:\.\d+)?)",
         ]
         for pat in patterns:
             m = re.search(pat, tail_str)
@@ -879,11 +879,19 @@ class MedicalDataStructurer:
                 float(m_between.group(2).replace(",", ""))
             )
 
-        m_less = re.search(r"(?:<|≤|up\s*to)\s*=?\s*(\d+(?:,\d{2,3})*(?:\.\d+)?)", range_str, re.IGNORECASE)
+        m_less = re.search(
+            r"(?:<|≤|up\s*to|less\s*than|below|under|desirable\s*<?|optimal\s*<?)\s*=?\s*(\d+(?:,\d{2,3})*(?:\.\d+)?)",
+            range_str,
+            re.IGNORECASE
+        )
         if m_less:
             return None, float(m_less.group(1).replace(",", ""))
 
-        m_greater = re.search(r"(?:>|≥)\s*=?\s*(\d+(?:,\d{2,3})*(?:\.\d+)?)", range_str)
+        m_greater = re.search(
+            r"(?:>|≥|above|greater\s*than|more\s*than)\s*=?\s*(\d+(?:,\d{2,3})*(?:\.\d+)?)",
+            range_str,
+            re.IGNORECASE
+        )
         if m_greater:
             return float(m_greater.group(1).replace(",", "")), None
 

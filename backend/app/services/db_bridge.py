@@ -102,7 +102,10 @@ from backend.app.services.document_service import (
     get_document_pages_data as doc_get_pages_data,
     get_document_status_data as doc_get_status_data,
     qa_document_data as doc_qa_data,
-    recommend_doctors_for_document as doc_recommend_doctors
+    recommend_doctors_for_document as doc_recommend_doctors,
+    list_qa_sessions_data as doc_list_qa_sessions,
+    save_qa_session_data as doc_save_qa_session,
+    delete_qa_session_data as doc_delete_qa_session
 )
 
 from backend.app.services.payment_service import (
@@ -1608,6 +1611,28 @@ if __name__ == "__main__":
             document_id = sys.argv[2]
             patient_id = sys.argv[3] if len(sys.argv) > 3 else None
             res = doc_recommend_doctors(document_id, patient_id)
+            print(json.dumps(res))
+        elif action == "list_qa_sessions":
+            document_id = sys.argv[2]
+            patient_id = sys.argv[3] if len(sys.argv) > 3 else None
+            res = doc_list_qa_sessions(document_id, patient_id)
+            print(json.dumps(res))
+        elif action == "save_qa_session":
+            payload_str = sys.stdin.read()
+            payload = json.loads(payload_str)
+            res = doc_save_qa_session(
+                document_id=payload["document_id"],
+                title=payload.get("title"),
+                messages=payload.get("messages", []),
+                session_id=payload.get("session_id"),
+                patient_id=payload.get("patient_id")
+            )
+            print(json.dumps(res))
+        elif action == "delete_qa_session":
+            document_id = sys.argv[2]
+            session_id = sys.argv[3]
+            patient_id = sys.argv[4] if len(sys.argv) > 4 else None
+            res = doc_delete_qa_session(document_id, session_id, patient_id)
             print(json.dumps(res))
 
         # --- AI SYMPTOM ASSESSMENT & DOCTOR RECOMMENDATION DISPATCHER ---

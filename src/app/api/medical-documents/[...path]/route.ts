@@ -201,6 +201,11 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     return NextResponse.json({ error: "Doctor recommendations unavailable." }, { status: 404 });
   }
 
+  if (subpath.endsWith("/qa/sessions")) {
+    const sessions = callDbBridge<any[]>("list_qa_sessions", [docId, authInfo.patientId]);
+    return NextResponse.json(Array.isArray(sessions) ? sessions : []);
+  }
+
   return NextResponse.json({ error: "Medical document endpoint unavailable." }, { status: 503 });
 }
 
@@ -338,6 +343,23 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       );
     }
 
+    if (subpath.endsWith("/qa/sessions")) {
+      const saved = callDbBridge<any>("save_qa_session", [], {
+        document_id: docId,
+        session_id: body?.session_id || undefined,
+        title: body?.title || undefined,
+        messages: body?.messages || [],
+        patient_id: authInfo.patientId
+      });
+      if (saved && saved.id) {
+        return NextResponse.json(saved);
+      }
+      return NextResponse.json(
+        { error: "Unable to save chat session right now. Please retry.", retryable: true },
+        { status: 503 }
+      );
+    }
+
     if (subpath.endsWith("/qa")) {
       const qa = callDbBridge<any>("qa_patient_doc", [], {
         document_id: docId,
@@ -377,8 +399,38 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
 
   const { path } = await params;
   const docId = path[0];
+  const subpath = path.join("/");
   const authHeader = request.headers.get("authorization") || "";
   const cookieHeader = request.headers.get("cookie") || "";
+
+  if (path.length === 4 && path[1] === "qa" && path[2] === "sessions") {
+    const sessionId = path[3];
+    try {
+      const res = await fetch(
+        `${BACKEND_URL}/medical-documents/${docId}/qa/sessions/${sessionId}?patient_id=${encodeURIComponent(authInfo.patientId)}`,
+        {
+          method: "DELETE",
+          headers: {
+            ...(authHeader ? { Authorization: authHeader } : {}),
+            ...(cookieHeader ? { Cookie: cookieHeader } : {})
+          },
+          signal: AbortSignal.timeout(15000)
+        }
+      );
+      if (res.ok) {
+        return NextResponse.json(await res.json());
+      }
+    } catch {
+      // Fallback to local dbBridge
+    }
+
+    try {
+      const del = callDbBridge("delete_qa_session", [docId, sessionId, authInfo.patientId]);
+      return NextResponse.json(del || { success: true, deleted_id: sessionId });
+    } catch {
+      return NextResponse.json({ error: "Failed to delete saved chat session." }, { status: 500 });
+    }
+  }
 
   try {
     const res = await fetch(`${BACKEND_URL}/medical-documents/${docId}?patient_id=${encodeURIComponent(authInfo.patientId)}`, {

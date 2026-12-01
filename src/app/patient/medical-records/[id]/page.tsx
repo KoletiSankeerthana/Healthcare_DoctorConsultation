@@ -44,7 +44,11 @@ import {
   Video,
   Award,
   AlertCircle,
-  MessageSquare
+  MessageSquare,
+  Plus,
+  Bookmark,
+  History,
+  Trash2
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
@@ -217,6 +221,17 @@ interface QAMessage {
   timestamp: string;
 }
 
+interface SavedChatSession {
+  id: string;
+  document_id: string;
+  title: string;
+  messages: QAMessage[];
+  message_count: number;
+  preview: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
 function FormattedMessage({ text, isUser }: { text: string; isUser: boolean }) {
   if (isUser) {
     return <p className="text-white whitespace-pre-wrap">{text}</p>;
@@ -359,13 +374,13 @@ export default function DocumentDetailPage() {
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [showDetailedNarrative, setShowDetailedNarrative] = useState(true);
 
-  // Conversational Q&A State
+  // Conversational Q&A State & ChatGPT-Style Saved Chat History
   const [qaInput, setQaInput] = useState("");
   const [suggestedFollowups, setSuggestedFollowups] = useState<string[]>([
     "What is my report about?",
-    "What are the insights from my report?",
+    "What is the diagnosis from this report?",
     "Which parameters are abnormal?",
-    "Which specialist should I consult?"
+    "Which doctor can I consult?"
   ]);
   const [qaMessages, setQaMessages] = useState<QAMessage[]>([
     {
@@ -375,6 +390,11 @@ export default function DocumentDetailPage() {
     }
   ]);
   const [isAskingQA, setIsAskingQA] = useState(false);
+  const [savedChats, setSavedChats] = useState<SavedChatSession[]>([]);
+  const [activeChatSessionId, setActiveChatSessionId] = useState<string | null>(null);
+  const [showChatHistory, setShowChatHistory] = useState(true);
+  const [isSavingChat, setIsSavingChat] = useState(false);
+  const [chatSaveNotice, setChatSaveNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (id) {
@@ -382,6 +402,7 @@ export default function DocumentDetailPage() {
       loadPagesData();
       loadRecommendedDoctors();
       loadAnalysis("en");
+      loadSavedChats();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
@@ -573,6 +594,143 @@ export default function DocumentDetailPage() {
 
   const handleDownloadRawText = () => {
     window.open(`/api/medical-documents/${id}/text`, "_blank");
+  };
+
+  const syncLocalChats = (sessions: SavedChatSession[]) => {
+    try {
+      if (typeof window !== "undefined" && id) {
+        window.localStorage.setItem(`healvia_saved_chats_${id}`, JSON.stringify(sessions));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  const loadSavedChats = async () => {
+    if (!id) return;
+    let localFallback: SavedChatSession[] = [];
+    try {
+      if (typeof window !== "undefined") {
+        const cached = window.localStorage.getItem(`healvia_saved_chats_${id}`);
+        if (cached) localFallback = JSON.parse(cached);
+      }
+    } catch {
+      localFallback = [];
+    }
+
+    try {
+      const res = await fetch(`/api/medical-documents/${id}/qa/sessions`);
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data) && data.length > 0) {
+          setSavedChats(data);
+          syncLocalChats(data);
+          return;
+        }
+      }
+    } catch {
+      // fall through to local cache
+    }
+    if (localFallback.length > 0) {
+      setSavedChats(localFallback);
+    }
+  };
+
+  const handleSaveCurrentChat = async () => {
+    if (!id || isSavingChat) return;
+    const hasUserTurn = qaMessages.some((m) => m.sender === "user");
+    if (!hasUserTurn) {
+      setChatSaveNotice("Ask at least one question before saving this chat.");
+      setTimeout(() => setChatSaveNotice(null), 2500);
+      return;
+    }
+    setIsSavingChat(true);
+    const firstUserText = qaMessages.find((m) => m.sender === "user")?.text?.trim() || "Report Consultation";
+    const autoTitle = firstUserText.length > 52 ? `${firstUserText.slice(0, 52)}...` : firstUserText;
+
+    try {
+      const res = await fetch(`/api/medical-documents/${id}/qa/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: activeChatSessionId || undefined,
+          title: autoTitle,
+          messages: qaMessages
+        })
+      });
+      if (res.ok) {
+        const saved: SavedChatSession = await res.json();
+        setActiveChatSessionId(saved.id);
+        setSavedChats((prev) => {
+          const filtered = prev.filter((c) => c.id !== saved.id);
+          const next = [saved, ...filtered];
+          syncLocalChats(next);
+          return next;
+        });
+        setChatSaveNotice("Saved to chat history");
+        setTimeout(() => setChatSaveNotice(null), 2500);
+        return;
+      }
+    } catch {
+      // Fallback to localStorage if backend temporarily unavailable
+    } finally {
+      setIsSavingChat(false);
+    }
+
+    const fallbackSession: SavedChatSession = {
+      id: activeChatSessionId || `chat_${Date.now()}`,
+      document_id: id,
+      title: autoTitle,
+      messages: qaMessages,
+      message_count: qaMessages.length,
+      preview: firstUserText,
+      updated_at: new Date().toISOString()
+    };
+    setActiveChatSessionId(fallbackSession.id);
+    setSavedChats((prev) => {
+      const filtered = prev.filter((c) => c.id !== fallbackSession.id);
+      const next = [fallbackSession, ...filtered];
+      syncLocalChats(next);
+      return next;
+    });
+    setChatSaveNotice("Saved to local chat history");
+    setTimeout(() => setChatSaveNotice(null), 2500);
+  };
+
+  const handleStartNewChat = () => {
+    setActiveChatSessionId(null);
+    setQaMessages([
+      {
+        sender: "ai",
+        text: "Hello! Started a fresh conversation for this report. Ask anything about your results, diagnosis, medical terms, or recommended doctors.",
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      }
+    ]);
+  };
+
+  const handleLoadSavedChat = (session: SavedChatSession) => {
+    setActiveChatSessionId(session.id);
+    if (Array.isArray(session.messages) && session.messages.length > 0) {
+      setQaMessages(session.messages);
+    }
+  };
+
+  const handleDeleteSavedChat = async (sessionId: string) => {
+    setSavedChats((prev) => {
+      const next = prev.filter((c) => c.id !== sessionId);
+      syncLocalChats(next);
+      return next;
+    });
+    if (activeChatSessionId === sessionId) {
+      setActiveChatSessionId(null);
+    }
+    try {
+      await fetch(`/api/medical-documents/${id}/qa/sessions/${sessionId}`, {
+        method: "DELETE"
+      });
+    } catch {
+      // ignore if local-only
+    }
   };
 
   const handleSendQA = async (questionText?: string) => {
@@ -1667,111 +1825,217 @@ export default function DocumentDetailPage() {
               </div>
             )}
 
-            {/* TAB 2: INTERACTIVE CONVERSATIONAL Q&A */}
+            {/* TAB 2: INTERACTIVE CONVERSATIONAL Q&A + CHATGPT-STYLE CHAT HISTORY */}
             {activeTab === "qa" && (
               <div className="bg-white rounded-3xl border border-[#DCE6EF] shadow-subtle p-6 space-y-4">
-                <div className="border-b border-[#DCE6EF] pb-3 flex items-center justify-between">
+                <div className="border-b border-[#DCE6EF] pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h3 className="text-base font-serif text-[#163B63] flex items-center gap-2">
                       <HelpCircle className="w-4 h-4 text-[#258FE5]" />
-                      Report Q&A Assistant
+                      Report Q&amp;A Assistant
                     </h3>
                     <p className="text-xs text-[#64748B]">
-                      Ask any question about your report results, biomarkers, or diagnosis.
+                      Ask any question about your report results, diagnosis, parameters, or specialist guidance.
                     </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setShowChatHistory(!showChatHistory)}
+                      leftIcon={<History className="w-3.5 h-3.5 text-[#258FE5]" />}
+                      className="text-xs h-8"
+                    >
+                      History ({savedChats.length})
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={handleStartNewChat}
+                      leftIcon={<Plus className="w-3.5 h-3.5 text-[#258FE5]" />}
+                      className="text-xs h-8"
+                    >
+                      New Chat
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={handleSaveCurrentChat}
+                      disabled={isSavingChat}
+                      leftIcon={<Bookmark className="w-3.5 h-3.5" />}
+                      className="text-xs h-8 bg-[#258FE5] hover:bg-[#1D78C4]"
+                    >
+                      {isSavingChat ? "Saving..." : activeChatSessionId ? "Update Saved Chat" : "Save Chat"}
+                    </Button>
                   </div>
                 </div>
 
-                {/* Dynamic Quick Prompt Suggestions */}
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <span className="text-[11px] text-[#64748B]">Suggested queries:</span>
-                  {suggestedFollowups.map((chip, idx) => (
-                    <button
-                      key={idx}
-                      onClick={() => handleSendQA(chip)}
-                      className="px-2.5 py-1 rounded-full bg-[#F5F9FC] hover:bg-[#EAF5FC] text-[#258FE5] border border-[#DCE6EF] text-[11px] font-medium transition-all"
-                    >
-                      {chip}
-                    </button>
-                  ))}
-                </div>
+                {chatSaveNotice && (
+                  <div className="px-3.5 py-2 rounded-xl bg-[#EAF5FC] border border-[#20B8AD]/40 text-xs text-[#163B63] flex items-center gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[#20B8AD]" />
+                    <span>{chatSaveNotice}</span>
+                  </div>
+                )}
 
-                {/* Chat Messages Container with Multi-turn Provenance */}
-                <div className="space-y-3.5 min-h-[300px] max-h-[460px] overflow-y-auto p-4 bg-[#FFFFFF] rounded-2xl border border-[#DCE6EF]">
-                  {qaMessages.map((msg, i) => (
-                    <div
-                      key={i}
-                      className={`flex flex-col ${
-                        msg.sender === "user" ? "items-end" : "items-start"
-                      }`}
-                    >
-                      <div
-                        className={`max-w-[88%] p-3.5 rounded-2xl text-xs leading-relaxed ${
-                          msg.sender === "user"
-                            ? "bg-[#258FE5] text-white rounded-br-none"
-                            : "bg-white text-[#0F172A] border border-[#DCE6EF] rounded-bl-none shadow-xs"
-                        }`}
-                      >
-                        {msg.sender === "ai" && (
-                          <div className="flex items-center gap-1.5 mb-2 pb-1.5 border-b border-[#DCE6EF]/60 text-[11px] text-[#258FE5] font-medium">
-                            <Sparkles className="w-3.5 h-3.5 text-[#258FE5]" />
-                            <span className="font-semibold text-[#163B63]">Medical Assistant</span>
-                          </div>
-                        )}
-                        <FormattedMessage text={msg.text} isUser={msg.sender === "user"} />
-                        {msg.citations && msg.citations.length > 0 && (
-                          <div className="mt-2.5 pt-2 border-t border-[#DCE6EF] text-[10px] space-y-1">
-                            <span className="font-semibold text-[#258FE5] block">
-                              Source Citations:
-                            </span>
-                            {msg.citations.map((c, cIdx) => (
+                <div className={`grid gap-4 ${showChatHistory ? "grid-cols-1 md:grid-cols-12" : "grid-cols-1"}`}>
+                  {/* ChatGPT-Style Saved Chat History Sidebar */}
+                  {showChatHistory && (
+                    <aside className="md:col-span-4 rounded-2xl bg-[#F5F9FC] border border-[#DCE6EF] p-3 flex flex-col space-y-2.5 max-h-[520px]">
+                      <div className="flex items-center justify-between px-1">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#163B63]">
+                          Saved Chats
+                        </span>
+                        <span className="text-[10px] text-[#64748B]">
+                          {savedChats.length} saved
+                        </span>
+                      </div>
+
+                      {savedChats.length === 0 ? (
+                        <div className="text-[11px] text-[#64748B] bg-white/80 rounded-xl p-3 border border-dashed border-[#DCE6EF] text-center">
+                          No saved chats yet. Ask a question and click <strong>Save Chat</strong> to keep it in your history.
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5 overflow-y-auto pr-0.5">
+                          {savedChats.map((chat) => {
+                            const isActive = activeChatSessionId === chat.id;
+                            return (
                               <div
-                                key={cIdx}
-                                className="font-mono bg-[#F5F9FC] p-1.5 rounded text-[#64748B] flex items-center justify-between"
+                                key={chat.id}
+                                className={`group flex items-start justify-between gap-2 p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                                  isActive
+                                    ? "bg-white border-[#258FE5] shadow-2xs"
+                                    : "bg-white/70 border-[#DCE6EF] hover:bg-white hover:border-[#258FE5]/50"
+                                }`}
+                                onClick={() => handleLoadSavedChat(chat)}
                               >
-                                <span>Page {c.page_number}: &quot;{c.text_snippet}&quot;</span>
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  <div className="text-xs font-semibold text-[#163B63] truncate">
+                                    {chat.title}
+                                  </div>
+                                  <div className="text-[10px] text-[#64748B] flex items-center gap-1.5">
+                                    <span>{chat.message_count} msgs</span>
+                                    {chat.updated_at && (
+                                      <>
+                                        <span>•</span>
+                                        <span>{new Date(chat.updated_at).toLocaleDateString()}</span>
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
                                 <button
-                                  onClick={() => setCurrentPage(c.page_number)}
-                                  className="text-[9px] text-[#258FE5] font-bold hover:underline ml-2"
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDeleteSavedChat(chat.id);
+                                  }}
+                                  className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+                                  title="Delete saved chat"
                                 >
-                                  View Page
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                      <span className="text-[9px] text-[#64748B] mt-1 px-1">{msg.timestamp}</span>
-                    </div>
-                  ))}
-                  {isAskingQA && (
-                    <div className="flex items-center gap-2 text-xs text-[#64748B] bg-white p-3 rounded-2xl border border-[#DCE6EF] w-fit">
-                      <div className="w-3.5 h-3.5 border-2 border-[#258FE5] border-t-transparent rounded-full animate-spin" />
-                      <span>Searching report...</span>
-                    </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </aside>
                   )}
-                </div>
 
-                {/* Natural Question Input Box */}
-                <div className="flex items-center gap-2 pt-1">
-                  <input
-                    type="text"
-                    value={qaInput}
-                    onChange={(e) => setQaInput(e.target.value)}
-                    onKeyDown={(e) => e.key === "Enter" && !isAskingQA && handleSendQA()}
-                    placeholder="Ask anything about your report (e.g. 'What is abnormal?', 'Why is that high?', 'Which doctor should I see?')..."
-                    className="flex-1 px-4 py-2.5 rounded-xl bg-[#F5F9FC] border border-[#DCE6EF] text-xs text-[#0F172A] focus:outline-none focus:ring-1 focus:ring-[#258FE5]"
-                  />
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => handleSendQA()}
-                    disabled={isAskingQA || !qaInput.trim()}
-                    leftIcon={<Send className="w-3.5 h-3.5" />}
-                    className="bg-[#258FE5] hover:bg-[#1D78C4] text-xs h-9"
-                  >
-                    Ask
-                  </Button>
+                  {/* Active Chat Thread */}
+                  <div className={`${showChatHistory ? "md:col-span-8" : ""} space-y-3`}>
+                    {/* Dynamic Quick Prompt Suggestions */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="text-[11px] text-[#64748B]">Suggested queries:</span>
+                      {suggestedFollowups.map((chip, idx) => (
+                        <button
+                          key={idx}
+                          onClick={() => handleSendQA(chip)}
+                          className="px-2.5 py-1 rounded-full bg-[#F5F9FC] hover:bg-[#EAF5FC] text-[#258FE5] border border-[#DCE6EF] text-[11px] font-medium transition-all"
+                        >
+                          {chip}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Chat Messages Container with Multi-turn Provenance */}
+                    <div className="space-y-3.5 min-h-[300px] max-h-[440px] overflow-y-auto p-4 bg-[#FFFFFF] rounded-2xl border border-[#DCE6EF]">
+                      {qaMessages.map((msg, i) => (
+                        <div
+                          key={i}
+                          className={`flex flex-col ${
+                            msg.sender === "user" ? "items-end" : "items-start"
+                          }`}
+                        >
+                          <div
+                            className={`max-w-[92%] p-3.5 rounded-2xl text-xs leading-relaxed ${
+                              msg.sender === "user"
+                                ? "bg-[#258FE5] text-white rounded-br-none"
+                                : "bg-white text-[#0F172A] border border-[#DCE6EF] rounded-bl-none shadow-xs"
+                            }`}
+                          >
+                            {msg.sender === "ai" && (
+                              <div className="flex items-center gap-1.5 mb-2 pb-1.5 border-b border-[#DCE6EF]/60 text-[11px] text-[#258FE5] font-medium">
+                                <Sparkles className="w-3.5 h-3.5 text-[#258FE5]" />
+                                <span className="font-semibold text-[#163B63]">Medical Assistant</span>
+                              </div>
+                            )}
+                            <FormattedMessage text={msg.text} isUser={msg.sender === "user"} />
+                            {msg.citations && msg.citations.length > 0 && (
+                              <div className="mt-2.5 pt-2 border-t border-[#DCE6EF] text-[10px] space-y-1">
+                                <span className="font-semibold text-[#258FE5] block">
+                                  Source Citations:
+                                </span>
+                                {msg.citations.map((c, cIdx) => (
+                                  <div
+                                    key={cIdx}
+                                    className="font-mono bg-[#F5F9FC] p-1.5 rounded text-[#64748B] flex items-center justify-between"
+                                  >
+                                    <span>Page {c.page_number}: &quot;{c.text_snippet}&quot;</span>
+                                    <button
+                                      onClick={() => setCurrentPage(c.page_number)}
+                                      className="text-[9px] text-[#258FE5] font-bold hover:underline ml-2 shrink-0"
+                                    >
+                                      View Page
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          <span className="text-[9px] text-[#64748B] mt-1 px-1">{msg.timestamp}</span>
+                        </div>
+                      ))}
+                      {isAskingQA && (
+                        <div className="flex items-center gap-2 text-xs text-[#64748B] bg-white p-3 rounded-2xl border border-[#DCE6EF] w-fit">
+                          <div className="w-3.5 h-3.5 border-2 border-[#258FE5] border-t-transparent rounded-full animate-spin" />
+                          <span>Searching report...</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Natural Question Input Box */}
+                    <div className="flex items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={qaInput}
+                        onChange={(e) => setQaInput(e.target.value)}
+                        onKeyDown={(e) => e.key === "Enter" && !isAskingQA && handleSendQA()}
+                        placeholder="Ask anything about your report (e.g. 'What is the diagnosis?', 'What does lipid profile mean?', 'Which doctor should I consult?')..."
+                        className="flex-1 px-4 py-2.5 rounded-xl bg-[#F5F9FC] border border-[#DCE6EF] text-xs text-[#0F172A] focus:outline-none focus:ring-1 focus:ring-[#258FE5]"
+                      />
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => handleSendQA()}
+                        disabled={isAskingQA || !qaInput.trim()}
+                        leftIcon={<Send className="w-3.5 h-3.5" />}
+                        className="bg-[#258FE5] hover:bg-[#1D78C4] text-xs h-9"
+                      >
+                        Ask
+                      </Button>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}

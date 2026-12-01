@@ -40,6 +40,7 @@ try:
         AnalysisSection,
         ExtractionVerification,
         DocumentQAMessage,
+        DocumentChatSession,
         DoctorProfile
     )
     from backend.app.schemas.document import (
@@ -59,6 +60,8 @@ try:
         ExtractionVerificationSchema,
         DocumentQARequest,
         DocumentQAResponse,
+        DocumentChatSessionCreateRequest,
+        DocumentChatSessionSchema,
         RadiologyReportSchema,
         DischargeSummarySchema,
         RecommendedDoctorSchema,
@@ -91,6 +94,7 @@ except ImportError:
         AnalysisSection,
         ExtractionVerification,
         DocumentQAMessage,
+        DocumentChatSession,
         DoctorProfile
     )
     from app.schemas.document import (
@@ -110,6 +114,8 @@ except ImportError:
         ExtractionVerificationSchema,
         DocumentQARequest,
         DocumentQAResponse,
+        DocumentChatSessionCreateRequest,
+        DocumentChatSessionSchema,
         RadiologyReportSchema,
         DischargeSummarySchema,
         RecommendedDoctorSchema,
@@ -995,6 +1001,116 @@ def get_qa_history(document_id: str, db: Session = Depends(get_db)):
         }
         for m in messages
     ]
+
+
+@router.get("/{document_id}/qa/sessions", response_model=List[DocumentChatSessionSchema])
+def list_saved_chat_sessions(
+    document_id: str,
+    patient_id: str = Query(DEFAULT_PATIENT_ID),
+    db: Session = Depends(get_db)
+):
+    """List saved ChatGPT-style Q&A chat sessions for this document."""
+    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id, MedicalDocument.is_deleted == False).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Medical document not found.")
+
+    DocumentChatSession.__table__.create(bind=db.get_bind(), checkfirst=True)
+    sessions = (
+        db.query(DocumentChatSession)
+        .filter(DocumentChatSession.document_id == document_id)
+        .order_by(DocumentChatSession.updated_at.desc())
+        .all()
+    )
+    result = []
+    for s in sessions:
+        msgs = s.messages_json or []
+        first_user = next((m.get("text", "") for m in msgs if m.get("sender") == "user"), "")
+        result.append(DocumentChatSessionSchema(
+            id=s.id,
+            document_id=s.document_id,
+            title=s.title,
+            messages=msgs,
+            message_count=s.message_count or len(msgs),
+            preview=first_user[:100] if first_user else "Saved medical consultation chat",
+            created_at=s.created_at,
+            updated_at=s.updated_at,
+        ))
+    return result
+
+
+@router.post("/{document_id}/qa/sessions", response_model=DocumentChatSessionSchema)
+def save_chat_session(
+    document_id: str,
+    payload: DocumentChatSessionCreateRequest,
+    patient_id: str = Query(DEFAULT_PATIENT_ID),
+    db: Session = Depends(get_db)
+):
+    """Save or update a Q&A conversation session (ChatGPT-style chat history)."""
+    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id, MedicalDocument.is_deleted == False).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Medical document not found.")
+
+    DocumentChatSession.__table__.create(bind=db.get_bind(), checkfirst=True)
+    msgs = payload.messages or []
+    first_user_msg = next((m.get("text", "").strip() for m in msgs if m.get("sender") == "user" and m.get("text")), "")
+    auto_title = (first_user_msg[:56] + ("..." if len(first_user_msg) > 56 else "")) if first_user_msg else f"{doc.title[:40]} Chat"
+    clean_title = (payload.title or "").strip() or auto_title
+
+    session_row = None
+    if payload.session_id:
+        session_row = db.query(DocumentChatSession).filter(
+            DocumentChatSession.id == payload.session_id,
+            DocumentChatSession.document_id == document_id
+        ).first()
+
+    if session_row:
+        session_row.title = clean_title
+        session_row.messages_json = msgs
+        session_row.message_count = len(msgs)
+        session_row.updated_at = datetime.utcnow()
+    else:
+        session_row = DocumentChatSession(
+            id=str(uuid.uuid4()),
+            document_id=document_id,
+            patient_id=patient_id or doc.patient_id,
+            title=clean_title,
+            messages_json=msgs,
+            message_count=len(msgs),
+        )
+        db.add(session_row)
+
+    db.commit()
+    db.refresh(session_row)
+    return DocumentChatSessionSchema(
+        id=session_row.id,
+        document_id=session_row.document_id,
+        title=session_row.title,
+        messages=session_row.messages_json or [],
+        message_count=session_row.message_count or 0,
+        preview=first_user_msg[:100] if first_user_msg else "Saved chat",
+        created_at=session_row.created_at,
+        updated_at=session_row.updated_at,
+    )
+
+
+@router.delete("/{document_id}/qa/sessions/{session_id}")
+def delete_saved_chat_session(
+    document_id: str,
+    session_id: str,
+    patient_id: str = Query(DEFAULT_PATIENT_ID),
+    db: Session = Depends(get_db)
+):
+    """Delete a saved Q&A chat session."""
+    DocumentChatSession.__table__.create(bind=db.get_bind(), checkfirst=True)
+    row = db.query(DocumentChatSession).filter(
+        DocumentChatSession.id == session_id,
+        DocumentChatSession.document_id == document_id
+    ).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Saved chat session not found.")
+    db.delete(row)
+    db.commit()
+    return {"success": True, "deleted_id": session_id}
 
 
 @router.get("/{document_id}/recommended-doctors", response_model=DoctorRecommendationResponse)

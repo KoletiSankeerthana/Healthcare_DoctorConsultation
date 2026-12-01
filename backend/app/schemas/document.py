@@ -339,6 +339,23 @@ class DocumentQAResponse(BaseModel):
     recommended_specialties: Optional[List[str]] = []
 
 
+class DocumentChatSessionCreateRequest(BaseModel):
+    session_id: Optional[str] = None
+    title: Optional[str] = None
+    messages: List[Dict[str, Any]] = []
+
+
+class DocumentChatSessionSchema(BaseModel):
+    id: str
+    document_id: str
+    title: str
+    messages: List[Dict[str, Any]] = []
+    message_count: int = 0
+    preview: str = ""
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+
 # --- Intelligent Doctor Recommendation Schemas ---
 
 class RecommendedDoctorSchema(BaseModel):

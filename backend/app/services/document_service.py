@@ -569,6 +569,66 @@ def recommend_doctors_for_document(document_id: str, patient_id: Optional[str] =
         db.close()
 
 
+def list_qa_sessions_data(document_id: str, patient_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Lists saved Q&A chat sessions for a document."""
+    db = SessionLocal()
+    try:
+        try:
+            from backend.app.api.v1.medical_documents import list_saved_chat_sessions
+        except ImportError:
+            from app.api.v1.medical_documents import list_saved_chat_sessions
+        q = db.query(MedicalDocument).filter_by(id=document_id, is_deleted=False)
+        if patient_id:
+            q = q.filter_by(patient_id=patient_id)
+        if not q.first():
+            return []
+        sessions = list_saved_chat_sessions(document_id=document_id, patient_id=patient_id or "pat-101", db=db)
+        return [s.model_dump(mode="json") for s in sessions]
+    finally:
+        db.close()
+
+
+def save_qa_session_data(
+    document_id: str,
+    title: Optional[str],
+    messages: List[Dict[str, Any]],
+    session_id: Optional[str] = None,
+    patient_id: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    """Creates or updates a saved ChatGPT-style chat thread."""
+    db = SessionLocal()
+    try:
+        try:
+            from backend.app.api.v1.medical_documents import save_chat_session
+            from backend.app.schemas.document import DocumentChatSessionCreateRequest
+        except ImportError:
+            from app.api.v1.medical_documents import save_chat_session
+            from app.schemas.document import DocumentChatSessionCreateRequest
+        q = db.query(MedicalDocument).filter_by(id=document_id, is_deleted=False)
+        if patient_id:
+            q = q.filter_by(patient_id=patient_id)
+        if not q.first():
+            return None
+        req = DocumentChatSessionCreateRequest(session_id=session_id, title=title, messages=messages or [])
+        saved = save_chat_session(document_id=document_id, payload=req, patient_id=patient_id or "pat-101", db=db)
+        return saved.model_dump(mode="json")
+    finally:
+        db.close()
+
+
+def delete_qa_session_data(document_id: str, session_id: str, patient_id: Optional[str] = None) -> Dict[str, Any]:
+    """Deletes a saved Q&A chat session."""
+    db = SessionLocal()
+    try:
+        try:
+            from backend.app.api.v1.medical_documents import delete_saved_chat_session
+        except ImportError:
+            from app.api.v1.medical_documents import delete_saved_chat_session
+        return delete_saved_chat_session(document_id=document_id, session_id=session_id, patient_id=patient_id or "pat-101", db=db)
+    finally:
+        db.close()
+
+
 def delete_patient_document(document_id: str, patient_id: Optional[str] = None) -> Dict[str, Any]:
     """Soft-deletes a medical document, verifying patient ownership."""
     db = SessionLocal()

@@ -83,7 +83,7 @@ export default function MedicalRecordsOverviewPage() {
   const fetchDocuments = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/medical-documents");
+      const res = await fetch("/api/medical-documents", { cache: "no-store" });
       if (res.ok) {
         const data = await res.json();
         setDocuments(data);
@@ -449,9 +449,13 @@ export default function MedicalRecordsOverviewPage() {
       <UploadDocumentDialog
         isOpen={isUploadModalOpen}
         onClose={() => setIsUploadModalOpen(false)}
-        onSuccess={() => {
+        onSuccess={(firstDocId, allDocIds) => {
           setIsUploadModalOpen(false);
           fetchDocuments();
+          if (firstDocId) {
+            const batchParam = allDocIds.length > 1 ? `?batch=${allDocIds.join(",")}` : "";
+            router.push(`/patient/medical-records/${firstDocId}${batchParam}`);
+          }
         }}
       />
 

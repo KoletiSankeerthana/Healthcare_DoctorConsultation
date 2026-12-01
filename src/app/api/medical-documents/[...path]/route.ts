@@ -4,7 +4,18 @@ import { callDbBridge } from "@/lib/dbBridge";
 import { getAuthenticatedUser } from "@/lib/server-auth";
 import { getBackendApiUrl } from "@/lib/backendUrl";
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
 const BACKEND_URL = getBackendApiUrl();
+const IS_REMOTE_BACKEND = !BACKEND_URL.includes("127.0.0.1") && !BACKEND_URL.includes("localhost");
+
+function jsonNoStore(body: any, status: number = 200) {
+  return NextResponse.json(body, {
+    status,
+    headers: { "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0" }
+  });
+}
 
 function getAuthenticatedPatient(request: NextRequest): { patientId: string; userId: string | null } | null {
   const user = getAuthenticatedUser(request);
@@ -136,11 +147,11 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 
     if (res.ok) {
       const data = await res.json();
-      return NextResponse.json(data);
+      return jsonNoStore(data);
     }
     if (res.status === 404) {
       const errBody = await res.json().catch(() => ({ detail: "Document not found." }));
-      return NextResponse.json({ error: errBody.detail || "Document not found." }, { status: 404 });
+      return jsonNoStore({ error: errBody.detail || "Document not found." }, 404);
     }
   } catch {
     // FastAPI unreachable/timed out -> fallback to local SQLite dbBridge
@@ -152,9 +163,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const search = request.nextUrl.searchParams.get("search") || "";
     const dbDocs = callDbBridge<any[]>("list_patient_docs", [authInfo.patientId, category, search]);
     if (Array.isArray(dbDocs)) {
-      return NextResponse.json(dbDocs);
+      return jsonNoStore(dbDocs);
     }
-    return NextResponse.json({ error: "Unable to load patient medical documents." }, { status: 503 });
+    return jsonNoStore({ error: "Unable to load patient medical documents." }, 503);
   }
 
   if (path.length === 1 && !subpath.includes("/")) {
@@ -235,30 +246,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         formData.append("patient_id", authInfo.patientId);
       }
 
-      try {
-        const res = await fetch(targetUrl, {
-          method: "POST",
-          headers: {
-            ...(authHeader ? { Authorization: authHeader } : {}),
-            ...(cookieHeader ? { Cookie: cookieHeader } : {})
-          },
-          body: formData,
-          signal: AbortSignal.timeout(60000)
-        });
-        if (res.ok) {
-          return NextResponse.json(await res.json());
-        }
-        if (res.status >= 400 && res.status < 500) {
-          const errJson = await res.json().catch(() => ({}));
-          return NextResponse.json(
-            { error: errJson.detail || errJson.error || "Upload failed." },
-            { status: res.status }
-          );
-        }
-      } catch {
-        // FastAPI unavailable - proceed to local dbBridge pipeline
-      }
-
       const files: File[] = [];
       const formFiles = formData.getAll("files");
       const formSingleFiles = formData.getAll("file");
@@ -268,23 +255,85 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         }
       }
 
-      if (files.length > 0) {
+      const category = (formData.get("category") as string) || undefined;
+      const title = (formData.get("title") as string) || undefined;
+      const facility = (formData.get("facility") as string) || undefined;
+
+      // Buffer files once so retries or local fallback can reuse clean multipart payloads
+      const bufferedFiles = await Promise.all(
+        files.map(async (file) => ({
+          name: file.name,
+          type: file.type || "application/octet-stream",
+          buffer: Buffer.from(await file.arrayBuffer())
+        }))
+      );
+
+      let lastRemoteError: { status: number; message: string } | null = null;
+      const maxAttempts = IS_REMOTE_BACKEND ? 2 : 1;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          const forwardForm = new FormData();
+          forwardForm.append("patient_id", authInfo.patientId);
+          if (category) forwardForm.append("category", category);
+          if (title) forwardForm.append("title", title);
+          if (facility) forwardForm.append("facility", facility);
+          for (const bf of bufferedFiles) {
+            forwardForm.append("files", new Blob([bf.buffer], { type: bf.type }), bf.name);
+          }
+
+          const res = await fetch(targetUrl, {
+            method: "POST",
+            headers: {
+              ...(authHeader ? { Authorization: authHeader } : {}),
+              ...(cookieHeader ? { Cookie: cookieHeader } : {})
+            },
+            body: forwardForm,
+            signal: AbortSignal.timeout(55000)
+          });
+
+          if (res.ok) {
+            return jsonNoStore(await res.json());
+          }
+
+          const errJson = await res.json().catch(() => ({}));
+          const errMessage = errJson.detail || errJson.error || `Upload server returned status ${res.status}`;
+          lastRemoteError = { status: res.status, message: errMessage };
+
+          if (res.status >= 400 && res.status < 500) {
+            return jsonNoStore({ error: errMessage }, res.status);
+          }
+
+          // Transient 502/503/504 (Render cold-start or deploy restart): brief wait and retry
+          if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 2500));
+            continue;
+          }
+          break;
+        } catch (err: any) {
+          lastRemoteError = {
+            status: 503,
+            message: err?.name === "TimeoutError"
+              ? "Document upload timed out while waking up the analysis server. Please retry."
+              : (err?.message || "Unable to reach document analysis server.")
+          };
+          if (IS_REMOTE_BACKEND && attempt < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 2000));
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (!IS_REMOTE_BACKEND && bufferedFiles.length > 0) {
         const savedDocs = [];
-        const category = (formData.get("category") as string) || undefined;
-        const title = (formData.get("title") as string) || undefined;
-        const facility = (formData.get("facility") as string) || undefined;
-
-        for (const file of files) {
-          const arrayBuffer = await file.arrayBuffer();
-          const buffer = Buffer.from(arrayBuffer);
-          const fileBase64 = buffer.toString("base64");
-
+        for (const bf of bufferedFiles) {
           const savedDoc = callDbBridge("upload_patient_doc", [], {
             patient_id: authInfo.patientId,
-            filename: file.name,
-            file_base64: fileBase64,
+            filename: bf.name,
+            file_base64: bf.buffer.toString("base64"),
             category,
-            title: files.length === 1 ? title : file.name.replace(/\.[^/.]+$/, "").replace(/_/g, " "),
+            title: bufferedFiles.length === 1 ? title : bf.name.replace(/\.[^/.]+$/, "").replace(/_/g, " "),
             user_id: authInfo.userId,
             facility
           });
@@ -295,13 +344,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         }
 
         if (savedDocs.length > 0) {
-          return NextResponse.json(savedDocs);
+          return jsonNoStore(savedDocs);
         }
       }
 
-      return NextResponse.json(
-        { error: "Failed to upload or analyze the document. Please try again.", retryable: true },
-        { status: 500 }
+      return jsonNoStore(
+        {
+          error: lastRemoteError?.message || "Failed to upload or analyze the document. Please try again.",
+          retryable: true
+        },
+        lastRemoteError?.status || 503
       );
     }
 

@@ -272,7 +272,10 @@ export default function DocumentUploadPage() {
               ref={fileInputRef}
               multiple
               className="hidden"
-              onChange={(e) => handleFiles(e.target.files)}
+              onChange={(e) => {
+                handleFiles(e.target.files);
+                e.target.value = "";
+              }}
               accept=".pdf,.doc,.docx,.txt,.rtf,.jpg,.jpeg,.png,.webp,.tiff,.bmp,.xls,.xlsx,.csv,.dcm,.dicom"
             />
             <div className="w-14 h-14 rounded-2xl bg-[#EAF5FC] text-[#258FE5] flex items-center justify-center mx-auto mb-4 border border-[#20B8AD]/30">

@@ -529,7 +529,7 @@ async def upload_documents(
 
     uploaded_docs: List[MedicalDocument] = []
 
-    for file in files:
+    for idx, file in enumerate(files):
         file_bytes = await file.read()
         storage_meta = StorageService.save_uploaded_file(
             file_bytes=file_bytes,
@@ -564,11 +564,14 @@ async def upload_documents(
         db.add(job)
         db.commit()
 
-        # Run extraction, structuring, and AI analysis immediately so results are
-        # persisted and ready when the user navigates to the document workspace.
-        try:
-            process_document_pipeline(doc.id)
-        except Exception as pipe_err:
+        # Run extraction, structuring, and AI analysis inline for the primary document
+        # and background extra files in multi-file batches to prevent gateway timeouts.
+        if idx == 0:
+            try:
+                process_document_pipeline(doc.id)
+            except Exception:
+                background_tasks.add_task(process_document_pipeline, doc.id)
+        else:
             background_tasks.add_task(process_document_pipeline, doc.id)
         db.refresh(doc)
         uploaded_docs.append(doc)

@@ -177,7 +177,9 @@ export function UploadDocumentDialog({
         prev.map((f) => ({ ...f, status: "success", progress: 100 }))
       );
 
-      // Close modal
+      // Clear selected queue and close modal
+      setFileList([]);
+      setUploadError(null);
       onClose();
 
       // Trigger callback or immediately auto-navigate to the newly uploaded document!
@@ -269,7 +271,10 @@ export function UploadDocumentDialog({
             ref={fileInputRef}
             multiple
             className="hidden"
-            onChange={(e) => handleFiles(e.target.files)}
+            onChange={(e) => {
+              handleFiles(e.target.files);
+              e.target.value = "";
+            }}
             accept=".pdf,.doc,.docx,.txt,.rtf,.jpg,.jpeg,.png,.webp,.tiff,.bmp,.xls,.xlsx,.csv,.dcm,.dicom"
           />
           <div className="w-12 h-12 rounded-xl bg-[#EAF5FC] text-[#258FE5] flex items-center justify-center mx-auto mb-3 border border-[#20B8AD]/30 shadow-xs">

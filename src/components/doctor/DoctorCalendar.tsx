@@ -170,9 +170,19 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
         setAvailabilities(data.availabilities || []);
         setBlockedPeriods(data.blocked_periods || []);
         setAppointments(data.appointments || []);
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        setFeedback({
+          type: "error",
+          text: errData.error || `Unable to load saved availability (HTTP ${res.status}). Please refresh or log in again.`
+        });
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error("[DoctorCalendar] Error loading data:", err);
+      setFeedback({
+        type: "error",
+        text: err?.message || "Network error while loading your saved availability calendar."
+      });
     } finally {
       setLoading(false);
     }

@@ -1,8 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/pythonBridge";
-import { requireAuth } from "@/lib/server-auth";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
 import { sendAppointmentConfirmationEmails } from "@/lib/emailService";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import {
+  fetchBackendWithRetry,
+  getBackendApiUrl,
+  isRemoteBackendUrl
+} from "@/lib/backendUrl";
+
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate"
+};
 
 export async function GET(request: NextRequest) {
   const { user, error } = await requireAuth(request);
@@ -23,6 +33,7 @@ export async function GET(request: NextRequest) {
   }
 
   const backendUrl = getBackendApiUrl();
+  const authHeader = getBackendAuthorizationHeader(request, user);
 
   // 1. Try FastAPI backend over HTTP (Production on Vercel)
   try {
@@ -35,22 +46,27 @@ export async function GET(request: NextRequest) {
       params.set("patient_id", effectivePatientId);
     }
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
-    const apiRes = await fetch(`${backendUrl}/appointments?${params.toString()}`, {
-      headers: {
-        Authorization: request.headers.get("authorization") || ""
-      },
-      signal: controller.signal
+    const apiRes = await fetchBackendWithRetry(`${backendUrl}/appointments?${params.toString()}`, {
+      headers: authHeader ? { Authorization: authHeader } : {},
+      timeoutMs: 12000
     });
-    clearTimeout(timeoutId);
 
     if (apiRes.ok) {
       const data = await apiRes.json();
-      return NextResponse.json(data, { status: 200 });
+      return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
+    }
+    if (isRemoteBackendUrl(backendUrl)) {
+      const errBody = await apiRes.json().catch(() => ({ error: "Failed to load appointments" }));
+      return NextResponse.json(errBody, { status: apiRes.status, headers: NO_STORE_HEADERS });
     }
   } catch (netErr: any) {
     console.warn("[Appointments] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+    if (isRemoteBackendUrl(backendUrl)) {
+      return NextResponse.json(
+        { error: "Appointments service temporarily unreachable" },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
   }
 
   // 2. Direct persistence via database bridge fallback (Local dev)
@@ -61,7 +77,7 @@ export async function GET(request: NextRequest) {
     apts = callDbBridge("patient_appointments", [effectivePatientId, status]) || [];
   }
 
-  return NextResponse.json(apts, { status: 200 });
+  return NextResponse.json(apts, { status: 200, headers: NO_STORE_HEADERS });
 }
 
 export async function POST(request: NextRequest) {
@@ -81,22 +97,20 @@ export async function POST(request: NextRequest) {
     };
 
     const backendUrl = getBackendApiUrl();
+    const authHeader = getBackendAuthorizationHeader(request, user);
 
     // 1. Try FastAPI backend over HTTP (Production on Vercel)
     try {
       const docId = bookingPayload.doctor_id || "doc-sankeerthana";
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
-      const apiRes = await fetch(`${backendUrl}/doctors/${docId}/book`, {
+      const apiRes = await fetchBackendWithRetry(`${backendUrl}/doctors/${encodeURIComponent(docId)}/book`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: request.headers.get("authorization") || ""
+          ...(authHeader ? { Authorization: authHeader } : {})
         },
         body: JSON.stringify(bookingPayload),
-        signal: controller.signal
+        timeoutMs: 15000
       });
-      clearTimeout(timeoutId);
 
       if (apiRes.ok) {
         const data = await apiRes.json();
@@ -107,16 +121,22 @@ export async function POST(request: NextRequest) {
             console.error("Non-fatal: Email dispatch failed after confirmed booking:", e);
           }
         }
-        return NextResponse.json(data, { status: 201 });
+        return NextResponse.json(data, { status: 201, headers: NO_STORE_HEADERS });
       } else {
         const errJson = await apiRes.json().catch(() => ({}));
         return NextResponse.json(
-          { error: errJson.detail || "Unable to reserve appointment slot." },
-          { status: apiRes.status }
+          { error: errJson.detail || errJson.error || "Unable to reserve appointment slot." },
+          { status: apiRes.status, headers: NO_STORE_HEADERS }
         );
       }
     } catch (netErr: any) {
       console.warn("[BookAppointment] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+      if (isRemoteBackendUrl(backendUrl)) {
+        return NextResponse.json(
+          { error: "Booking service temporarily unreachable. Please try again." },
+          { status: 503, headers: NO_STORE_HEADERS }
+        );
+      }
     }
 
     // 2. Atomic reservation & automatic confirmation in SQLite database fallback (Local dev)

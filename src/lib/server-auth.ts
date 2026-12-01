@@ -286,3 +286,25 @@ export async function requireAuth(
 
 // Backwards-compatible alias
 export const requireAuthAsync = requireAuth;
+
+/**
+ * Resolves the freshest Authorization Bearer header to forward to the FastAPI backend.
+ * Prefers cryptographically signed cookie (`mediverse_auth`) or HttpOnly session cookie
+ * (`mediverse_session`) over client-supplied headers so stale browser localStorage tokens
+ * never trigger spurious 401s after a re-login or backend restart.
+ */
+export function getBackendAuthorizationHeader(
+  request: NextRequest,
+  user?: AuthUser | null
+): string {
+  const signedAuth = request.cookies.get("mediverse_auth")?.value?.trim();
+  if (signedAuth) return `Bearer ${signedAuth}`;
+
+  const cookieSession = request.cookies.get("mediverse_session")?.value?.trim();
+  if (cookieSession) return `Bearer ${cookieSession}`;
+
+  if (user?.session_token) return `Bearer ${user.session_token}`;
+
+  const header = request.headers.get("authorization")?.trim();
+  return header || "";
+}

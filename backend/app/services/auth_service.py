@@ -1023,11 +1023,10 @@ def seed_default_accounts():
         else:
             dva_app.status = "approved"
 
-        # Ensure DoctorAvailability is seeded for all 7 weekdays
-        for weekday in range(7):
-            dav_id = f"dav-sankeerthana-{weekday}"
-            dav = db.query(DoctorAvailability).filter_by(id=dav_id).first()
-            if not dav:
+        # Seed default weekday availability only on initial setup; preserve doctor-configured hours across restarts
+        if db.query(DoctorAvailability).filter_by(doctor_id=doc_id).count() == 0:
+            for weekday in range(7):
+                dav_id = f"dav-sankeerthana-{weekday}"
                 dav = DoctorAvailability(
                     id=dav_id,
                     doctor_id=doc_id,
@@ -1044,10 +1043,6 @@ def seed_default_accounts():
                     updated_at=now_dt
                 )
                 db.add(dav)
-            else:
-                dav.is_active = True
-                dav.start_time = "09:00"
-                dav.end_time = "18:00"
         db.flush()
 
         # 3. Sample Patient (Keerthana / pat-101)

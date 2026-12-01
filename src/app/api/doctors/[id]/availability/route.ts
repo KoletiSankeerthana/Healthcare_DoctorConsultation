@@ -1,7 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/pythonBridge";
-import { requireAuth } from "@/lib/server-auth";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
+import {
+  fetchBackendWithRetry,
+  getBackendApiUrl,
+  isRemoteBackendUrl
+} from "@/lib/backendUrl";
+
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate"
+};
 
 export async function GET(
   request: NextRequest,
@@ -17,26 +27,42 @@ export async function GET(
 
   // 1. Try FastAPI backend over HTTP (Production on Vercel)
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
-    const apiRes = await fetch(`${backendUrl}/doctors/${id}/availability?date=${encodeURIComponent(targetDate)}&mode=${encodeURIComponent(mode)}`, {
-      signal: controller.signal
-    });
-    clearTimeout(timeoutId);
+    const apiRes = await fetchBackendWithRetry(
+      `${backendUrl}/doctors/${encodeURIComponent(id)}/availability?date=${encodeURIComponent(targetDate)}&mode=${encodeURIComponent(mode)}`,
+      { timeoutMs: 12000 }
+    );
 
     if (apiRes.ok) {
       const data = await apiRes.json();
-      return NextResponse.json(data, { status: 200 });
+      return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
+    }
+    if (isRemoteBackendUrl(backendUrl)) {
+      const errBody = await apiRes.json().catch(() => ({ error: "Failed to fetch slots" }));
+      return NextResponse.json(errBody, { status: apiRes.status, headers: NO_STORE_HEADERS });
     }
   } catch (netErr: any) {
     console.warn("[DoctorAvailability] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+    if (isRemoteBackendUrl(backendUrl)) {
+      return NextResponse.json(
+        {
+          doctor_id: id,
+          date: targetDate,
+          available: false,
+          reason: "Availability service temporarily unreachable. Please retry.",
+          total_available_slots: 0,
+          slots: [],
+          grouped_slots: { morning: [], afternoon: [], evening: [] }
+        },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
   }
 
   // 2. Dynamic slot generation from doctor's real saved schedule in database fallback (Local dev)
   const dynamicData = callDbBridge("get_slots", [id, targetDate, mode]);
 
   if (dynamicData) {
-    return NextResponse.json(dynamicData, { status: 200 });
+    return NextResponse.json(dynamicData, { status: 200, headers: NO_STORE_HEADERS });
   }
 
   // Graceful fallback with clear reason if doctor record is not initialized
@@ -50,7 +76,7 @@ export async function GET(
       slots: [],
       grouped_slots: { morning: [], afternoon: [], evening: [] }
     },
-    { status: 200 }
+    { status: 200, headers: NO_STORE_HEADERS }
   );
 }
 
@@ -76,32 +102,40 @@ export async function POST(
     const body = await request.json();
     const action = body.action || "save_schedule";
     const backendUrl = getBackendApiUrl();
+    const authHeader = getBackendAuthorizationHeader(request, user);
 
     // 1. Try FastAPI backend over HTTP
     try {
-      let targetPath = `/doctors/${id}/schedule`;
-      if (action === "add_leave") targetPath = `/doctors/${id}/leaves`;
-      else if (action === "save_settings") targetPath = `/doctors/${id}/settings`;
+      let targetPath = `/doctors/${encodeURIComponent(id)}/schedule`;
+      if (action === "add_leave") targetPath = `/doctors/${encodeURIComponent(id)}/leaves`;
+      else if (action === "save_settings") targetPath = `/doctors/${encodeURIComponent(id)}/settings`;
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
-      const apiRes = await fetch(`${backendUrl}${targetPath}`, {
+      const apiRes = await fetchBackendWithRetry(`${backendUrl}${targetPath}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: request.headers.get("authorization") || ""
+          ...(authHeader ? { Authorization: authHeader } : {})
         },
         body: JSON.stringify({ doctor_id: id, ...body }),
-        signal: controller.signal
+        timeoutMs: 15000
       });
-      clearTimeout(timeoutId);
 
       if (apiRes.ok) {
         const data = await apiRes.json();
-        return NextResponse.json(data, { status: 200 });
+        return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
+      }
+      if (isRemoteBackendUrl(backendUrl)) {
+        const errBody = await apiRes.json().catch(() => ({ error: "Failed to update availability" }));
+        return NextResponse.json(errBody, { status: apiRes.status, headers: NO_STORE_HEADERS });
       }
     } catch (netErr: any) {
       console.warn("[DoctorAvailabilityUpdate] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+      if (isRemoteBackendUrl(backendUrl)) {
+        return NextResponse.json(
+          { error: "Availability service temporarily unreachable. Please try again." },
+          { status: 503, headers: NO_STORE_HEADERS }
+        );
+      }
     }
 
     let result: any = null;

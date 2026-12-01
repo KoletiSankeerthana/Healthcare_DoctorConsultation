@@ -32,3 +32,43 @@ export function getBackendApiUrl(): string {
 
   return url;
 }
+
+export function isRemoteBackendUrl(url: string = getBackendApiUrl()): boolean {
+  return !url.includes("127.0.0.1") && !url.includes("localhost");
+}
+
+export async function fetchBackendWithRetry(
+  url: string,
+  init: RequestInit & { timeoutMs?: number } = {}
+): Promise<Response> {
+  const { timeoutMs = 15000, ...fetchInit } = init;
+  const maxAttempts = isRemoteBackendUrl(url) ? 2 : 1;
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(url, {
+        ...fetchInit,
+        cache: "no-store",
+        signal: controller.signal
+      });
+      clearTimeout(timeoutId);
+      if (attempt < maxAttempts && [502, 503, 504].includes(response.status)) {
+        await new Promise((r) => setTimeout(r, 900));
+        continue;
+      }
+      return response;
+    } catch (err) {
+      clearTimeout(timeoutId);
+      lastError = err;
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 900));
+        continue;
+      }
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error("Backend request failed");
+}

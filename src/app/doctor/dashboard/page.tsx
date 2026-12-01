@@ -333,7 +333,7 @@ function DoctorDashboardContent() {
     setTimeout(() => setUploadSuccessFeedback(null), 4000);
   };
 
-  if (authLoading || (!currentDoctor && loadingDoctor)) {
+  if (authLoading || !currentDoctorId || (!currentDoctor && loadingDoctor)) {
     return (
       <div className="min-h-screen bg-[#EDF5FA] py-20 flex flex-col items-center justify-center font-serif text-[#163B63]">
         <div className="w-12 h-12 border-3 border-[#258FE5] border-t-transparent rounded-full animate-spin mb-4" />
@@ -603,6 +603,7 @@ function DoctorDashboardContent() {
 
         {activeDashboardTab === "calendar" ? (
           <DoctorCalendar
+            key={activeDoctor.id}
             doctorId={activeDoctor.id}
             doctorName={activeDoctor.name}
           />

@@ -1,14 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/pythonBridge";
-import { requireAuth } from "@/lib/server-auth";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
+import {
+  fetchBackendWithRetry,
+  getBackendApiUrl,
+  isRemoteBackendUrl
+} from "@/lib/backendUrl";
 
-function getAuthHeader(request: NextRequest, user: any): string {
-  const header = request.headers.get("authorization");
-  if (header) return header;
-  const token = user?.session_token || request.cookies.get("mediverse_session")?.value;
-  return token ? `Bearer ${token}` : "";
-}
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate"
+};
 
 function checkDoctorOwnership(user: any, doctorId: string): NextResponse | null {
   if (user.role === "doctor" && user.doctor_id && user.doctor_id !== doctorId) {
@@ -35,37 +38,47 @@ export async function GET(
   const startDate = searchParams.get("start_date") || "";
   const endDate = searchParams.get("end_date") || "";
   const backendUrl = getBackendApiUrl();
+  const authHeader = getBackendAuthorizationHeader(request, user);
 
   try {
     const qs = new URLSearchParams();
     if (startDate) qs.set("start_date", startDate);
     if (endDate) qs.set("end_date", endDate);
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
-    const apiRes = await fetch(
+    const apiRes = await fetchBackendWithRetry(
       `${backendUrl}/doctors/${encodeURIComponent(id)}/calendar?${qs.toString()}`,
       {
-        headers: { Authorization: getAuthHeader(request, user) },
-        signal: controller.signal,
-        cache: "no-store"
+        headers: authHeader ? { Authorization: authHeader } : {},
+        timeoutMs: 12000
       }
     );
-    clearTimeout(timeoutId);
 
     if (apiRes.ok) {
       const data = await apiRes.json();
-      return NextResponse.json(data, { status: 200 });
+      return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
+    }
+    if (isRemoteBackendUrl(backendUrl)) {
+      const errData = await apiRes.json().catch(() => ({}));
+      const detail = typeof errData.detail === "object"
+        ? errData.detail
+        : { error: errData.detail || errData.error || "Failed to load calendar data." };
+      return NextResponse.json(detail, { status: apiRes.status, headers: NO_STORE_HEADERS });
     }
   } catch (err: any) {
     console.warn("[DoctorCalendar GET] FastAPI unreachable, falling back to dbBridge:", err.message);
+    if (isRemoteBackendUrl(backendUrl)) {
+      return NextResponse.json(
+        { error: "Calendar service temporarily unreachable. Please retry." },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
   }
 
   const data = callDbBridge("doctor_calendar", [id, startDate, endDate]);
   if (!data) {
-    return NextResponse.json({ error: "Failed to load calendar data." }, { status: 500 });
+    return NextResponse.json({ error: "Failed to load calendar data." }, { status: 500, headers: NO_STORE_HEADERS });
   }
-  return NextResponse.json(data, { status: 200 });
+  return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
 }
 
 export async function POST(
@@ -83,6 +96,7 @@ export async function POST(
     const body = await request.json();
     const action = body.action || "create";
     const backendUrl = getBackendApiUrl();
+    const authHeader = getBackendAuthorizationHeader(request, user);
     const isBlock = action === "block";
 
     try {
@@ -90,37 +104,40 @@ export async function POST(
         ? `${backendUrl}/doctors/${encodeURIComponent(id)}/block-date`
         : `${backendUrl}/doctors/${encodeURIComponent(id)}/date-availability`;
 
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
-      const apiRes = await fetch(endpoint, {
+      const apiRes = await fetchBackendWithRetry(endpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: getAuthHeader(request, user)
+          ...(authHeader ? { Authorization: authHeader } : {})
         },
         body: JSON.stringify({ doctor_id: id, ...body }),
-        signal: controller.signal
+        timeoutMs: 15000
       });
-      clearTimeout(timeoutId);
 
       const data = await apiRes.json().catch(() => ({}));
       if (apiRes.ok) {
-        return NextResponse.json(data, { status: 201 });
+        return NextResponse.json(data, { status: 201, headers: NO_STORE_HEADERS });
       }
-      if (apiRes.status === 400 || apiRes.status === 409) {
-        const detail = typeof data.detail === "object" ? data.detail : { error: data.detail || data.error };
-        return NextResponse.json(detail, { status: apiRes.status });
+      if (isRemoteBackendUrl(backendUrl) || [400, 401, 403, 404, 409].includes(apiRes.status)) {
+        const detail = typeof data.detail === "object" ? data.detail : { error: data.detail || data.error || "Failed to save availability." };
+        return NextResponse.json(detail, { status: apiRes.status, headers: NO_STORE_HEADERS });
       }
     } catch (err: any) {
       console.warn("[DoctorCalendar POST] FastAPI unreachable, falling back to dbBridge:", err.message);
+      if (isRemoteBackendUrl(backendUrl)) {
+        return NextResponse.json(
+          { error: "Calendar service temporarily unreachable. Please retry." },
+          { status: 503, headers: NO_STORE_HEADERS }
+        );
+      }
     }
 
     const res = callDbBridge(isBlock ? "block_date" : "create_date_availability", [id], { doctor_id: id, ...body });
     if (!res || !res.success) {
       const status = res?.conflict ? 409 : 400;
-      return NextResponse.json(res || { error: "Failed to save availability." }, { status });
+      return NextResponse.json(res || { error: "Failed to save availability." }, { status, headers: NO_STORE_HEADERS });
     }
-    return NextResponse.json(res, { status: 201 });
+    return NextResponse.json(res, { status: 201, headers: NO_STORE_HEADERS });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Invalid request." }, { status: 500 });
   }
@@ -145,41 +162,45 @@ export async function PUT(
     }
 
     const backendUrl = getBackendApiUrl();
+    const authHeader = getBackendAuthorizationHeader(request, user);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
-      const apiRes = await fetch(
+      const apiRes = await fetchBackendWithRetry(
         `${backendUrl}/doctors/${encodeURIComponent(id)}/date-availability/${encodeURIComponent(availabilityId)}`,
         {
           method: "PUT",
           headers: {
             "Content-Type": "application/json",
-            Authorization: getAuthHeader(request, user)
+            ...(authHeader ? { Authorization: authHeader } : {})
           },
           body: JSON.stringify(body),
-          signal: controller.signal
+          timeoutMs: 15000
         }
       );
-      clearTimeout(timeoutId);
 
       const data = await apiRes.json().catch(() => ({}));
       if (apiRes.ok) {
-        return NextResponse.json(data, { status: 200 });
+        return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
       }
-      if (apiRes.status === 400 || apiRes.status === 404 || apiRes.status === 409) {
-        const detail = typeof data.detail === "object" ? data.detail : { error: data.detail || data.error };
-        return NextResponse.json(detail, { status: apiRes.status });
+      if (isRemoteBackendUrl(backendUrl) || [400, 401, 403, 404, 409].includes(apiRes.status)) {
+        const detail = typeof data.detail === "object" ? data.detail : { error: data.detail || data.error || "Failed to update availability." };
+        return NextResponse.json(detail, { status: apiRes.status, headers: NO_STORE_HEADERS });
       }
     } catch (err: any) {
       console.warn("[DoctorCalendar PUT] FastAPI unreachable, falling back to dbBridge:", err.message);
+      if (isRemoteBackendUrl(backendUrl)) {
+        return NextResponse.json(
+          { error: "Calendar service temporarily unreachable. Please retry." },
+          { status: 503, headers: NO_STORE_HEADERS }
+        );
+      }
     }
 
     const res = callDbBridge("update_date_availability", [id, availabilityId], { doctor_id: id, availability_id: availabilityId, ...body });
     if (!res || !res.success) {
       const status = res?.conflict ? 409 : (res?.not_found ? 404 : 400);
-      return NextResponse.json(res || { error: "Failed to update availability." }, { status });
+      return NextResponse.json(res || { error: "Failed to update availability." }, { status, headers: NO_STORE_HEADERS });
     }
-    return NextResponse.json(res, { status: 200 });
+    return NextResponse.json(res, { status: 200, headers: NO_STORE_HEADERS });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Invalid request." }, { status: 500 });
   }
@@ -207,36 +228,40 @@ export async function DELETE(
   }
 
   const backendUrl = getBackendApiUrl();
+  const authHeader = getBackendAuthorizationHeader(request, user);
   try {
     const endpoint = isBlock
       ? `${backendUrl}/doctors/${encodeURIComponent(id)}/block-date/${encodeURIComponent(targetId)}`
       : `${backendUrl}/doctors/${encodeURIComponent(id)}/date-availability/${encodeURIComponent(targetId)}`;
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
-    const apiRes = await fetch(endpoint, {
+    const apiRes = await fetchBackendWithRetry(endpoint, {
       method: "DELETE",
-      headers: { Authorization: getAuthHeader(request, user) },
-      signal: controller.signal
+      headers: authHeader ? { Authorization: authHeader } : {},
+      timeoutMs: 15000
     });
-    clearTimeout(timeoutId);
 
     const data = await apiRes.json().catch(() => ({}));
     if (apiRes.ok) {
-      return NextResponse.json(data, { status: 200 });
+      return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
     }
-    if (apiRes.status === 400 || apiRes.status === 404 || apiRes.status === 409) {
-      const detail = typeof data.detail === "object" ? data.detail : { error: data.detail || data.error };
-      return NextResponse.json(detail, { status: apiRes.status });
+    if (isRemoteBackendUrl(backendUrl) || [400, 401, 403, 404, 409].includes(apiRes.status)) {
+      const detail = typeof data.detail === "object" ? data.detail : { error: data.detail || data.error || "Failed to delete." };
+      return NextResponse.json(detail, { status: apiRes.status, headers: NO_STORE_HEADERS });
     }
   } catch (err: any) {
     console.warn("[DoctorCalendar DELETE] FastAPI unreachable, falling back to dbBridge:", err.message);
+    if (isRemoteBackendUrl(backendUrl)) {
+      return NextResponse.json(
+        { error: "Calendar service temporarily unreachable. Please retry." },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
   }
 
   const res = callDbBridge(isBlock ? "unblock_date" : "delete_date_availability", [id, targetId]);
   if (!res || !res.success) {
     const status = res?.conflict ? 409 : (res?.not_found ? 404 : 400);
-    return NextResponse.json(res || { error: "Failed to delete." }, { status });
+    return NextResponse.json(res || { error: "Failed to delete." }, { status, headers: NO_STORE_HEADERS });
   }
-  return NextResponse.json(res, { status: 200 });
+  return NextResponse.json(res, { status: 200, headers: NO_STORE_HEADERS });
 }

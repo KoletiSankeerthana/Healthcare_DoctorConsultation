@@ -9,8 +9,16 @@ from fastapi import APIRouter, Request, HTTPException, Depends, Header
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 import base64
+import hashlib
+import hmac
 import json
+import os
+import time
 from backend.app.services.auth_service import get_user_by_session
+try:
+    from backend.app.config import settings
+except ImportError:
+    from app.config import settings
 from backend.app.services.payment_service import (
     create_payment_order,
     verify_and_confirm_payment,
@@ -24,8 +32,49 @@ from backend.app.services.payment_service import (
 router = APIRouter(prefix="/payments", tags=["Payments & Cashfree Gateway"])
 
 
+def _verify_signed_token_payload(token: str) -> Optional[Dict[str, Any]]:
+    """
+    Verifies HMAC-SHA256 signature and expiration on signed Next.js `mediverse_auth` tokens.
+    Accepts any configured backend/frontend secret key so stateless cookies remain valid across restarts.
+    """
+    parts = token.split(".")
+    if len(parts) != 2:
+        return None
+    data_str, sig = parts
+    if not data_str or not sig:
+        return None
+
+    candidate_secrets = []
+    for candidate in (
+        os.getenv("SECRET_KEY", "").strip(),
+        getattr(settings, "SECRET_KEY", "").strip(),
+        "mediverse-secure-auth-secret-key-2026-healvia",
+    ):
+        if candidate and candidate not in candidate_secrets:
+            candidate_secrets.append(candidate)
+
+    sig_valid = False
+    for secret in candidate_secrets:
+        digest = hmac.new(secret.encode("utf-8"), data_str.encode("utf-8"), hashlib.sha256).digest()
+        expected_sig = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+        if hmac.compare_digest(sig, expected_sig):
+            sig_valid = True
+            break
+
+    if not sig_valid:
+        return None
+
+    rem = len(data_str) % 4
+    padded = data_str + ("=" * (4 - rem) if rem else "")
+    payload = json.loads(base64.urlsafe_b64decode(padded.encode("utf-8")).decode("utf-8"))
+    exp = payload.get("exp")
+    if isinstance(exp, (int, float)) and exp < time.time():
+        return None
+    return payload
+
+
 def _resolve_authenticated_user(authorization: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Resolves authenticated user from Bearer session token or signed token."""
+    """Resolves authenticated user from Bearer session token or verified HMAC-signed token."""
     if not authorization:
         return None
     token = authorization.strip()
@@ -34,25 +83,22 @@ def _resolve_authenticated_user(authorization: Optional[str] = None) -> Optional
     if not token:
         return None
 
-    # Handle HMAC-SHA256 signed token
+    # Handle HMAC-SHA256 signed token (e.g., Next.js mediverse_auth cookie forwarded by API proxy)
     if "." in token:
         try:
-            parts = token.split(".")
-            if len(parts) == 2:
-                data_str = parts[0]
-                rem = len(data_str) % 4
-                if rem:
-                    data_str += "=" * (4 - rem)
-                payload = json.loads(base64.urlsafe_b64decode(data_str.encode("utf-8")).decode("utf-8"))
+            payload = _verify_signed_token_payload(token)
+            if payload:
                 st = payload.get("st")
                 if st:
                     u = get_user_by_session(st)
                     if u:
                         return u
-                if payload.get("u") and payload.get("u").get("id"):
-                    return payload.get("u")
+                u_claim = payload.get("u")
+                if isinstance(u_claim, dict) and u_claim.get("id"):
+                    return u_claim
         except Exception:
             pass
+        return None
 
     return get_user_by_session(token)
 

@@ -1,6 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/pythonBridge";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import {
+  fetchBackendWithRetry,
+  getBackendApiUrl,
+  isRemoteBackendUrl
+} from "@/lib/backendUrl";
+
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate"
+};
 
 export async function GET(
   request: NextRequest,
@@ -20,29 +30,36 @@ export async function GET(
     if (startDate) qs.set("start_date", startDate);
     if (endDate) qs.set("end_date", endDate);
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
-    const apiRes = await fetch(
+    const apiRes = await fetchBackendWithRetry(
       `${backendUrl}/doctors/${encodeURIComponent(id)}/available-dates?${qs.toString()}`,
-      { signal: controller.signal, cache: "no-store" }
+      { timeoutMs: 12000 }
     );
-    clearTimeout(timeoutId);
 
     if (apiRes.ok) {
       const data = await apiRes.json();
-      return NextResponse.json(data, { status: 200 });
+      return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
+    }
+    if (isRemoteBackendUrl(backendUrl)) {
+      const errBody = await apiRes.json().catch(() => ({ error: "Failed to load available dates" }));
+      return NextResponse.json(errBody, { status: apiRes.status, headers: NO_STORE_HEADERS });
     }
   } catch (err: any) {
     console.warn("[AvailableDates] FastAPI unreachable, falling back to dbBridge:", err.message);
+    if (isRemoteBackendUrl(backendUrl)) {
+      return NextResponse.json(
+        { error: "Doctor availability service temporarily unreachable", doctor_id: id, available_dates: [], dates: [] },
+        { status: 503, headers: NO_STORE_HEADERS }
+      );
+    }
   }
 
   const fallback = callDbBridge("available_dates", [id, mode]);
   if (fallback) {
-    return NextResponse.json(fallback, { status: 200 });
+    return NextResponse.json(fallback, { status: 200, headers: NO_STORE_HEADERS });
   }
 
   return NextResponse.json(
     { doctor_id: id, available_dates: [], dates: [] },
-    { status: 200 }
+    { status: 200, headers: NO_STORE_HEADERS }
   );
 }

@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { BRAND } from "@/lib/brand";
 import { formatINR } from "@/lib/utils";
 import { openCashfreeCheckout } from "@/lib/cashfree";
+import { useAuth } from "@/contexts/AuthContext";
 import {
   ShieldCheck,
   CreditCard,
@@ -40,6 +41,7 @@ export type PaymentState =
 function CheckoutContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { user, isAuthenticated, isLoading: authLoading } = useAuth();
 
   // Booking query parameters
   const existingOrderId = searchParams.get("order_id") || "";
@@ -79,10 +81,22 @@ function CheckoutContent() {
   });
   const [loadingDoc, setLoadingDoc] = useState(true);
 
-  // Patient Info
-  const [patientName, setPatientName] = useState("Keerthana");
-  const [patientEmail, setPatientEmail] = useState("sankeerthana2905@gmail.com");
-  const [patientPhone, setPatientPhone] = useState("+91 98401 23456");
+  // Patient Info (populated strictly from authenticated user session)
+  const [patientName, setPatientName] = useState("");
+  const [patientEmail, setPatientEmail] = useState("");
+  const [patientPhone, setPatientPhone] = useState("");
+
+  useEffect(() => {
+    if (authLoading) return;
+    if (!isAuthenticated || !user) {
+      const curr = typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : "/checkout";
+      router.replace(`/login?role=patient&redirect=${encodeURIComponent(curr)}`);
+      return;
+    }
+    setPatientName((prev) => prev || user.full_name || "");
+    setPatientEmail((prev) => prev || user.email || "");
+    setPatientPhone((prev) => prev || user.phone || "");
+  }, [authLoading, isAuthenticated, user, router]);
 
   // Pricing & Coupon
   const [couponCode, setCouponCode] = useState("");
@@ -164,8 +178,8 @@ function CheckoutContent() {
     fetchDoc();
   }, [doctorId]);
 
-  // Financial calculations
-  const unitPrice = doctor?.consultationFee || 500;
+  // Financial calculations (backend remains single source of truth)
+  const unitPrice = typeof doctor?.consultationFee === "number" ? doctor.consultationFee : 500;
   const subtotal = unitPrice;
   const platformFee = 10; // Healvia Platform Convenience Fee (default Rs 10)
   const taxAmount = 0; // 0% tax (GST removed per policy)
@@ -241,6 +255,7 @@ function CheckoutContent() {
             start_time: startTime,
             end_time: endTime,
             type: consultType,
+            patient_id: user?.patient_id || user?.id,
             patient_name: patientName.trim(),
             patient_email: patientEmail.trim(),
             patient_phone: patientPhone.trim(),
@@ -489,7 +504,7 @@ function CheckoutContent() {
         return (
           <>
             <Lock className="w-4 h-4" />
-            <span>Pay {formatINR(totalAmount)} with Razorpay</span>
+            <span>Pay {formatINR(totalAmount)} via Cashfree</span>
           </>
         );
     }

@@ -31,11 +31,24 @@ try:
         Payment,
         Order,
         Appointment,
+        AppointmentSlotHold,
         DoctorProfile,
         DoctorNotification,
+        PatientNotification,
+        PatientProfile,
         User
     )
-    from backend.app.services.scheduling_service import book_appointment_atomic, release_slot_hold
+    from backend.app.services.scheduling_service import (
+        book_appointment_atomic,
+        release_slot_hold,
+        get_available_slots,
+    )
+    from backend.app.services.email_service import (
+        dispatch_payment_success_email,
+        dispatch_appointment_confirmed_emails,
+        dispatch_payment_failed_email,
+        dispatch_refund_processed_email,
+    )
 except ImportError:
     from app.config import settings
     from app.db.database import SessionLocal
@@ -45,9 +58,21 @@ except ImportError:
         Appointment,
         DoctorProfile,
         DoctorNotification,
+        PatientNotification,
+        PatientProfile,
         User
     )
-    from app.services.scheduling_service import book_appointment_atomic, release_slot_hold
+    from app.services.scheduling_service import (
+        book_appointment_atomic,
+        release_slot_hold,
+        get_available_slots,
+    )
+    from app.services.email_service import (
+        dispatch_payment_success_email,
+        dispatch_appointment_confirmed_emails,
+        dispatch_payment_failed_email,
+        dispatch_refund_processed_email,
+    )
 
 logger = logging.getLogger("healvia.payments")
 logger.setLevel(logging.INFO)
@@ -448,7 +473,7 @@ def create_payment_order(
             doc = db.query(DoctorProfile).filter_by(id=doctor_id, verified=True).first()
             if not doc:
                 raise ValueError("The requested practitioner does not exist or is unverified.")
-            unit_price = float(doc.consultation_fee or 800.0)
+            unit_price = float(doc.consultation_fee if doc.consultation_fee is not None else 800.0)
             service_name = f"Consultation with {doc.name}"
             service_description = f"{doc.specialty} • {doc.clinic_name or 'Healvia Medical Sanctuary'}"
             items = [{
@@ -459,6 +484,29 @@ def create_payment_order(
                 "quantity": 1,
                 "subtotal": unit_price
             }]
+            # Validate target slot before charging patient when booking_payload is provided
+            bp_check = metadata.get("booking_payload") if isinstance(metadata, dict) else None
+            if isinstance(bp_check, dict) and bp_check.get("date") and bp_check.get("start_time"):
+                slots_info = get_available_slots(
+                    doctor_id=doctor_id,
+                    target_date_str=bp_check["date"],
+                    consult_mode=bp_check.get("type", "all"),
+                )
+                req_start = str(bp_check["start_time"]).strip()
+                matching = [s for s in (slots_info.get("slots") or []) if s.get("start_time") == req_start]
+                if not slots_info.get("available") or not matching:
+                    # Also check if held by this exact patient
+                    pat_check_id = bp_check.get("patient_id") or user_id
+                    own_hold = db.query(AppointmentSlotHold).filter(
+                        AppointmentSlotHold.doctor_id == doctor_id,
+                        AppointmentSlotHold.patient_id == pat_check_id,
+                        AppointmentSlotHold.date == bp_check["date"],
+                        AppointmentSlotHold.start_time == req_start,
+                        AppointmentSlotHold.status == "held",
+                        AppointmentSlotHold.expires_at > datetime.utcnow()
+                    ).first()
+                    if not own_hold:
+                        raise ValueError(slots_info.get("reason") or "Selected consultation slot is no longer available. Please choose another slot.")
         elif items:
             calculated_subtotal = 0.0
             for itm in items:
@@ -506,12 +554,25 @@ def create_payment_order(
         # 3. Determine Payment Mode & Safety
         payment_mode = get_payment_mode()
 
+        # Resolve Patient Profile ID for consistent ownership across dashboards
+        pat_profile = db.query(PatientProfile).filter(
+            (PatientProfile.user_id == user_id) | (PatientProfile.id == user_id)
+        ).first()
+        resolved_patient_id = pat_profile.id if pat_profile else user_id
+
         # 4. Create Internal Order Record
         if metadata is None:
             metadata = {}
         metadata["subtotal"] = subtotal
         metadata["platform_fee"] = platform_fee
         metadata["total_amount"] = total_amount
+        metadata["consultation_amount"] = subtotal
+        metadata["patient_id"] = resolved_patient_id
+        if isinstance(metadata.get("booking_payload"), dict):
+            metadata["booking_payload"]["patient_id"] = metadata["booking_payload"].get("patient_id") or resolved_patient_id
+            metadata["booking_payload"]["consultation_amount"] = subtotal
+            metadata["booking_payload"]["platform_fee"] = platform_fee
+            metadata["booking_payload"]["total_amount"] = total_amount
 
         order = Order(
             id=f"ord-{uuid.uuid4().hex[:12]}",
@@ -665,6 +726,305 @@ def create_payment_order(
         db.close()
 
 
+def _build_appointment_summary(db, apt: Appointment) -> Dict[str, Any]:
+    """Serializes Appointment consistently with linked doctor email & payment breakdown."""
+    doc_user = db.query(User).filter_by(doctor_id=apt.doctor_id).first()
+    doc_email = doc_user.email if doc_user else f"{apt.doctor_id}@healvia.org"
+    doc_phone = doc_user.phone if doc_user else "+91 98401 23456"
+    return {
+        "id": apt.id,
+        "appointment_id": apt.id,
+        "reference": apt.appointment_reference,
+        "appointment_reference": apt.appointment_reference,
+        "doctor_id": apt.doctor_id,
+        "doctor_name": apt.doctor_name,
+        "doctor_specialty": apt.doctor_specialty,
+        "doctor_avatar": apt.doctor_avatar,
+        "doctor_email": doc_email,
+        "doctor_phone": doc_phone,
+        "patient_id": apt.patient_id,
+        "patient_name": apt.patient_name,
+        "patient_email": apt.patient_email,
+        "patient_phone": apt.patient_phone,
+        "date": apt.date,
+        "time": apt.time,
+        "start_time": apt.start_time,
+        "end_time": apt.end_time,
+        "type": apt.type,
+        "status": apt.status,
+        "appointment_status": apt.status,
+        "fee": apt.total_amount if apt.total_amount is not None else apt.fee,
+        "consultation_amount": apt.consultation_amount,
+        "platform_fee": apt.platform_fee,
+        "total_amount": apt.total_amount if apt.total_amount is not None else apt.fee,
+        "order_id": apt.order_id,
+        "cf_order_id": apt.cf_order_id,
+        "payment_id": apt.payment_id,
+        "payment_reference": apt.payment_reference,
+        "payment_status": apt.payment_status,
+        "clinic_name": apt.clinic_name,
+        "meeting_room_id": apt.meeting_room_id,
+        "meeting_link": apt.meeting_link,
+        "symptoms": apt.symptoms,
+        "notes": apt.notes,
+        "booking_timestamp": apt.booking_timestamp.isoformat() if apt.booking_timestamp else (apt.created_at.isoformat() if apt.created_at else None),
+    }
+
+
+def _resolve_patient_contact(db, user_id: str, order: Optional[Order], booking_payload: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    bp = booking_payload if isinstance(booking_payload, dict) else {}
+    u = db.query(User).filter_by(id=user_id).first() if user_id else None
+    pat = db.query(PatientProfile).filter((PatientProfile.user_id == user_id) | (PatientProfile.id == user_id)).first() if user_id else None
+    meta = (order.metadata_json or {}) if order and isinstance(order.metadata_json, dict) else {}
+    return {
+        "patient_id": bp.get("patient_id") or meta.get("patient_id") or (pat.id if pat else user_id) or "pat-101",
+        "patient_name": bp.get("patient_name") or (pat.full_name if pat else None) or (u.full_name if u else "Patient"),
+        "patient_email": bp.get("patient_email") or (pat.email if pat else None) or (u.email if u else ""),
+        "patient_phone": bp.get("patient_phone") or (pat.phone if pat else None) or (u.phone if u else "+91 98401 23456"),
+    }
+
+
+def _finalize_verified_payment_and_booking(
+    db,
+    payment: Payment,
+    order: Order,
+    *,
+    resolved_payment_id: str,
+    payment_method: str,
+    gateway_amount: Optional[Any] = None,
+    gateway_currency: Optional[str] = None,
+    payment_completion_time: Optional[str] = None,
+    bank_reference: Optional[str] = None,
+    booking_payload_override: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Shared atomic finalization & reconciliation engine for Cashfree payments:
+      1. Strictly verifies amount & currency against expected Order total.
+      2. Persists Payment=SUCCESS & Order=confirmed BEFORE booking attempt so paid funds are NEVER rolled back.
+      3. Creates Appointment idempotently (no duplicates) OR marks REQUIRES_RECONCILIATION safely.
+      4. Dispatches strictly separated emails AFTER DB commit (PAYMENT_SUCCESS -> Patient ONLY;
+         APPOINTMENT_CONFIRMED -> Patient + Doctor).
+    """
+    # 1. Amount & Currency Verification
+    if gateway_currency and str(gateway_currency).upper() != (order.currency or "INR").upper():
+        err_msg = f"Payment currency mismatch: gateway reported {gateway_currency}, expected {order.currency}."
+        payment.payment_status = "FAILED"
+        payment.failure_reason = err_msg
+        payment.reconciliation_status = "REQUIRES_MANUAL_RESOLUTION"
+        payment.reconciliation_reason = err_msg
+        payment.updated_at = datetime.utcnow()
+        order.payment_status = "FAILED"
+        order.updated_at = datetime.utcnow()
+        db.commit()
+        return {"success": False, "status": "FAILED", "error": err_msg}
+
+    if gateway_amount is not None:
+        try:
+            g_val = float(gateway_amount)
+            if abs(g_val - float(order.total_amount)) > 0.01:
+                err_msg = f"Payment amount mismatch: gateway reported Rs {g_val}, expected Rs {order.total_amount}."
+                logger.error(f"[Payment Verification] {err_msg}")
+                payment.payment_status = "FAILED"
+                payment.failure_reason = err_msg
+                payment.reconciliation_status = "REQUIRES_MANUAL_RESOLUTION"
+                payment.reconciliation_reason = err_msg
+                payment.updated_at = datetime.utcnow()
+                order.payment_status = "FAILED"
+                order.updated_at = datetime.utcnow()
+                db.commit()
+                return {"success": False, "status": "FAILED", "error": err_msg}
+        except (ValueError, TypeError):
+            pass
+
+    # 2. Persist Verified Payment FIRST (never lose paid funds even if booking fails!)
+    was_reconciling = payment.reconciliation_status in ("PENDING", "REQUIRES_MANUAL_RESOLUTION")
+    payment.cf_payment_id = str(resolved_payment_id)
+    payment.razorpay_payment_id = str(resolved_payment_id)
+    if payment_method:
+        payment.payment_method = payment_method
+    payment.payment_status = "SUCCESS"
+    payment.signature_verified = True
+    if bank_reference:
+        payment.bank_reference = str(bank_reference)
+    if payment_completion_time:
+        payment.payment_completion_time = str(payment_completion_time)
+    payment.updated_at = datetime.utcnow()
+
+    order.payment_status = "SUCCESS"
+    if order.order_status not in ("confirmed", "REQUIRES_RECONCILIATION"):
+        order.order_status = "confirmed"
+    order.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(payment)
+    db.refresh(order)
+
+    meta = order.metadata_json if isinstance(order.metadata_json, dict) else {}
+    target_bp = dict(booking_payload_override or meta.get("booking_payload") or {})
+    contact = _resolve_patient_contact(db, payment.user_id, order, target_bp)
+    doctor_name = meta.get("doctor_name") or (
+        order.items[0].get("name", "").replace("Consultation with ", "") if order.items else "Consulting Doctor"
+    )
+
+    # 3. Check existing linked Appointment (strict idempotency: no duplicate appointments)
+    apt = None
+    if payment.booking_id:
+        apt = db.query(Appointment).filter_by(id=payment.booking_id).first()
+    if not apt:
+        apt = db.query(Appointment).filter(
+            (Appointment.payment_id == payment.id) |
+            (Appointment.cf_order_id == (payment.cf_order_id or "")) |
+            (Appointment.payment_reference == (payment.cf_payment_id or ""))
+        ).first()
+
+    apt_dict = None
+    reconciliation_required = False
+    reconciliation_error = None
+
+    if apt:
+        # Ensure linkage columns are synced
+        changed = False
+        if not apt.payment_id:
+            apt.payment_id = payment.id
+            changed = True
+        if not apt.order_id:
+            apt.order_id = order.id
+            changed = True
+        if not apt.cf_order_id:
+            apt.cf_order_id = payment.cf_order_id
+            changed = True
+        if apt.consultation_amount is None:
+            apt.consultation_amount = float(order.subtotal or 0.0)
+            apt.platform_fee = float(meta.get("platform_fee", 10.0))
+            apt.total_amount = float(order.total_amount or payment.amount)
+            changed = True
+        if payment.booking_id != apt.id:
+            payment.booking_id = apt.id
+            order.booking_id = apt.id
+            changed = True
+        if changed:
+            db.commit()
+        apt_dict = _build_appointment_summary(db, apt)
+    elif target_bp and target_bp.get("doctor_id") and target_bp.get("date"):
+        target_bp["order_id"] = order.id
+        target_bp["cf_order_id"] = payment.cf_order_id
+        target_bp["payment_id"] = payment.id
+        target_bp["payment_reference"] = payment.cf_payment_id or payment.cf_order_id
+        target_bp["payment_status"] = "SUCCESS"
+        target_bp["status"] = "confirmed"
+        target_bp["patient_id"] = contact["patient_id"]
+        target_bp["patient_name"] = contact["patient_name"]
+        target_bp["patient_email"] = contact["patient_email"]
+        target_bp["patient_phone"] = contact["patient_phone"]
+        target_bp["consultation_amount"] = float(order.subtotal or 0.0)
+        target_bp["platform_fee"] = float(meta.get("platform_fee", 10.0))
+        target_bp["total_amount"] = float(order.total_amount or payment.amount)
+        target_bp["fee"] = float(order.total_amount or payment.amount)
+
+        try:
+            booking_res = book_appointment_atomic(target_bp)
+            if booking_res.get("success") and booking_res.get("appointment"):
+                apt_dict = booking_res["appointment"]
+                apt_id = apt_dict.get("id")
+                payment.booking_id = apt_id
+                order.booking_id = apt_id
+                order.order_status = "confirmed"
+                payment.reconciliation_status = "RECOVERED" if was_reconciling else "NONE"
+                payment.reconciliation_reason = None
+                db.commit()
+            else:
+                reconciliation_required = True
+                reconciliation_error = booking_res.get("error") or "Slot could not be reserved atomically after payment."
+        except Exception as book_err:
+            reconciliation_required = True
+            reconciliation_error = str(book_err)
+
+        if reconciliation_required:
+            logger.error(f"[Payment Reconciliation] Payment {payment.id} succeeded, booking requires reconciliation: {reconciliation_error}")
+            payment.reconciliation_status = "REQUIRES_MANUAL_RESOLUTION"
+            payment.reconciliation_reason = reconciliation_error
+            payment.updated_at = datetime.utcnow()
+            order.order_status = "REQUIRES_RECONCILIATION"
+            order.updated_at = datetime.utcnow()
+            # Record in-app patient notification so patient is informed honestly (no false confirmation!)
+            try:
+                db.add(PatientNotification(
+                    id=f"pn-{uuid.uuid4().hex[:12]}",
+                    patient_id=contact["patient_id"],
+                    title="Payment Received – Booking Reconciliation Required",
+                    message=(
+                        f"Your payment of INR {order.total_amount:.2f} (Ref: {payment.cf_payment_id}) succeeded, "
+                        f"but the slot could not be confirmed automatically ({reconciliation_error}). "
+                        f"Our system flagged this for safe reconciliation or refund."
+                    ),
+                    type="warning",
+                    action_url="/patient/payments",
+                    created_at=datetime.utcnow(),
+                ))
+            except Exception:
+                pass
+            db.commit()
+
+    # 4. Event-Separated Email Dispatch (strictly post-commit, idempotent via EmailNotificationLog)
+    email_results: Dict[str, Any] = {}
+    payment_dict = payment.to_dict()
+    order_dict = order.to_dict()
+
+    # Event A: PAYMENT_SUCCESS -> Patient ONLY (Receipt / Acknowledgement)
+    if contact.get("patient_email"):
+        try:
+            email_results["payment_receipt_patient"] = dispatch_payment_success_email(
+                payment=payment_dict,
+                order=order_dict,
+                patient_name=contact["patient_name"],
+                patient_email=contact["patient_email"],
+                doctor_name=(apt_dict.get("doctor_name") if apt_dict else doctor_name),
+                appointment_reference=(apt_dict.get("appointment_reference") if apt_dict else order.order_reference),
+                appointment_id=(apt_dict.get("id") if apt_dict else order.id),
+            )
+        except Exception as e_pay:
+            logger.warning(f"[Email] Non-fatal PAYMENT_SUCCESS dispatch issue: {e_pay}")
+
+    # Event B: APPOINTMENT_CONFIRMED -> Patient + Doctor (strictly ONLY if DB Appointment exists & confirmed!)
+    if apt_dict and not reconciliation_required:
+        try:
+            conf_emails = dispatch_appointment_confirmed_emails(apt_dict)
+            email_results["appointment_confirmation"] = conf_emails
+        except Exception as e_apt:
+            logger.warning(f"[Email] Non-fatal APPOINTMENT_CONFIRMED dispatch issue: {e_apt}")
+
+    db.refresh(payment)
+    db.refresh(order)
+
+    if reconciliation_required:
+        return {
+            "success": True,
+            "payment_verified": True,
+            "reconciliation_required": True,
+            "status": "REQUIRES_RECONCILIATION",
+            "message": (
+                "Payment was verified as SUCCESS, but automatic appointment booking failed. "
+                "Payment is preserved and flagged for safe reconciliation or refund."
+            ),
+            "reconciliation_error": reconciliation_error,
+            "payment": payment.to_dict(),
+            "order": order.to_dict(),
+            "appointment": None,
+            "email_results": email_results,
+        }
+
+    return {
+        "success": True,
+        "payment_verified": True,
+        "reconciliation_required": False,
+        "status": "SUCCESS",
+        "message": "Payment successfully verified with Cashfree and appointment confirmed.",
+        "payment": payment.to_dict(),
+        "order": order.to_dict(),
+        "appointment": apt_dict,
+        "email_results": email_results,
+    }
+
+
 def verify_and_confirm_payment(
     user_id: str,
     payload: Dict[str, Any]
@@ -793,76 +1153,58 @@ def verify_and_confirm_payment(
         # -------------------------------------------------------------------------
         # Branch B: Cashfree Gateway Verification
         # -------------------------------------------------------------------------
-        # Idempotency Check: Already verified & confirmed
-        if payment.payment_status == "SUCCESS" and payment.signature_verified:
-            apt = None
-            if payment.booking_id:
-                apt = db.query(Appointment).filter_by(id=payment.booking_id).first()
-            apt_details = None
-            if apt:
-                apt_details = {
-                    "id": apt.id,
-                    "reference": apt.appointment_reference,
-                    "doctor_name": apt.doctor_name,
-                    "date": apt.date,
-                    "time": apt.time,
-                    "meeting_link": apt.meeting_link
-                }
-            return {
-                "success": True,
-                "message": "Payment already confirmed and verified with Cashfree.",
-                "payment": payment.to_dict(),
-                "order": order.to_dict(),
-                "appointment": apt_details
-            }
+        # Idempotency Check: If already confirmed WITH linked Appointment, return immediately (still idempotently ensures emails)
+        if payment.payment_status == "SUCCESS" and payment.signature_verified and payment.booking_id:
+            return _finalize_verified_payment_and_booking(
+                db,
+                payment,
+                order,
+                resolved_payment_id=payment.cf_payment_id or cf_payment_id or payment.id,
+                payment_method=payment.payment_method or payment_method,
+                gateway_amount=order.total_amount,
+                gateway_currency=order.currency,
+                payment_completion_time=payment.payment_completion_time,
+                bank_reference=payment.bank_reference,
+                booking_payload_override=booking_payload,
+            )
 
         active_cf_order_id = payment.cf_order_id or cf_order_id
         if not active_cf_order_id:
             raise ValueError("No Cashfree order_id found for verification.")
 
         # 2. Server-side verification with Cashfree APIs
-        is_verified_paid = False
-        resolved_payment_id = cf_payment_id or f"cf_pay_{uuid.uuid4().hex[:12]}"
+        is_verified_paid = (payment.payment_status == "SUCCESS" and payment.signature_verified)
+        resolved_payment_id = payment.cf_payment_id or cf_payment_id or f"cf_pay_{uuid.uuid4().hex[:12]}"
+        gateway_amount = order.total_amount if is_verified_paid else None
+        gateway_currency = order.currency if is_verified_paid else None
+        completion_time = payment.payment_completion_time
+        bank_ref = payment.bank_reference
 
-        # Query Cashfree Order Status
         cf_order_data = get_cashfree_order_api(active_cf_order_id)
         order_status = (cf_order_data.get("order_status") or "").upper()
 
         if order_status == "PAID":
-            # Security & Integrity Check: Ensure gateway order amount matches internal order amount
-            gateway_amount = cf_order_data.get("order_amount")
-            if gateway_amount is not None:
-                try:
-                    g_val = float(gateway_amount)
-                    if abs(g_val - float(order.total_amount)) > 0.01:
-                        logger.error(f"[Payment Verification] Amount mismatch! Cashfree order_amount={g_val}, expected order.total_amount={order.total_amount}")
-                        payment.payment_status = "FAILED"
-                        payment.failure_reason = f"Payment amount mismatch: gateway reported Rs {g_val}, but expected Rs {order.total_amount}."
-                        payment.updated_at = datetime.utcnow()
-                        order.payment_status = "FAILED"
-                        order.updated_at = datetime.utcnow()
-                        db.commit()
-                        return {
-                            "success": False,
-                            "error": f"Payment amount mismatch: gateway received Rs {g_val}, but expected Rs {order.total_amount}.",
-                            "status": "FAILED"
-                        }
-                except (ValueError, TypeError):
-                    pass
-
             is_verified_paid = True
-            # Fetch payment details from Cashfree
+            if cf_order_data.get("order_amount") is not None:
+                gateway_amount = cf_order_data.get("order_amount")
+            if cf_order_data.get("order_currency"):
+                gateway_currency = cf_order_data.get("order_currency")
+
             payments_list = get_cashfree_payments_api(active_cf_order_id)
             if payments_list:
                 for p in payments_list:
                     if (p.get("payment_status") or "").upper() == "SUCCESS":
                         resolved_payment_id = str(p.get("cf_payment_id") or p.get("payment_id") or resolved_payment_id)
                         payment_method = p.get("payment_group") or payment_method
+                        completion_time = p.get("payment_completion_time") or p.get("payment_time") or completion_time
+                        bank_ref = p.get("bank_reference") or bank_ref
+                        if p.get("payment_amount") is not None:
+                            gateway_amount = p.get("payment_amount")
+                        if p.get("payment_currency"):
+                            gateway_currency = p.get("payment_currency")
                         break
 
-
         if not is_verified_paid:
-            # Check if order is expired or terminated
             if order_status in ("EXPIRED", "TERMINATED", "FAILED"):
                 payment.payment_status = "FAILED"
                 payment.failure_reason = f"Cashfree order status is {order_status}."
@@ -872,10 +1214,27 @@ def verify_and_confirm_payment(
                 db.commit()
 
                 # Release held slot if hold_id exists
-                hold_id = (booking_payload or {}).get("hold_id")
+                meta = order.metadata_json if isinstance(order.metadata_json, dict) else {}
+                bp = booking_payload or meta.get("booking_payload") or {}
+                hold_id = bp.get("hold_id")
                 if hold_id:
                     try:
                         release_slot_hold(hold_id)
+                    except Exception:
+                        pass
+
+                contact = _resolve_patient_contact(db, payment.user_id, order, bp)
+                doc_name = meta.get("doctor_name") or "Consulting Doctor"
+                if contact.get("patient_email"):
+                    try:
+                        dispatch_payment_failed_email(
+                            payment=payment.to_dict(),
+                            order=order.to_dict(),
+                            patient_name=contact["patient_name"],
+                            patient_email=contact["patient_email"],
+                            doctor_name=doc_name,
+                            reason=payment.failure_reason,
+                        )
                     except Exception:
                         pass
 
@@ -891,47 +1250,21 @@ def verify_and_confirm_payment(
                 "status": "PENDING"
             }
 
-        # 3. Successful Verification: Update Payment & Order Status
-        payment.cf_payment_id = resolved_payment_id
-        payment.razorpay_payment_id = resolved_payment_id # for backwards compatibility
-        payment.payment_method = payment_method
-        payment.payment_status = "SUCCESS"
-        payment.signature_verified = True
-        payment.updated_at = datetime.utcnow()
-
-        order.payment_status = "SUCCESS"
-        order.order_status = "confirmed"
-        order.updated_at = datetime.utcnow()
-
-        # 4. Handle Associated Appointment Booking (Atomic Slot Reservation)
-        appointment_result = None
-        target_booking_payload = booking_payload or (order.metadata_json.get("booking_payload") if order.metadata_json else None)
-
-        if target_booking_payload:
-            target_booking_payload["payment_reference"] = resolved_payment_id
-            target_booking_payload["fee"] = order.total_amount
-            target_booking_payload["payment_status"] = "paid"
-            booking_res = book_appointment_atomic(target_booking_payload)
-            if booking_res.get("success"):
-                apt_info = booking_res.get("appointment", {})
-                apt_id = apt_info.get("id")
-                payment.booking_id = apt_id
-                order.booking_id = apt_id
-                appointment_result = apt_info
-            else:
-                logger.error(f"Atomic appointment booking failed after successful payment: {booking_res.get('error')}")
-                raise ValueError(booking_res.get("error", "Failed to atomically reserve appointment slot."))
-
-        db.commit()
-
-        logger.info(f"[Cashfree] Payment verified and confirmed: {payment.id}, order={active_cf_order_id}, apt={payment.booking_id}")
-        return {
-            "success": True,
-            "message": "Payment successfully verified with Cashfree and appointment confirmed.",
-            "payment": payment.to_dict(),
-            "order": order.to_dict(),
-            "appointment": appointment_result
-        }
+        # 3. Verified PAID: finalize Payment, Order, Appointment (or Reconciliation flag), & Event Emails
+        final_res = _finalize_verified_payment_and_booking(
+            db,
+            payment,
+            order,
+            resolved_payment_id=resolved_payment_id,
+            payment_method=payment_method,
+            gateway_amount=gateway_amount,
+            gateway_currency=gateway_currency,
+            payment_completion_time=completion_time,
+            bank_reference=bank_ref,
+            booking_payload_override=booking_payload,
+        )
+        logger.info(f"[Cashfree] Payment verification outcome: {payment.id}, order={active_cf_order_id}, apt={payment.booking_id}, status={final_res.get('status')}")
+        return final_res
     except Exception as e:
         db.rollback()
         logger.error(f"Error verifying Cashfree payment: {e}", exc_info=True)
@@ -948,26 +1281,29 @@ def process_webhook_event(
 ) -> Dict[str, Any]:
     """
     Handles asynchronous Cashfree webhook events with signature validation,
-    timestamp checks, and event idempotency.
+    deterministic idempotency, amount/currency enforcement, reconciliation,
+    and strictly separated email notifications.
     """
     # 1. Signature Verification
     if not verify_cashfree_webhook_signature(raw_body, signature_header, timestamp_header):
         logger.warning("[Cashfree Webhook] Signature verification failed.")
         return {"success": False, "error": "Invalid webhook signature", "status_code": 400}
 
-    # 2. Extract Event Data
-    # Cashfree Webhook Schema:
-    # {"data": {"order": {"order_id": "..."}, "payment": {"cf_payment_id": "...", "payment_status": "SUCCESS"}}, "type": "PAYMENT_SUCCESS_WEBHOOK"}
-    data = event_data.get("data", {})
-    order_entity = data.get("order", {})
-    payment_entity = data.get("payment", {})
-    refund_entity = data.get("refund", {})
+    # 2. Extract Event Data cleanly
+    data = event_data.get("data", {}) if isinstance(event_data, dict) else {}
+    order_entity = data.get("order", {}) or {}
+    payment_entity = data.get("payment", {}) or {}
+    refund_entity = data.get("refund", {}) or {}
 
     event_type = event_data.get("type") or event_data.get("event") or ""
-    event_id = event_data.get("event_id") or f"cf_evt_{uuid.uuid4().hex[:12]}"
-
     cf_order_id = order_entity.get("order_id") or event_data.get("order_id")
     cf_payment_id = payment_entity.get("cf_payment_id") or payment_entity.get("payment_id")
+    event_time = event_data.get("event_time") or payment_entity.get("payment_time") or ""
+
+    # Deterministic idempotency key even if Cashfree webhook omits top-level event_id
+    event_id = event_data.get("event_id") or (
+        f"{event_type}:{cf_order_id or 'none'}:{cf_payment_id or refund_entity.get('cf_refund_id') or 'none'}:{event_time}"
+    )
 
     if not cf_order_id and not cf_payment_id:
         return {"success": True, "message": "Ignored webhook without valid order or payment identifiers"}
@@ -990,62 +1326,80 @@ def process_webhook_event(
             return {"success": True, "message": "Payment not tracked in local database"}
 
         # Idempotency Check: deduplicate processed webhook event IDs
-        processed_events = payment.webhook_event_ids or []
+        processed_events = list(payment.webhook_event_ids or [])
         if event_id in processed_events:
-            return {"success": True, "message": "Duplicate webhook event skipped"}
+            return {
+                "success": True,
+                "duplicate": True,
+                "message": "Duplicate webhook event skipped",
+                "payment": payment.to_dict(),
+                "booking_id": payment.booking_id,
+            }
 
         processed_events.append(event_id)
         payment.webhook_event_ids = processed_events
 
         order = db.query(Order).filter_by(id=payment.order_id).first()
+        if not order:
+            db.commit()
+            return {"success": True, "message": "Order missing for webhook payment"}
 
         # 3. State Machine Transitions based on Event Type
         if event_type in ("PAYMENT_SUCCESS_WEBHOOK", "payment.captured", "order.paid"):
-            # Security verification: Ensure webhook payment amount matches order total amount
             webhook_amount = payment_entity.get("payment_amount") or order_entity.get("order_amount")
-            if webhook_amount is not None and order:
-                try:
-                    w_val = float(webhook_amount)
-                    if abs(w_val - float(order.total_amount)) > 0.01:
-                        logger.error(f"[Webhook] Payment amount mismatch: received Rs {w_val}, expected Rs {order.total_amount}")
-                        payment.payment_status = "FAILED"
-                        payment.failure_reason = f"Payment amount mismatch in webhook: received Rs {w_val}, expected Rs {order.total_amount}"
-                        db.commit()
-                        return {"success": False, "error": "Payment amount mismatch"}
-                except (ValueError, TypeError):
-                    pass
+            webhook_currency = payment_entity.get("payment_currency") or order_entity.get("order_currency")
+            pay_method = payment_entity.get("payment_group") or payment.payment_method or "upi"
+            comp_time = payment_entity.get("payment_completion_time") or payment_entity.get("payment_time") or event_time
+            bank_ref = payment_entity.get("bank_reference")
 
-            payment.payment_status = "SUCCESS"
-            payment.signature_verified = True
-            if cf_payment_id:
-                payment.cf_payment_id = str(cf_payment_id)
-                payment.razorpay_payment_id = str(cf_payment_id)
-
-            if order:
-                order.payment_status = "SUCCESS"
-                order.order_status = "confirmed"
-
-            # If appointment booking payload is pending in metadata and not booked yet
-            if not payment.booking_id and order and order.metadata_json:
-                booking_payload = order.metadata_json.get("booking_payload")
-                if booking_payload:
-                    booking_payload["payment_reference"] = payment.cf_payment_id or cf_order_id
-                    booking_payload["fee"] = order.total_amount
-                    booking_payload["payment_status"] = "paid"
-                    try:
-                        b_res = book_appointment_atomic(booking_payload)
-                        if b_res.get("success"):
-                            apt_id = b_res.get("appointment", {}).get("id")
-                            payment.booking_id = apt_id
-                            order.booking_id = apt_id
-                    except Exception as err:
-                        logger.error(f"[Webhook] Failed to confirm appointment on webhook success: {err}")
+            res = _finalize_verified_payment_and_booking(
+                db,
+                payment,
+                order,
+                resolved_payment_id=str(cf_payment_id or payment.cf_payment_id or cf_order_id),
+                payment_method=pay_method,
+                gateway_amount=webhook_amount,
+                gateway_currency=webhook_currency,
+                payment_completion_time=comp_time,
+                bank_reference=bank_ref,
+            )
+            return {
+                **res,
+                "message": f"Cashfree webhook {event_type} handled successfully",
+            }
 
         elif event_type in ("PAYMENT_FAILED_WEBHOOK", "PAYMENT_USER_DROPPED_WEBHOOK", "payment.failed"):
             payment.payment_status = "FAILED"
-            payment.failure_reason = payment_entity.get("payment_message") or "Payment declined at Cashfree"
-            if order:
-                order.payment_status = "FAILED"
+            payment.failure_reason = payment_entity.get("payment_message") or "Payment declined or cancelled at Cashfree"
+            payment.updated_at = datetime.utcnow()
+            order.payment_status = "FAILED"
+            order.updated_at = datetime.utcnow()
+            db.commit()
+
+            meta = order.metadata_json if isinstance(order.metadata_json, dict) else {}
+            bp = meta.get("booking_payload") or {}
+            if bp.get("hold_id"):
+                try:
+                    release_slot_hold(bp["hold_id"])
+                except Exception:
+                    pass
+
+            contact = _resolve_patient_contact(db, payment.user_id, order, bp)
+            doc_name = meta.get("doctor_name") or "Consulting Doctor"
+            if contact.get("patient_email"):
+                try:
+                    dispatch_payment_failed_email(
+                        payment=payment.to_dict(),
+                        order=order.to_dict(),
+                        patient_name=contact["patient_name"],
+                        patient_email=contact["patient_email"],
+                        doctor_name=doc_name,
+                        reason=payment.failure_reason,
+                    )
+                except Exception:
+                    pass
+
+            return {"success": True, "message": f"Cashfree webhook {event_type} handled successfully"}
 
         elif event_type in ("REFUND_STATUS_WEBHOOK", "refund.processed", "refund.created"):
             refund_status = (refund_entity.get("refund_status") or "").upper()
@@ -1053,17 +1407,42 @@ def process_webhook_event(
                 payment.payment_status = "REFUNDED"
                 payment.refund_status = "processed"
                 payment.refund_amount = float(refund_entity.get("refund_amount") or payment.amount)
-                payment.cf_refund_id = str(refund_entity.get("cf_refund_id") or refund_entity.get("refund_id") or payment.cf_refund_id)
+                payment.cf_refund_id = str(refund_entity.get("cf_refund_id") or refund_entity.get("refund_id") or payment.cf_refund_id or "")
                 payment.refund_id = payment.cf_refund_id
-                if order:
-                    order.payment_status = "REFUNDED"
-                    order.order_status = "cancelled"
+                order.payment_status = "REFUNDED"
+                order.order_status = "cancelled"
+                if payment.booking_id:
+                    apt = db.query(Appointment).filter_by(id=payment.booking_id).first()
+                    if apt:
+                        apt.status = "cancelled"
+                        apt.payment_status = "refunded"
+                        apt.cancellation_reason = "Payment refunded via Cashfree"
+                payment.updated_at = datetime.utcnow()
+                order.updated_at = datetime.utcnow()
+                db.commit()
 
-        payment.updated_at = datetime.utcnow()
-        if order:
-            order.updated_at = datetime.utcnow()
+                meta = order.metadata_json if isinstance(order.metadata_json, dict) else {}
+                contact = _resolve_patient_contact(db, payment.user_id, order, meta.get("booking_payload"))
+                if contact.get("patient_email"):
+                    try:
+                        dispatch_refund_processed_email(
+                            payment=payment.to_dict(),
+                            order=order.to_dict(),
+                            patient_name=contact["patient_name"],
+                            patient_email=contact["patient_email"],
+                            refund_amount=payment.refund_amount,
+                            refund_id=payment.cf_refund_id or "REFUND",
+                            reason="Refund settled via Cashfree",
+                        )
+                    except Exception:
+                        pass
+            else:
+                db.commit()
 
-        db.commit()
+        else:
+            payment.updated_at = datetime.utcnow()
+            db.commit()
+
         return {"success": True, "message": f"Cashfree webhook {event_type} handled successfully"}
     except Exception as e:
         db.rollback()
@@ -1079,7 +1458,8 @@ def get_payment_status_by_id(
 ) -> Dict[str, Any]:
     """
     Returns real-time payment status. Enforces user access control.
-    If payment is still PENDING and linked to Cashfree, polls gateway once to refresh status.
+    If payment is CREATED/PENDING or SUCCESS-without-booking, queries Cashfree and
+    runs full verification/reconciliation so redirect returns never leave orphan payments.
     """
     db = SessionLocal()
     try:
@@ -1099,40 +1479,68 @@ def get_payment_status_by_id(
             if not user or user.role not in ("admin", "doctor"):
                 return {"success": False, "error": "Access denied: Unauthorized to view this transaction."}
 
-        # If payment is currently CREATED / PENDING, actively query Cashfree for real-time status
-        if payment.payment_status in ("CREATED", "PENDING") and payment.payment_mode == "cashfree" and payment.cf_order_id:
+        order = db.query(Order).filter_by(id=payment.order_id).first()
+
+        # Reconcile automatically when CREATED/PENDING (Cashfree shows PAID) OR when SUCCESS lacks an Appointment
+        needs_cf_check = (
+            payment.payment_mode == "cashfree"
+            and payment.cf_order_id
+            and (
+                payment.payment_status in ("CREATED", "PENDING")
+                or (payment.payment_status == "SUCCESS" and not payment.booking_id and payment.reconciliation_status != "REQUIRES_MANUAL_RESOLUTION")
+            )
+        )
+        if needs_cf_check and order:
             try:
                 cf_data = get_cashfree_order_api(payment.cf_order_id)
                 cf_status = (cf_data.get("order_status") or "").upper()
                 if cf_status == "PAID":
-                    payment.payment_status = "SUCCESS"
-                    payment.signature_verified = True
-                    payment.updated_at = datetime.utcnow()
-                    db.commit()
-            except Exception:
-                pass
-
-        order = db.query(Order).filter_by(id=payment.order_id).first()
+                    payments_list = get_cashfree_payments_api(payment.cf_order_id)
+                    cf_pay_id = payment.cf_payment_id or payment.cf_order_id
+                    pay_method = payment.payment_method or "upi"
+                    comp_time = payment.payment_completion_time
+                    bank_ref = payment.bank_reference
+                    gw_amt = cf_data.get("order_amount")
+                    gw_curr = cf_data.get("order_currency")
+                    for p_item in (payments_list or []):
+                        if (p_item.get("payment_status") or "").upper() == "SUCCESS":
+                            cf_pay_id = str(p_item.get("cf_payment_id") or p_item.get("payment_id") or cf_pay_id)
+                            pay_method = p_item.get("payment_group") or pay_method
+                            comp_time = p_item.get("payment_completion_time") or p_item.get("payment_time") or comp_time
+                            bank_ref = p_item.get("bank_reference") or bank_ref
+                            if p_item.get("payment_amount") is not None:
+                                gw_amt = p_item.get("payment_amount")
+                            if p_item.get("payment_currency"):
+                                gw_curr = p_item.get("payment_currency")
+                            break
+                    _finalize_verified_payment_and_booking(
+                        db,
+                        payment,
+                        order,
+                        resolved_payment_id=cf_pay_id,
+                        payment_method=pay_method,
+                        gateway_amount=gw_amt,
+                        gateway_currency=gw_curr,
+                        payment_completion_time=comp_time,
+                        bank_reference=bank_ref,
+                    )
+                    db.refresh(payment)
+                    db.refresh(order)
+            except Exception as sync_err:
+                logger.warning(f"[Payment Status] Background Cashfree sync failed: {sync_err}")
 
         appointment_data = None
         if payment.booking_id:
             apt = db.query(Appointment).filter_by(id=payment.booking_id).first()
             if apt:
-                appointment_data = {
-                    "id": apt.id,
-                    "reference": apt.appointment_reference,
-                    "doctor_name": apt.doctor_name,
-                    "doctor_specialty": apt.doctor_specialty,
-                    "date": apt.date,
-                    "time": apt.time,
-                    "meeting_link": apt.meeting_link
-                }
+                appointment_data = _build_appointment_summary(db, apt)
 
         return {
             "success": True,
             "payment": payment.to_dict(),
             "order": order.to_dict() if order else None,
             "appointment": appointment_data,
+            "reconciliation_required": bool(payment.reconciliation_status == "REQUIRES_MANUAL_RESOLUTION" or (order and order.order_status == "REQUIRES_RECONCILIATION")),
             "status": payment.payment_status
         }
     finally:
@@ -1269,6 +1677,23 @@ def process_payment_refund(
 
         db.commit()
 
+        # Dispatch REFUND_PROCESSED email -> Patient ONLY
+        try:
+            meta = (order.metadata_json if order and isinstance(order.metadata_json, dict) else {})
+            contact = _resolve_patient_contact(db, payment.user_id, order, meta.get("booking_payload"))
+            if contact.get("patient_email"):
+                dispatch_refund_processed_email(
+                    payment=payment.to_dict(),
+                    order=order.to_dict() if order else {},
+                    patient_name=contact["patient_name"],
+                    patient_email=contact["patient_email"],
+                    refund_amount=refund_amount,
+                    refund_id=resolved_refund_id,
+                    reason=reason or "Patient consultation cancellation",
+                )
+        except Exception:
+            pass
+
         logger.info(f"[Cashfree] Refund processed: payment={payment.id}, refund_id={resolved_refund_id}, amount={refund_amount}")
         return {
             "success": True,
@@ -1282,5 +1707,142 @@ def process_payment_refund(
         db.rollback()
         logger.error(f"Refund error: {e}", exc_info=True)
         return {"success": False, "error": str(e)}
+    finally:
+        db.close()
+
+
+def reconcile_payment(
+    payment_or_order_id: str,
+    user_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Safe reconciliation workflow for any paid Cashfree order missing an Appointment
+    or stuck in CREATED/PENDING/REQUIRES_RECONCILIATION.
+    Never double-charges and never creates duplicate appointments.
+    """
+    db = SessionLocal()
+    try:
+        payment = db.query(Payment).filter(
+            (Payment.id == payment_or_order_id)
+            | (Payment.cf_order_id == payment_or_order_id)
+            | (Payment.razorpay_order_id == payment_or_order_id)
+            | (Payment.order_id == payment_or_order_id)
+            | (Payment.cf_payment_id == payment_or_order_id)
+        ).first()
+        if not payment:
+            return {"success": False, "error": "Payment record not found."}
+
+        if user_id and payment.user_id != user_id:
+            u = db.query(User).filter_by(id=user_id).first()
+            if not u or u.role != "admin":
+                return {"success": False, "error": "Unauthorized reconciliation attempt."}
+
+        order = db.query(Order).filter_by(id=payment.order_id).first()
+        if not order:
+            return {"success": False, "error": "Associated order record not found."}
+
+        cf_order_id = payment.cf_order_id or payment.razorpay_order_id
+        gw_amt = order.total_amount
+        gw_curr = order.currency
+        cf_pay_id = payment.cf_payment_id or cf_order_id
+        pay_method = payment.payment_method or "upi"
+        comp_time = payment.payment_completion_time
+        bank_ref = payment.bank_reference
+
+        if payment.payment_mode == "cashfree" and cf_order_id:
+            cf_order = get_cashfree_order_api(cf_order_id)
+            cf_status = (cf_order.get("order_status") or "").upper()
+            if cf_status != "PAID" and payment.payment_status != "SUCCESS":
+                return {
+                    "success": False,
+                    "status": cf_status or payment.payment_status,
+                    "error": f"Cashfree gateway does not report PAID for order {cf_order_id} (status: {cf_status or payment.payment_status}).",
+                }
+            if cf_order.get("order_amount") is not None:
+                gw_amt = cf_order.get("order_amount")
+            if cf_order.get("order_currency"):
+                gw_curr = cf_order.get("order_currency")
+            for p_item in (get_cashfree_payments_api(cf_order_id) or []):
+                if (p_item.get("payment_status") or "").upper() == "SUCCESS":
+                    cf_pay_id = str(p_item.get("cf_payment_id") or p_item.get("payment_id") or cf_pay_id)
+                    pay_method = p_item.get("payment_group") or pay_method
+                    comp_time = p_item.get("payment_completion_time") or p_item.get("payment_time") or comp_time
+                    bank_ref = p_item.get("bank_reference") or bank_ref
+                    break
+
+        return _finalize_verified_payment_and_booking(
+            db,
+            payment,
+            order,
+            resolved_payment_id=str(cf_pay_id),
+            payment_method=pay_method,
+            gateway_amount=gw_amt,
+            gateway_currency=gw_curr,
+            payment_completion_time=comp_time,
+            bank_reference=bank_ref,
+        )
+    finally:
+        db.close()
+
+
+def get_payment_settlement_details(payment_id: str, user_id: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Retrieves non-sensitive Cashfree settlement/recon details for a verified payment.
+    Note: Exact merchant payout bank account details are managed strictly in Cashfree Merchant Dashboard.
+    """
+    db = SessionLocal()
+    try:
+        payment = db.query(Payment).filter(
+            (Payment.id == payment_id)
+            | (Payment.cf_order_id == payment_id)
+            | (Payment.order_id == payment_id)
+        ).first()
+        if not payment:
+            return {"success": False, "error": "Payment record not found."}
+
+        if user_id and payment.user_id != user_id:
+            u = db.query(User).filter_by(id=user_id).first()
+            if not u or u.role != "admin":
+                return {"success": False, "error": "Access denied."}
+
+        base_url = get_cashfree_base_url()
+        headers = get_cashfree_headers()
+        recon_match = None
+        if payment.payment_mode == "cashfree" and payment.cf_order_id:
+            try:
+                start_dt = (payment.created_at - timedelta(days=1)).strftime("%Y-%m-%dT00:00:00Z") if payment.created_at else "2026-11-29T00:00:00Z"
+                end_dt = (datetime.utcnow() + timedelta(days=1)).strftime("%Y-%m-%dT23:59:59Z")
+                resp = requests.post(
+                    f"{base_url}/recon",
+                    headers=headers,
+                    json={"pagination": {"limit": 50}, "filters": {"start_date": start_dt, "end_date": end_dt}},
+                    timeout=12,
+                )
+                if resp.ok:
+                    for item in (resp.json().get("data") or []):
+                        if item.get("order_id") == payment.cf_order_id:
+                            recon_match = item
+                            break
+            except Exception as exc:
+                logger.warning(f"[Settlement] Recon lookup failed cleanly: {exc}")
+
+        settled = bool(recon_match and recon_match.get("settlement_utr"))
+        return {
+            "success": True,
+            "payment_id": payment.id,
+            "cf_order_id": payment.cf_order_id,
+            "cf_payment_id": payment.cf_payment_id,
+            "cashfree_env": "PRODUCTION" if is_cashfree_production() else "SANDBOX",
+            "settlement_status": "SETTLED" if settled else "PENDING_SETTLEMENT",
+            "settlement_amount": recon_match.get("amount_settled") if recon_match else payment.amount,
+            "settlement_utr": recon_match.get("settlement_utr") if recon_match else None,
+            "settlement_date": recon_match.get("settlement_date") if recon_match else None,
+            "bank_reference": payment.bank_reference or (recon_match.get("payment_utr") if recon_match else None),
+            "note": (
+                "Cashfree settles captured funds directly to the merchant bank account registered and approved "
+                "in your Cashfree Merchant Dashboard according to Cashfree's settlement cycle (not directly to a personal phone number). "
+                "View exact bank settlement & payout UTR status in Cashfree Merchant Dashboard -> Settlements."
+            ),
+        }
     finally:
         db.close()

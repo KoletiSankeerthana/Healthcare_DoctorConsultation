@@ -1,31 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import path from "path";
-import { spawnSync } from "child_process";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { callDbBridge } from "@/lib/dbBridge";
+import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
 
-const BACKEND_URL = getBackendApiUrl();
-
-function callDbBridge(action: string, args: string[] = [], stdinPayload?: any): any {
-  try {
-    const scriptPath = path.join(process.cwd(), "backend", "app", "services", "db_bridge.py");
-    const cmdArgs = [scriptPath, action, ...args];
-    const opts: any = {
-      encoding: "utf-8",
-      timeout: 8000,
-      maxBuffer: 10 * 1024 * 1024
-    };
-    if (stdinPayload !== undefined) {
-      opts.input = typeof stdinPayload === "string" ? stdinPayload : JSON.stringify(stdinPayload);
-    }
-    const result = spawnSync("python", cmdArgs, opts);
-    if (result.status === 0 && result.stdout) {
-      return JSON.parse(result.stdout.trim());
-    }
-  } catch (err) {
-    console.error(`db_bridge ${action} error:`, err);
-  }
-  return null;
-}
+export const dynamic = "force-dynamic";
 
 // GET - Cancellation Policy and Eligibility
 export async function GET(
@@ -34,30 +11,29 @@ export async function GET(
 ) {
   const resolved = await params;
   const id = resolved.id;
+  const backendUrl = getBackendApiUrl();
 
-  // Try FastAPI backend first
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 600);
-    const res = await fetch(`${BACKEND_URL}/appointments/${id}/cancellation-policy`, { signal: controller.signal });
-    clearTimeout(timeoutId);
+    const res = await fetchBackendWithRetry(`${backendUrl}/appointments/${encodeURIComponent(id)}/cancellation-policy`, {
+      timeoutMs: 10000
+    });
     if (res.ok) {
       const data = await res.json();
       return NextResponse.json(data, { status: 200 });
     }
   } catch (e) {}
 
-  // Fallback to db_bridge
-  const res = callDbBridge("check_cancellation_policy", [id]);
-  if (!res) {
-    return NextResponse.json({
-      eligible: true,
-      hours_remaining: 48,
-      deadline_hours: 24,
-      cancellation_policy: "Free cancellation permitted up to 24 hours before consultation. Non-refundable policy applies."
-    }, { status: 200 });
+  if (!isRemoteBackendUrl(backendUrl)) {
+    const res = callDbBridge("check_cancellation_policy", [id]);
+    if (res) return NextResponse.json(res, { status: 200 });
   }
-  return NextResponse.json(res, { status: 200 });
+
+  return NextResponse.json({
+    eligible: true,
+    hours_remaining: 48,
+    deadline_hours: 24,
+    cancellation_policy: "Free cancellation permitted up to 24 hours before consultation. Non-refundable policy applies."
+  }, { status: 200 });
 }
 
 // Reschedule
@@ -92,25 +68,30 @@ export async function DELETE(
     if (body.cancelled_by) cancelled_by = body.cancelled_by;
   } catch (e) {}
 
+  const backendUrl = getBackendApiUrl();
+
   // Try FastAPI backend first
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 1200);
-    const res = await fetch(`${BACKEND_URL}/appointments/${id}/cancel`, {
+    const res = await fetchBackendWithRetry(`${backendUrl}/appointments/${encodeURIComponent(id)}/cancel`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ reason, cancelled_by }),
-      signal: controller.signal
+      timeoutMs: 15000
     });
-    clearTimeout(timeoutId);
     if (res.ok) {
       const data = await res.json();
       return NextResponse.json(data, { status: 200 });
     } else {
-      const errData = await res.json();
-      return NextResponse.json({ error: errData.detail || "Cancellation failed." }, { status: res.status });
+      const errData = await res.json().catch(() => ({}));
+      if (isRemoteBackendUrl(backendUrl) || res.status >= 400) {
+        return NextResponse.json({ error: errData.detail || "Cancellation failed." }, { status: res.status });
+      }
     }
-  } catch (e) {}
+  } catch (e: any) {
+    if (isRemoteBackendUrl(backendUrl)) {
+      return NextResponse.json({ error: e?.message || "Cancellation service temporarily unreachable." }, { status: 503 });
+    }
+  }
 
   // Fallback to db_bridge
   const res = callDbBridge("cancel_appointment", [], { appointment_id: id, reason, cancelled_by });

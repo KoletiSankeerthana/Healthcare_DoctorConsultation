@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/server-auth";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
 import { callDbBridge } from "@/lib/pythonBridge";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
+
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate"
+};
 
 export async function GET(request: NextRequest) {
   const { user, error } = await requireAuth(request);
@@ -10,6 +16,7 @@ export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const role = user.role;
   const backendUrl = getBackendApiUrl();
+  const authHeader = getBackendAuthorizationHeader(request, user);
 
   const docId = searchParams.get("doctor_id") || user.doctor_id || user.id;
   const patId = searchParams.get("patient_id") || user.patient_id || user.id;
@@ -24,22 +31,23 @@ export async function GET(request: NextRequest) {
       params.set("patient_id", patId);
     }
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
-    const apiRes = await fetch(`${backendUrl}/notifications?${params.toString()}`, {
-      headers: {
-        Authorization: request.headers.get("authorization") || ""
-      },
-      signal: controller.signal
+    const apiRes = await fetchBackendWithRetry(`${backendUrl}/notifications?${params.toString()}`, {
+      headers: authHeader ? { Authorization: authHeader } : {},
+      timeoutMs: 12000
     });
-    clearTimeout(timeoutId);
 
     if (apiRes.ok) {
       const data = await apiRes.json();
-      return NextResponse.json(data, { status: 200 });
+      return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
+    }
+    if (isRemoteBackendUrl(backendUrl)) {
+      return NextResponse.json([], { status: 200, headers: NO_STORE_HEADERS });
     }
   } catch (netErr: any) {
     console.warn("[Notifications] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
+    if (isRemoteBackendUrl(backendUrl)) {
+      return NextResponse.json([], { status: 200, headers: NO_STORE_HEADERS });
+    }
   }
 
   // 2. Local fallback

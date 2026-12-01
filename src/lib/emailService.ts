@@ -302,7 +302,7 @@ export async function sendAppointmentConfirmationEmails(
   const patientEmail = appointment.patient_email || "sankeerthana2905@gmail.com";
   const doctorName = appointment.doctor_name || "Dr. Sankeerthana";
   const doctorSpecialty = appointment.doctor_specialty || "General Physician";
-  const doctorEmail = appointment.doctor_email || "koletisankeerthana@gmail.com";
+  const doctorEmail = appointment.doctor_email || (appointment.doctor_id === "doc-sankeerthana" ? "koletisankeerthana@gmail.com" : "");
 
   const roomUrl = appointment.meeting_room_id
     ? `${appUrl}/consultation/${appointment.meeting_room_id}?role=patient&name=${encodeURIComponent(patientName)}`
@@ -1199,5 +1199,77 @@ Support: sankeerthanakoleti@gmail.com | Phone: 9182932559
     htmlContent,
     textContent,
     idempotencyKey: `pwd-reset-otp-${payload.email}-${Date.now().toString(36)}`
+  });
+}
+
+export interface PaymentReceiptPayload {
+  paymentId: string;
+  orderId: string;
+  orderReference: string;
+  cfOrderId?: string;
+  cfPaymentId?: string;
+  amount: number;
+  consultationAmount?: number;
+  platformFee?: number;
+  currency?: string;
+  paymentDate?: string;
+  patientName: string;
+  patientEmail: string;
+  doctorName: string;
+  appointmentReference?: string;
+  appointmentId?: string;
+}
+
+/**
+ * EVENT: PAYMENT_SUCCESS -> Patient ONLY payment acknowledgement & receipt.
+ * Never dispatched to doctors.
+ */
+export async function sendPaymentReceiptEmail(payload: PaymentReceiptPayload): Promise<EmailDispatchResult> {
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://healthcare-doctor-consultation.vercel.app";
+  const subtotal = payload.consultationAmount ?? Math.max(payload.amount - (payload.platformFee ?? 10), 0);
+  const platformFee = payload.platformFee ?? 10;
+  const paidAt = payload.paymentDate || new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
+  const ref = payload.appointmentReference || payload.orderReference;
+  const payRef = payload.cfPaymentId || payload.paymentId;
+
+  const subject = "Payment Receipt & Acknowledgement – Healvia";
+  const htmlContent = `<!DOCTYPE html>
+<html><body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:#EDF5FA;padding:24px;color:#163B63;">
+<div style="max-width:600px;margin:0 auto;background:#fff;border-radius:20px;border:1px solid #D5E4EF;overflow:hidden;">
+  <div style="background:linear-gradient(135deg,#123D68,#163B63);color:#fff;padding:28px;">
+    <span style="display:inline-block;padding:4px 12px;background:rgba(32,184,173,0.2);color:#20B8AD;border-radius:999px;font-size:11px;font-weight:700;text-transform:uppercase;">Payment Receipt</span>
+    <h1 style="margin:10px 0 4px;font-size:22px;">Payment Acknowledgement – Healvia</h1>
+    <p style="margin:0;font-size:13px;opacity:0.85;">Verified Cashfree Transaction Receipt</p>
+  </div>
+  <div style="padding:28px;font-size:13.5px;line-height:1.6;">
+    <p>Dear <strong>${payload.patientName}</strong>,</p>
+    <p>We have received and verified your payment of <strong>INR ${Number(payload.amount).toFixed(2)}</strong>.</p>
+    <div style="background:#F8FBFE;border:1px solid #DCECF8;border-radius:14px;padding:16px;margin:18px 0;">
+      <div><strong>Patient Name:</strong> ${payload.patientName}</div>
+      <div><strong>Doctor:</strong> ${payload.doctorName}</div>
+      <div><strong>Consultation Fee:</strong> INR ${Number(subtotal).toFixed(2)}</div>
+      <div><strong>Platform Fee:</strong> INR ${Number(platformFee).toFixed(2)}</div>
+      <div><strong>Total Paid:</strong> INR ${Number(payload.amount).toFixed(2)} (${payload.currency || "INR"})</div>
+      <div><strong>Payment Status:</strong> SUCCESS</div>
+      <div><strong>Payment Reference:</strong> ${payRef}</div>
+      <div><strong>Order ID:</strong> ${payload.cfOrderId || payload.orderId} (${payload.orderReference})</div>
+      <div><strong>Appointment Reference:</strong> ${ref}</div>
+      <div><strong>Payment Date:</strong> ${paidAt}</div>
+    </div>
+    <p><a href="${appUrl}/patient/payments" style="display:inline-block;padding:12px 24px;background:#258FE5;color:#fff;text-decoration:none;border-radius:999px;font-weight:600;">View Payment History &rarr;</a></p>
+  </div>
+</div></body></html>`;
+
+  const textContent = `Healvia Payment Receipt & Acknowledgement\n\nDear ${payload.patientName},\nPayment verified with Cashfree:\n- Total Paid: INR ${Number(payload.amount).toFixed(2)} (Consultation: INR ${Number(subtotal).toFixed(2)} + Platform Fee: INR ${Number(platformFee).toFixed(2)})\n- Payment Reference: ${payRef}\n- Order ID: ${payload.cfOrderId || payload.orderId} (${payload.orderReference})\n- Payment Date: ${paidAt}\n- Doctor: ${payload.doctorName}\n- Appointment Ref: ${ref}\n- Status: SUCCESS\n`;
+
+  return sendNotificationEmail({
+    appointmentId: payload.appointmentId || payload.orderId || payload.paymentId,
+    recipientEmail: payload.patientEmail,
+    recipientRole: "patient",
+    recipientName: payload.patientName,
+    subject,
+    htmlContent,
+    textContent,
+    idempotencyKey: `payment-success-patient-${payload.paymentId}`
   });
 }

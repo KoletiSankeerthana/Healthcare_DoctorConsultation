@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
 
-const BACKEND_URL = getBackendApiUrl();
+export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   try {
@@ -20,23 +20,31 @@ export async function POST(request: NextRequest) {
       // Malformed JSON
     }
 
-    // Try forwarding to FastAPI backend over HTTP first
+    const backendUrl = getBackendApiUrl();
+
+    // Forward to FastAPI backend with retry on transient cold start
     try {
-      const fastApiRes = await fetch(`${BACKEND_URL}/payments/webhook`, {
+      const fastApiRes = await fetchBackendWithRetry(`${backendUrl}/payments/webhook`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "x-webhook-signature": signatureHeader,
           "x-webhook-timestamp": timestampHeader
         },
-        body: rawBody
+        body: rawBody,
+        timeoutMs: 20000
       });
+      const data = await fastApiRes.json().catch(() => ({}));
       if (fastApiRes.ok) {
-        const data = await fastApiRes.json();
         return NextResponse.json(data, { status: 200 });
       }
-    } catch (e) {
-      // Fall through to DB bridge
+      if (fastApiRes.status === 400 || isRemoteBackendUrl(backendUrl)) {
+        return NextResponse.json(data, { status: fastApiRes.status });
+      }
+    } catch (e: any) {
+      if (isRemoteBackendUrl(backendUrl)) {
+        return NextResponse.json({ error: e?.message || "Webhook forwarding failed" }, { status: 503 });
+      }
     }
 
     const payload = {

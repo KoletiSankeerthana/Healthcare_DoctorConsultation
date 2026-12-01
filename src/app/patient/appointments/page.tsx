@@ -3,6 +3,8 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import Image from "next/image";
+import { useRouter } from "next/navigation";
+import { useAuth } from "@/contexts/AuthContext";
 import {
   Calendar,
   Clock,
@@ -38,8 +40,14 @@ interface AppointmentItem {
   date: string;
   time: string;
   type: "online" | "in-person";
-  status: "upcoming" | "confirmed" | "completed" | "cancelled";
+  status: string;
   fee: number;
+  consultation_amount?: number;
+  platform_fee?: number;
+  total_amount?: number;
+  payment_status?: string;
+  payment_id?: string;
+  cf_order_id?: string;
   meeting_room_id?: string;
   symptoms?: string;
   notes?: string;
@@ -55,6 +63,8 @@ interface PolicyState {
 }
 
 export default function PatientAppointmentsPage() {
+  const router = useRouter();
+  const { user, isAuthenticated, isLoading: authLoading } = useAuth();
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<"upcoming" | "completed" | "cancelled" | "all">("upcoming");
@@ -72,7 +82,10 @@ export default function PatientAppointmentsPage() {
   const fetchAppointments = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch("/api/appointments?role=patient&patient_id=pt-101");
+      const res = await fetch("/api/appointments?role=patient&status=all", {
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
@@ -87,8 +100,13 @@ export default function PatientAppointmentsPage() {
   };
 
   useEffect(() => {
+    if (authLoading) return;
+    if (!isAuthenticated || !user) {
+      router.replace("/login?role=patient&redirect=/patient/appointments");
+      return;
+    }
     fetchAppointments();
-  }, []);
+  }, [authLoading, isAuthenticated, user, router]);
 
   const openCancelModal = async (apt: AppointmentItem) => {
     setCancellingApt(apt);
@@ -345,7 +363,10 @@ export default function PatientAppointmentsPage() {
                           )}
                         </span>
                         <span className="font-semibold text-[#163B63]">
-                          {formatINR(apt.fee || 1500)}
+                          {formatINR(apt.total_amount ?? apt.fee ?? 0)}
+                          <span className="ml-1.5 text-[10px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 uppercase">
+                            {apt.payment_status || "paid"}
+                          </span>
                         </span>
                       </div>
                     </div>

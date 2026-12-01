@@ -575,8 +575,15 @@ class Appointment(Base):
     type = Column(String(32), default="online") # "online" or "in-person"
     status = Column(String(32), default="upcoming", index=True) # "upcoming", "confirmed", "in-progress", "completed", "cancelled", "rescheduled"
     fee = Column(Float, default=800.0)
-    payment_status = Column(String(32), default="paid") # "paid", "pending", "refunded"
+    consultation_amount = Column(Float, nullable=True)
+    platform_fee = Column(Float, default=10.0)
+    total_amount = Column(Float, nullable=True)
+    order_id = Column(String(64), nullable=True, index=True)
+    cf_order_id = Column(String(128), nullable=True, index=True)
+    payment_id = Column(String(64), nullable=True, index=True)
+    payment_status = Column(String(32), default="paid") # "paid", "pending", "refunded", "SUCCESS", "PENDING", "FAILED", "REFUNDED"
     payment_reference = Column(String(128), nullable=True)
+    booking_timestamp = Column(DateTime, nullable=True)
     symptoms = Column(Text, nullable=True)
     notes = Column(Text, nullable=True)
     clinic_name = Column(String(255), nullable=True)
@@ -1048,6 +1055,10 @@ class Payment(Base):
     signature_verified = Column(Boolean, default=False)
     webhook_event_ids = Column(JSON, default=list) # Array of webhook event IDs processed for idempotency
     failure_reason = Column(Text, nullable=True)
+    bank_reference = Column(String(128), nullable=True)
+    payment_completion_time = Column(String(64), nullable=True)
+    reconciliation_status = Column(String(64), default="NONE") # NONE, PENDING, RECOVERED, REQUIRES_MANUAL_RESOLUTION
+    reconciliation_reason = Column(Text, nullable=True)
     refund_amount = Column(Float, default=0.0)
     refund_status = Column(String(32), default="none") # none, requested, processed, failed
     refund_id = Column(String(128), nullable=True)
@@ -1095,6 +1106,14 @@ class Payment(Base):
             "webhookEventIds": self.webhook_event_ids or [],
             "failure_reason": self.failure_reason,
             "failureReason": self.failure_reason,
+            "bank_reference": self.bank_reference,
+            "bankReference": self.bank_reference,
+            "payment_completion_time": self.payment_completion_time,
+            "paymentCompletionTime": self.payment_completion_time,
+            "reconciliation_status": self.reconciliation_status or "NONE",
+            "reconciliationStatus": self.reconciliation_status or "NONE",
+            "reconciliation_reason": self.reconciliation_reason,
+            "reconciliationReason": self.reconciliation_reason,
             "refund_amount": self.refund_amount,
             "refundAmount": self.refund_amount,
             "refund_status": self.refund_status,

@@ -97,15 +97,19 @@ export default function PatientDashboardPage() {
   const fetchAppointments = async () => {
     setIsLoadingAppointments(true);
     try {
-      const res = await fetch("/api/appointments");
+      const res = await fetch("/api/appointments?status=all", {
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
           const mapped = data.map((item: any) => {
             const matchedDoc = DOCTORS.find((d) => d.id === item.doctor_id);
+            const normStatus = (item.status || "").toLowerCase();
             return {
               id: item.id,
-              appointment_reference: item.appointment_reference,
+              appointment_reference: item.appointment_reference || item.reference,
               doctorId: item.doctor_id,
               doctorName: item.doctor_name || matchedDoc?.name || "Consulting Physician",
               doctorSpecialty: item.doctor_specialty || matchedDoc?.specialty || "General Medicine",
@@ -113,8 +117,9 @@ export default function PatientDashboardPage() {
               date: item.date,
               time: item.time,
               type: item.type || "online",
-              status: item.status === "confirmed" ? "upcoming" : item.status,
-              fee: item.fee || matchedDoc?.consultationFee || 1500,
+              status: normStatus === "confirmed" ? "upcoming" : normStatus,
+              paymentStatus: (item.payment_status || "paid").toUpperCase(),
+              fee: item.total_amount ?? item.fee ?? matchedDoc?.consultationFee ?? 0,
               meeting_room_id: item.meeting_room_id || `ROOM-${item.id}`,
               symptoms: item.symptoms,
               notes: item.notes
@@ -485,7 +490,9 @@ export default function PatientDashboardPage() {
                       </div>
 
                       <div className="flex sm:flex-col items-center sm:items-end justify-between w-full sm:w-auto gap-2">
-                        <span className="text-xs font-bold text-[#163B63] font-serif">{formatINR(apt.fee)} (Paid)</span>
+                        <span className="text-xs font-bold text-[#163B63] font-serif">
+                          {formatINR(apt.fee)} ({apt.paymentStatus || "PAID"})
+                        </span>
                         {apt.appointment_reference && (
                           <span className="text-[10px] font-mono text-[#526A82]">Ref: {apt.appointment_reference}</span>
                         )}

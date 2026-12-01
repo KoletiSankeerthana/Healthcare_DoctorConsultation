@@ -29,44 +29,123 @@ function PaymentSuccessContent() {
 
   const [paymentData, setPaymentData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [reconciling, setReconciling] = useState(false);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  useEffect(() => {
-    async function fetchPaymentDetails() {
-      if (!paymentId && !orderId) {
-        setLoading(false);
-        return;
-      }
-      try {
-        const targetId = paymentId || orderId;
-        const res = await fetch(`/api/payments/${targetId}/status`);
-        if (res.ok) {
-          const data = await res.json();
-          setPaymentData(data);
-        }
-      } catch (err) {
-        console.error("Failed to load payment details:", err);
-      } finally {
-        setLoading(false);
-      }
+  const loadAndVerifyStatus = async () => {
+    const targetId = paymentId || orderId;
+    if (!targetId) {
+      setLoading(false);
+      return;
     }
-    fetchPaymentDetails();
+    setLoading(true);
+    setVerifyError(null);
+    try {
+      const res = await fetch(`/api/payments/${encodeURIComponent(targetId)}/status`, {
+        credentials: "include",
+        cache: "no-store"
+      });
+      if (res.ok) {
+        const data = await res.json();
+        // Never assume return_url alone means paid: if CREATED/PENDING or SUCCESS without booking, trigger server verification
+        if (
+          data?.status === "CREATED" ||
+          data?.status === "PENDING" ||
+          (data?.status === "SUCCESS" && !data?.appointment && !data?.reconciliation_required)
+        ) {
+          const vRes = await fetch("/api/payments/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            cache: "no-store",
+            body: JSON.stringify({
+              order_id: data?.order?.id || orderId,
+              cf_order_id: data?.payment?.cf_order_id || orderId
+            })
+          });
+          if (vRes.ok) {
+            const vData = await vRes.json();
+            if (vData?.payment) {
+              setPaymentData({
+                ...vData,
+                status: vData.payment?.payment_status || vData.status
+              });
+              return;
+            }
+          }
+        }
+        setPaymentData(data);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setVerifyError(err?.error || "Unable to verify payment status with server.");
+      }
+    } catch (err: any) {
+      setVerifyError(err?.message || "Network error verifying transaction status.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAndVerifyStatus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paymentId, orderId]);
+
+  const handleManualReconcile = async () => {
+    const targetId = p?.cf_order_id || o?.cf_order_id || orderId || paymentId;
+    if (!targetId) return;
+    setReconciling(true);
+    setVerifyError(null);
+    try {
+      const res = await fetch("/api/payments/reconcile", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ payment_or_order_id: targetId })
+      });
+      const data = await res.json();
+      if (res.ok && data.payment) {
+        setPaymentData({
+          ...data,
+          status: data.payment?.payment_status || data.status
+        });
+      } else {
+        setVerifyError(data?.error || data?.reconciliation_error || "Reconciliation still requires manual review.");
+      }
+    } catch (err: any) {
+      setVerifyError(err?.message || "Reconciliation attempt failed.");
+    } finally {
+      setReconciling(false);
+    }
+  };
 
   const p = paymentData?.payment;
   const o = paymentData?.order;
   const apt = paymentData?.appointment;
 
-  const orderRef = o?.order_reference || initialRef || "ORD-20261123-SUCCESS";
-  const txnId = p?.cf_payment_id || p?.razorpay_payment_id || p?.id || "pay_verified_cashfree";
-  const amountPaid = p?.amount || o?.total_amount || 810.0;
-  const paymentDate = p?.created_at ? new Date(p.created_at).toLocaleString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit"
-  }) : new Date().toLocaleString("en-IN");
+  const gatewayStatus = (p?.payment_status || paymentData?.status || "PENDING").toUpperCase();
+  const isVerifiedPaid = gatewayStatus === "SUCCESS" || gatewayStatus === "TEST_SUCCESS";
+  const needsReconciliation = Boolean(
+    paymentData?.reconciliation_required ||
+      p?.reconciliation_status === "REQUIRES_MANUAL_RESOLUTION" ||
+      o?.order_status === "REQUIRES_RECONCILIATION"
+  );
+
+  const orderRef = o?.order_reference || initialRef || p?.cf_order_id || orderId || "Pending Reference";
+  const txnId = p?.cf_payment_id || p?.razorpay_payment_id || p?.id || "Awaiting Cashfree Confirmation";
+  const amountPaid = p?.amount ?? o?.total_amount ?? 0;
+  const consultationAmt = o?.subtotal ?? apt?.consultation_amount;
+  const platformFeeAmt = o?.platform_fee ?? apt?.platform_fee;
+  const paymentDate = (p?.payment_completion_time || p?.created_at)
+    ? new Date(p?.payment_completion_time || p?.created_at).toLocaleString("en-IN", {
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit"
+      })
+    : "Pending";
 
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -87,37 +166,89 @@ function PaymentSuccessContent() {
           </Link>
         </div>
 
-        {/* Success Card */}
+        {/* Status Card (Verified Server-Side — Redirect Alone Is Never Proof of Payment) */}
         <div className="rounded-3xl bg-white border border-[#DCE6EF] p-8 shadow-editorial space-y-6 text-center">
-          <div className="w-16 h-16 rounded-full bg-[#EAF5FC] border border-[#DCE6EF] text-[#20B8AD] flex items-center justify-center mx-auto shadow-xs">
-            <CheckCircle2 className="w-9 h-9" />
-          </div>
-
-          <div>
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EAF5FC] text-[#163B63] text-xs font-semibold mb-2">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Cryptographically Verified & Confirmed
+          {loading ? (
+            <div className="py-10 space-y-3">
+              <Loader2 className="w-10 h-10 animate-spin text-[#258FE5] mx-auto" />
+              <h1 className="text-xl font-serif text-[#163B63]">Verifying Payment with Cashfree...</h1>
+              <p className="text-xs text-[#64748B]">Confirming transaction status and reserving your clinical slot.</p>
             </div>
-            <h1 className="text-2xl font-serif text-[#163B63]">
-              Payment Successful!
-            </h1>
-            <p className="text-xs text-[#64748B] mt-1">
-              Your appointment booking and payment have been confirmed on Healvia.
-            </p>
-          </div>
+          ) : (
+            <>
+              <div className={`w-16 h-16 rounded-full border flex items-center justify-center mx-auto shadow-xs ${
+                isVerifiedPaid && !needsReconciliation
+                  ? "bg-[#EAF5FC] border-[#DCE6EF] text-[#20B8AD]"
+                  : "bg-amber-50 border-amber-200 text-amber-600"
+              }`}>
+                <CheckCircle2 className="w-9 h-9" />
+              </div>
 
-          {/* Amount Paid Highlight */}
-          <div className="p-4 rounded-2xl bg-[#EAF5FC]/60 border border-[#DCE6EF] text-center space-y-0.5">
-            <span className="text-[11px] uppercase tracking-wider text-[#163B63] font-medium">
-              Total Amount Paid
-            </span>
-            <div className="text-3xl font-serif font-bold text-[#163B63]">
-              {formatINR(amountPaid)}
-            </div>
-            <p className="text-[10px] text-[#258FE5]">
-              Paid via {p?.payment_method?.toUpperCase() || "UPI"} • Payment Receipt Generated
-            </p>
-          </div>
+              <div>
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EAF5FC] text-[#163B63] text-xs font-semibold mb-2">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {isVerifiedPaid && !needsReconciliation
+                    ? "Verified with Cashfree & Confirmed"
+                    : needsReconciliation
+                    ? "Payment Received – Booking Reconciliation Required"
+                    : `Gateway Status: ${gatewayStatus}`}
+                </div>
+                <h1 className="text-2xl font-serif text-[#163B63]">
+                  {isVerifiedPaid && !needsReconciliation
+                    ? "Payment Successful!"
+                    : needsReconciliation
+                    ? "Payment Verified – Action Required"
+                    : gatewayStatus === "FAILED"
+                    ? "Payment Not Completed"
+                    : "Verifying Payment Status"}
+                </h1>
+                <p className="text-xs text-[#64748B] mt-1">
+                  {verifyError
+                    ? verifyError
+                    : isVerifiedPaid && !needsReconciliation
+                    ? "Your consultation payment and appointment booking are confirmed in the database."
+                    : needsReconciliation
+                    ? (p?.reconciliation_reason || "Your payment succeeded, but the slot was unavailable during delayed capture. Safe reconciliation or refund is required.")
+                    : "We are awaiting final confirmation from Cashfree."}
+                </p>
+              </div>
+
+              {/* Amount Paid Highlight */}
+              <div className="p-4 rounded-2xl bg-[#EAF5FC]/60 border border-[#DCE6EF] text-center space-y-0.5">
+                <span className="text-[11px] uppercase tracking-wider text-[#163B63] font-medium">
+                  {isVerifiedPaid ? "Total Amount Paid" : "Order Amount"}
+                </span>
+                <div className="text-3xl font-serif font-bold text-[#163B63]">
+                  {formatINR(amountPaid)}
+                </div>
+                <p className="text-[10px] text-[#258FE5]">
+                  {consultationAmt !== undefined && platformFeeAmt !== undefined
+                    ? `Consultation: ${formatINR(consultationAmt)} + Platform Fee: ${formatINR(platformFeeAmt)} • `
+                    : ""}
+                  Method: {p?.payment_method?.toUpperCase() || "UPI"}
+                </p>
+              </div>
+
+              {!isVerifiedPaid && (
+                <button
+                  type="button"
+                  onClick={loadAndVerifyStatus}
+                  className="w-full py-2.5 rounded-xl bg-[#258FE5] text-white text-xs font-semibold hover:bg-[#163B63]"
+                >
+                  Re-check Cashfree Verification Status
+                </button>
+              )}
+
+              {isVerifiedPaid && needsReconciliation && (
+                <button
+                  type="button"
+                  disabled={reconciling}
+                  onClick={handleManualReconcile}
+                  className="w-full py-2.5 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 disabled:opacity-60"
+                >
+                  {reconciling ? "Reconciling Booking..." : "Retry Booking Reconciliation"}
+                </button>
+              )}
 
           {/* Transaction Metadata Grid */}
           <div className="text-left divide-y divide-[#F1F5F9] text-xs">
@@ -149,14 +280,14 @@ function PaymentSuccessContent() {
             <div className="py-2.5 flex justify-between items-center">
               <span className="text-[#64748B]">Gateway Status:</span>
               <span className="font-bold text-[#20B8AD] uppercase text-[11px] tracking-wider">
-                {p?.payment_status || "SUCCESS"}
+                {gatewayStatus}
               </span>
             </div>
 
             {apt && (
               <div className="py-2.5 flex justify-between items-center">
                 <span className="text-[#64748B]">Doctor Consultation:</span>
-                <span className="text-[#163B63] font-semibold">{apt.doctor_name}</span>
+                <span className="text-[#163B63] font-semibold">{apt.doctor_name} ({apt.date} • {apt.time})</span>
               </div>
             )}
           </div>
@@ -189,6 +320,8 @@ function PaymentSuccessContent() {
               View Payment History & Invoices
             </Link>
           </div>
+            </>
+          )}
         </div>
 
         {/* Back link */}

@@ -237,7 +237,10 @@ function DoctorDashboardContent() {
   const fetchDoctorAppointments = useCallback(async (docId: string) => {
     try {
       setLoadingAppointments(true);
-      const res = await fetch(`/api/appointments?role=doctor&doctor_id=${docId}`);
+      const res = await fetch(`/api/appointments?role=doctor&doctor_id=${encodeURIComponent(docId)}&status=all`, {
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
@@ -256,8 +259,8 @@ function DoctorDashboardContent() {
             end_time: item.end_time,
             type: item.type || "online",
             status: item.status,
-            fee: item.fee,
-            payment_status: item.payment_status,
+            fee: item.total_amount ?? item.fee ?? 0,
+            payment_status: (item.payment_status || "paid").toUpperCase(),
             meeting_room_id: item.meeting_room_id || `ROOM-${item.id}`,
             appointment_reference: item.reference || item.appointment_reference
           }));
@@ -680,6 +683,8 @@ function DoctorDashboardContent() {
                               </span>
                               <span>•</span>
                               <span className="capitalize">{item.type} Consultation</span>
+                              <span>•</span>
+                              <span className="text-[#163B63]">Payment: {item.payment_status || "PAID"} (₹{item.fee ?? 0})</span>
                             </div>
                           </div>
                         </div>

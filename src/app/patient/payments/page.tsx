@@ -58,7 +58,10 @@ export default function PaymentHistoryPage() {
   const fetchPayments = async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/payments/history");
+      const res = await fetch("/api/payments/history", {
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         setPayments(data || []);

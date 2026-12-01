@@ -26,7 +26,9 @@ from backend.app.services.payment_service import (
     get_payment_status_by_id,
     get_user_payment_history,
     process_payment_refund,
-    get_payment_diagnostics
+    get_payment_diagnostics,
+    reconcile_payment,
+    get_payment_settlement_details,
 )
 
 router = APIRouter(prefix="/payments", tags=["Payments & Cashfree Gateway"])
@@ -263,3 +265,34 @@ async def diagnostics_endpoint():
     Never exposes raw secrets.
     """
     return get_payment_diagnostics()
+
+
+class ReconcileRequest(BaseModel):
+    payment_or_order_id: str
+    user_id: Optional[str] = None
+
+
+@router.post("/reconcile")
+async def reconcile_payment_endpoint(req: ReconcileRequest, authorization: Optional[str] = Header(None)):
+    """Safely reconciles a paid Cashfree order whose appointment creation failed or was delayed."""
+    auth_user = _resolve_authenticated_user(authorization)
+    eff_user = auth_user["id"] if auth_user else req.user_id
+    res = reconcile_payment(payment_or_order_id=req.payment_or_order_id, user_id=eff_user)
+    if not res.get("success") and not res.get("reconciliation_required"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Reconciliation failed"))
+    return res
+
+
+@router.get("/{payment_id}/settlement")
+async def settlement_endpoint(
+    payment_id: str,
+    user_id: Optional[str] = "usr-pat-101",
+    authorization: Optional[str] = Header(None),
+):
+    """Returns non-sensitive Cashfree settlement/recon status for the transaction."""
+    auth_user = _resolve_authenticated_user(authorization)
+    eff_user = auth_user["id"] if auth_user else user_id
+    res = get_payment_settlement_details(payment_id=payment_id, user_id=eff_user)
+    if not res.get("success"):
+        raise HTTPException(status_code=404, detail=res.get("error", "Settlement info not found"))
+    return res

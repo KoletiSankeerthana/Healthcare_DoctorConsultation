@@ -1,12 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { callDbBridge } from "@/lib/dbBridge";
-import { requireAuth } from "@/lib/server-auth";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
 import { getPaymentMode } from "@/lib/paymentConfig";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
 import { createCashfreeOrderDirect, isCashfreeProduction } from "@/lib/cashfreeServer";
 
-const BACKEND_URL = getBackendApiUrl();
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate"
+};
 
 export async function POST(request: NextRequest) {
   try {
@@ -14,6 +18,8 @@ export async function POST(request: NextRequest) {
     if (error) return error;
     const body = await request.json();
     const paymentMode = getPaymentMode();
+    const backendUrl = getBackendApiUrl();
+    const authHeader = getBackendAuthorizationHeader(request, user);
 
     const payload = {
       ...body,
@@ -26,32 +32,43 @@ export async function POST(request: NextRequest) {
 
     console.info(`[Payment API] Creating Cashfree order for user=${user.id}, doctor_id=${payload.doctor_id}, mode=${paymentMode}`);
 
-    // 1. Try FastAPI backend over HTTP
+    // 1. Authoritative FastAPI backend order creation
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 12000);
-      const sessionToken = user.session_token || request.cookies.get("mediverse_session")?.value;
-      const fastApiRes = await fetch(`${BACKEND_URL}/payments/create-order`, {
+      const fastApiRes = await fetchBackendWithRetry(`${backendUrl}/payments/create-order`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(sessionToken ? { "Authorization": `Bearer ${sessionToken}` } : {})
+          ...(authHeader ? { Authorization: authHeader } : {})
         },
         body: JSON.stringify(payload),
-        signal: controller.signal
+        timeoutMs: 22000
       });
-      clearTimeout(timeoutId);
 
       if (fastApiRes.ok) {
         const data = await fastApiRes.json();
         console.info(`[Payment API] Order created via FastAPI: order_id=${data.order_id}, cf_order=${data.cf_order_id}`);
-        return NextResponse.json(data, { status: 201 });
+        return NextResponse.json(data, { status: 201, headers: NO_STORE_HEADERS });
       } else {
         const errData = await fastApiRes.json().catch(() => ({}));
         console.warn(`[Payment API] FastAPI /payments/create-order returned ${fastApiRes.status}:`, errData);
+        if (isRemoteBackendUrl(backendUrl) || [400, 401, 403, 404, 409].includes(fastApiRes.status)) {
+          return NextResponse.json(
+            { success: false, error: errData.detail || errData.error || "Unable to create payment order." },
+            { status: fastApiRes.status, headers: NO_STORE_HEADERS }
+          );
+        }
       }
     } catch (e: any) {
-      console.warn("[Payment API] FastAPI call timed out or unreachable, trying direct gateway / DB bridge fallback:", e.message);
+      console.warn("[Payment API] FastAPI call failed:", e.message);
+      if (isRemoteBackendUrl(backendUrl)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Payment server is temporarily waking up or unreachable. Please retry in a few seconds before paying."
+          },
+          { status: 503, headers: NO_STORE_HEADERS }
+        );
+      }
     }
 
     // 2. Direct Python DB bridge fallback (local dev)

@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
-import { requireAuth } from "@/lib/server-auth";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
+import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
 
-const BACKEND_URL = getBackendApiUrl();
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate"
+};
 
 export async function GET(
-    request: NextRequest,
-    { params }: { params: Promise<{ paymentId: string }> | { paymentId: string } }
+  request: NextRequest,
+  { params }: { params: Promise<{ paymentId: string }> | { paymentId: string } }
 ) {
   try {
     const { user, error } = await requireAuth(request);
@@ -15,36 +19,51 @@ export async function GET(
     const resolved = await params;
     const paymentId = resolved.paymentId;
 
-        if (!paymentId) {
-            return NextResponse.json({ error: "paymentId parameter required" }, { status: 400 });
-        }
-
-        // 1. Try FastAPI backend over HTTP (< 5ms)
-        try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 1200);
-            const fastApiRes = await fetch(`${BACKEND_URL}/payments/${paymentId}/status?user_id=${user.id}`, {
-                signal: controller.signal
-            });
-            clearTimeout(timeoutId);
-            if (fastApiRes.ok) {
-                const data = await fastApiRes.json();
-                return NextResponse.json(data, { status: 200 });
-            }
-        } catch (e) { }
-
-        // 2. Direct Python DB bridge fallback
-        const result = callDbBridge("payment_status", [paymentId, user.id]);
-
-        if (!result || !result.success) {
-            return NextResponse.json(
-                { error: result?.error || "Payment record not found." },
-                { status: 404 }
-            );
-        }
-
-        return NextResponse.json(result, { status: 200 });
-    } catch (err: any) {
-        return NextResponse.json({ error: err.message }, { status: 500 });
+    if (!paymentId) {
+      return NextResponse.json({ error: "paymentId parameter required" }, { status: 400 });
     }
+
+    const backendUrl = getBackendApiUrl();
+    const authHeader = getBackendAuthorizationHeader(request, user);
+
+    // 1. Try FastAPI backend over HTTP (includes real-time Cashfree reconciliation)
+    try {
+      const fastApiRes = await fetchBackendWithRetry(
+        `${backendUrl}/payments/${encodeURIComponent(paymentId)}/status?user_id=${encodeURIComponent(user.id)}`,
+        {
+          headers: authHeader ? { Authorization: authHeader } : {},
+          timeoutMs: 18000
+        }
+      );
+      if (fastApiRes.ok) {
+        const data = await fastApiRes.json();
+        return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
+      }
+      if (isRemoteBackendUrl(backendUrl)) {
+        const errBody = await fastApiRes.json().catch(() => ({ error: "Payment record not found." }));
+        return NextResponse.json(errBody, { status: fastApiRes.status, headers: NO_STORE_HEADERS });
+      }
+    } catch (e: any) {
+      if (isRemoteBackendUrl(backendUrl)) {
+        return NextResponse.json(
+          { error: e?.message || "Payment status service temporarily unavailable." },
+          { status: 503, headers: NO_STORE_HEADERS }
+        );
+      }
+    }
+
+    // 2. Direct Python DB bridge fallback (local dev)
+    const result = callDbBridge("payment_status", [paymentId, user.id]);
+
+    if (!result || !result.success) {
+      return NextResponse.json(
+        { error: result?.error || "Payment record not found." },
+        { status: 404, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    return NextResponse.json(result, { status: 200, headers: NO_STORE_HEADERS });
+  } catch (err: any) {
+    return NextResponse.json({ error: err.message }, { status: 500 });
+  }
 }

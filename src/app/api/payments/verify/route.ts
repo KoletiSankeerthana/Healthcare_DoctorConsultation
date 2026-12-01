@@ -1,13 +1,53 @@
 import { NextRequest, NextResponse } from "next/server";
-import crypto from "crypto";
 import { callDbBridge } from "@/lib/dbBridge";
-import { requireAuth } from "@/lib/server-auth";
-import { getPaymentMode } from "@/lib/paymentConfig";
-import { sendAppointmentConfirmationEmails } from "@/lib/emailService";
-import { getBackendApiUrl } from "@/lib/backendUrl";
-import { getCashfreeOrderStatusDirect } from "@/lib/cashfreeServer";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
+import { sendAppointmentConfirmationEmails, sendPaymentReceiptEmail } from "@/lib/emailService";
+import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
 
-const BACKEND_URL = getBackendApiUrl();
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate"
+};
+
+async function dispatchFallbackSeparatedEmails(data: any, user: any) {
+  const backendEmails = data?.email_results || {};
+  if (data?.payment && !backendEmails?.payment_receipt_patient?.success) {
+    const p = data.payment;
+    const o = data.order || {};
+    const apt = data.appointment || {};
+    const meta = o.metadata || o.metadata_json || {};
+    const bp = meta.booking_payload || {};
+    const patEmail = apt.patient_email || bp.patient_email || user?.email;
+    const patName = apt.patient_name || bp.patient_name || user?.full_name || "Patient";
+    if (patEmail) {
+      await sendPaymentReceiptEmail({
+        paymentId: p.id,
+        orderId: o.id || p.order_id || p.cf_order_id,
+        orderReference: o.order_reference || p.cf_order_id || p.id,
+        cfOrderId: p.cf_order_id,
+        cfPaymentId: p.cf_payment_id,
+        amount: Number(p.amount || o.total_amount || 0),
+        consultationAmount: Number(o.subtotal ?? meta.consultation_amount ?? p.amount ?? 0),
+        platformFee: Number(o.platform_fee ?? meta.platform_fee ?? 10),
+        currency: p.currency || "INR",
+        paymentDate: p.payment_completion_time || p.updated_at || p.created_at,
+        patientName: patName,
+        patientEmail: patEmail,
+        doctorName: apt.doctor_name || meta.doctor_name || "Consulting Doctor",
+        appointmentReference: apt.appointment_reference || apt.reference || o.order_reference,
+        appointmentId: apt.id
+      }).catch(() => {});
+    }
+  }
+  if (data?.appointment && !data?.reconciliation_required) {
+    const patSent = backendEmails?.appointment_confirmation?.patient?.success;
+    const docSent = backendEmails?.appointment_confirmation?.doctor?.success;
+    if (!patSent || !docSent) {
+      await sendAppointmentConfirmationEmails(data.appointment).catch(() => {});
+    }
+  }
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -17,7 +57,6 @@ export async function POST(request: NextRequest) {
 
     const activeOrderId = body.cf_order_id || body.order_id || body.razorpay_order_id;
     if (!activeOrderId) {
-      console.warn("[Payment API] Missing required Cashfree order identifier in verification request.");
       return NextResponse.json(
         { error: "Missing required Cashfree order identifier." },
         { status: 400 }
@@ -30,126 +69,58 @@ export async function POST(request: NextRequest) {
       user_id: user.id
     };
 
-    console.info(`[Payment API] Verifying Cashfree payment: mode=${payload.payment_mode || "cashfree"}, order=${payload.cf_order_id}`);
+    const backendUrl = getBackendApiUrl();
+    const authHeader = getBackendAuthorizationHeader(request, user);
 
-    // 1. Try FastAPI backend over HTTP
+    // 1. Authoritative server-side FastAPI verification + DB persistence + email dispatch
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 15000);
-      const sessionToken = user.session_token || request.cookies.get("mediverse_session")?.value;
-      const fastApiRes = await fetch(`${BACKEND_URL}/payments/verify`, {
+      const fastApiRes = await fetchBackendWithRetry(`${backendUrl}/payments/verify`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(sessionToken ? { "Authorization": `Bearer ${sessionToken}` } : {})
+          ...(authHeader ? { Authorization: authHeader } : {})
         },
         body: JSON.stringify(payload),
-        signal: controller.signal
+        timeoutMs: 25000
       });
-      clearTimeout(timeoutId);
 
-      if (fastApiRes.ok) {
-        const data = await fastApiRes.json();
-        console.info(`[Payment API] Verified via FastAPI: payment_id=${data.payment?.id}`);
-        if (data.appointment) {
-          try {
-            await sendAppointmentConfirmationEmails(data.appointment);
-          } catch (e) {
-            console.error("Non-fatal: Email dispatch failed after payment verification:", e);
-          }
-        }
-        return NextResponse.json(data, { status: 200 });
-      } else {
-        const errData = await fastApiRes.json().catch(() => ({}));
-        console.warn(`[Payment API] FastAPI /payments/verify returned ${fastApiRes.status}:`, errData);
+      const data = await fastApiRes.json().catch(() => ({}));
+      if (fastApiRes.ok && data.success) {
+        await dispatchFallbackSeparatedEmails(data, user);
+        return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
+      }
+      if (isRemoteBackendUrl(backendUrl) || [400, 401, 403, 404, 409].includes(fastApiRes.status)) {
+        return NextResponse.json(
+          { success: false, error: data.detail || data.error || "Payment verification failed on gateway." },
+          { status: fastApiRes.status || 400, headers: NO_STORE_HEADERS }
+        );
       }
     } catch (e: any) {
-      console.warn("[Payment API] FastAPI verify call failed or timed out, trying direct gateway / DB bridge fallback:", e.message);
-    }
-
-    // 2. Direct Python DB bridge fallback (local dev)
-    try {
-      const result = callDbBridge("payment_verify", [user.id], payload);
-      if (result && result.success) {
-        console.info(`[Payment API] Verified via DB Bridge: payment_id=${result.payment?.id}`);
-        if (result.appointment) {
-          try {
-            await sendAppointmentConfirmationEmails(result.appointment);
-          } catch (e) {
-            console.error("Non-fatal: Email dispatch failed after payment verification:", e);
-          }
-        }
-        return NextResponse.json(result, { status: 200 });
+      console.warn("[Payment API] FastAPI verify call failed:", e.message);
+      if (isRemoteBackendUrl(backendUrl)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Verification request timed out. If your payment succeeded, please check Bookings or refresh status safely (your transaction is protected via Cashfree webhook reconciliation)."
+          },
+          { status: 503, headers: NO_STORE_HEADERS }
+        );
       }
-    } catch (bridgeErr: any) {
-      console.warn("[Payment API] DB Bridge unavailable on serverless:", bridgeErr.message);
     }
 
-    // 3. Direct Cashfree PG Verification (Vercel Serverless Resilient Fallback)
-    const cfStatus = await getCashfreeOrderStatusDirect(activeOrderId);
-    if (!cfStatus.isPaid) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: `Payment has not yet been confirmed by Cashfree. Gateway status: ${cfStatus.orderStatus || "PENDING"}`,
-          status: cfStatus.orderStatus || "PENDING"
-        },
-        { status: 400 }
-      );
-    }
-
-    // Cashfree confirmed PAID on gateway!
-    const bookingPayload = payload.booking_payload || {};
-    const refCode = `MED-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
-    const aptId = `apt-${crypto.randomBytes(6).toString("hex")}`;
-    const roomId = `med-room-${crypto.randomBytes(6).toString("hex")}`;
-
-    const appointmentRecord = {
-      id: aptId,
-      reference: refCode,
-      doctor_id: bookingPayload.doctor_id || "doc-sankeerthana",
-      doctor_name: bookingPayload.doctor_name || "Dr. Sankeerthana",
-      doctor_specialty: "General Physician",
-      patient_id: user?.id || bookingPayload.patient_id,
-      patient_name: bookingPayload.patient_name || user?.full_name || "Patient",
-      patient_email: bookingPayload.patient_email || user?.email || "",
-      patient_phone: bookingPayload.patient_phone || user?.phone || "",
-      date: bookingPayload.date || new Date().toISOString().slice(0, 10),
-      time: bookingPayload.time || "09:00 AM - 09:30 AM",
-      type: bookingPayload.type || "online",
-      status: "confirmed",
-      fee: bookingPayload.fee || 500.0,
-      payment_status: "paid",
-      payment_reference: cfStatus.cfPaymentId || activeOrderId,
-      meeting_room_id: roomId,
-      meeting_link: `/consultation/${roomId}`
-    };
-
-    const paymentRecord = {
-      id: `pay-${crypto.randomBytes(6).toString("hex")}`,
-      cf_order_id: activeOrderId,
-      cf_payment_id: cfStatus.cfPaymentId,
-      amount: bookingPayload.fee || 500.0,
-      payment_method: cfStatus.paymentMethod || "upi",
-      payment_status: "SUCCESS",
-      signature_verified: true,
-      created_at: new Date().toISOString()
-    };
-
-    try {
-      await sendAppointmentConfirmationEmails(appointmentRecord);
-    } catch (e) {
-      // Non-fatal email dispatch
+    // 2. Local SQLite Python DB bridge (local dev only)
+    const result = callDbBridge("payment_verify", [user.id], payload);
+    if (result && result.success) {
+      await dispatchFallbackSeparatedEmails(result, user);
+      return NextResponse.json(result, { status: 200, headers: NO_STORE_HEADERS });
     }
 
     return NextResponse.json(
       {
-        success: true,
-        message: "Payment successfully verified with Cashfree and appointment confirmed.",
-        payment: paymentRecord,
-        appointment: appointmentRecord
+        success: false,
+        error: result?.error || "Payment has not yet been verified by Cashfree."
       },
-      { status: 200 }
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   } catch (err: any) {
     console.error("[Payment API] /api/payments/verify error:", err);

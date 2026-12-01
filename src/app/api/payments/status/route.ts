@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
-import { requireAuth } from "@/lib/server-auth";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
+import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
+
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate"
+};
 
 export async function GET(request: NextRequest) {
   try {
@@ -13,16 +20,44 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "payment_id or order_id query param is required." }, { status: 400 });
     }
 
+    const backendUrl = getBackendApiUrl();
+    const authHeader = getBackendAuthorizationHeader(request, user);
+
+    try {
+      const apiRes = await fetchBackendWithRetry(
+        `${backendUrl}/payments/${encodeURIComponent(paymentId)}/status?user_id=${encodeURIComponent(user.id)}`,
+        {
+          headers: authHeader ? { Authorization: authHeader } : {},
+          timeoutMs: 15000
+        }
+      );
+      if (apiRes.ok) {
+        const data = await apiRes.json();
+        return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
+      }
+      if (isRemoteBackendUrl(backendUrl)) {
+        const errBody = await apiRes.json().catch(() => ({ error: "Payment record not found." }));
+        return NextResponse.json(errBody, { status: apiRes.status, headers: NO_STORE_HEADERS });
+      }
+    } catch (e: any) {
+      if (isRemoteBackendUrl(backendUrl)) {
+        return NextResponse.json(
+          { error: e?.message || "Payment status service temporarily unavailable." },
+          { status: 503, headers: NO_STORE_HEADERS }
+        );
+      }
+    }
+
     const result = callDbBridge("payment_status", [paymentId, user.id]);
 
     if (!result || !result.success) {
       return NextResponse.json(
         { error: result?.error || "Payment record not found." },
-        { status: 404 }
+        { status: 404, headers: NO_STORE_HEADERS }
       );
     }
 
-    return NextResponse.json(result, { status: 200 });
+    return NextResponse.json(result, { status: 200, headers: NO_STORE_HEADERS });
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }

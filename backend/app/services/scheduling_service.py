@@ -35,7 +35,9 @@ from backend.app.db.models import (
     PatientNotification,
     EmailNotificationLog,
     PatientProfile,
-    User
+    User,
+    Payment,
+    Order
 )
 
 DEFAULT_TIMEZONE = "Asia/Kolkata"
@@ -1846,14 +1848,83 @@ def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
             if not (req_e <= h_s or req_s >= h_e):
                 raise ValueError("This slot is currently held by another patient completing payment.")
 
+        order_id = payload.get("order_id")
+        cf_order_id = payload.get("cf_order_id")
+        payment_id = payload.get("payment_id")
+        payment_ref = payload.get("payment_reference")
+        payment_status_val = payload.get("payment_status") or "SUCCESS"
+        consultation_amt = payload.get("consultation_amount")
+        platform_fee_amt = payload.get("platform_fee")
+        total_amt = payload.get("total_amount")
+
+        # 0. Idempotency protection: never create duplicate appointment for the same paid order/payment
+        existing_by_payment = None
+        if payment_id:
+            existing_by_payment = db.query(Appointment).filter_by(payment_id=payment_id).first()
+        if not existing_by_payment and cf_order_id:
+            existing_by_payment = db.query(Appointment).filter_by(cf_order_id=cf_order_id).first()
+        if not existing_by_payment and payment_ref:
+            existing_by_payment = db.query(Appointment).filter_by(payment_reference=payment_ref).first()
+        if existing_by_payment:
+            doc_user_ex = db.query(User).filter_by(doctor_id=doc.id).first()
+            doc_email_ex = doc_user_ex.email if doc_user_ex else f"{doc.id}@healvia.org"
+            doc_phone_ex = doc_user_ex.phone if doc_user_ex else getattr(doc, "phone", "+91 98401 23456")
+            return {
+                "success": True,
+                "duplicate_prevented": True,
+                "appointment": {
+                    "id": existing_by_payment.id,
+                    "appointment_id": existing_by_payment.id,
+                    "reference": existing_by_payment.appointment_reference,
+                    "appointment_reference": existing_by_payment.appointment_reference,
+                    "doctor_id": existing_by_payment.doctor_id,
+                    "doctor_name": existing_by_payment.doctor_name,
+                    "doctor_specialty": existing_by_payment.doctor_specialty,
+                    "doctor_avatar": existing_by_payment.doctor_avatar,
+                    "doctor_email": doc_email_ex,
+                    "doctor_phone": doc_phone_ex,
+                    "patient_id": existing_by_payment.patient_id,
+                    "patient_name": existing_by_payment.patient_name,
+                    "patient_email": existing_by_payment.patient_email,
+                    "patient_phone": existing_by_payment.patient_phone,
+                    "date": existing_by_payment.date,
+                    "time": existing_by_payment.time,
+                    "start_time": existing_by_payment.start_time,
+                    "end_time": existing_by_payment.end_time,
+                    "timezone": "Asia/Kolkata",
+                    "type": existing_by_payment.type,
+                    "status": existing_by_payment.status,
+                    "fee": existing_by_payment.fee,
+                    "consultation_amount": existing_by_payment.consultation_amount if existing_by_payment.consultation_amount is not None else float(doc.consultation_fee or 0.0),
+                    "platform_fee": existing_by_payment.platform_fee if existing_by_payment.platform_fee is not None else 10.0,
+                    "total_amount": existing_by_payment.total_amount if existing_by_payment.total_amount is not None else existing_by_payment.fee,
+                    "order_id": existing_by_payment.order_id,
+                    "cf_order_id": existing_by_payment.cf_order_id,
+                    "payment_id": existing_by_payment.payment_id,
+                    "payment_status": existing_by_payment.payment_status,
+                    "payment_reference": existing_by_payment.payment_reference,
+                    "clinic_name": existing_by_payment.clinic_name,
+                    "meeting_room_id": existing_by_payment.meeting_room_id,
+                    "meeting_link": existing_by_payment.meeting_link,
+                    "symptoms": existing_by_payment.symptoms,
+                    "notes": existing_by_payment.notes,
+                    "booking_timestamp": existing_by_payment.booking_timestamp.isoformat() if existing_by_payment.booking_timestamp else (existing_by_payment.created_at.isoformat() if existing_by_payment.created_at else None),
+                }
+            }
+
         # Create unique reference ID
-        today_code = datetime.utcnow().strftime("%Y%m%d")
+        now_utc_booking = datetime.utcnow()
+        today_code = now_utc_booking.strftime("%Y%m%d")
         ref_id = f"MED-{today_code}-{uuid.uuid4().hex[:6].upper()}"
         apt_id = f"apt-{uuid.uuid4().hex[:12]}"
 
         # Room generation for online video consultation
         room_id = f"med-room-{uuid.uuid4().hex[:12]}" if consult_type == "online" else None
         meeting_link = f"/consultation/{room_id}" if room_id else None
+
+        eff_consult = float(consultation_amt) if consultation_amt is not None else float(doc.consultation_fee or 0.0)
+        eff_platform = float(platform_fee_amt) if platform_fee_amt is not None else 10.0
+        eff_total = float(total_amt) if total_amt is not None else (float(payload.get("fee")) if payload.get("fee") is not None else round(eff_consult + eff_platform, 2))
 
         apt = Appointment(
             id=apt_id,
@@ -1871,16 +1942,23 @@ def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
             start_time=start_time,
             end_time=end_time,
             type=consult_type,
-            status="confirmed",
-            fee=doc.consultation_fee,
-            payment_status="paid",
-            payment_reference=payload.get("payment_reference") or f"CF-PAY-{uuid.uuid4().hex[:8].upper()}",
+            status=payload.get("status", "confirmed"),
+            fee=eff_total,
+            consultation_amount=eff_consult,
+            platform_fee=eff_platform,
+            total_amount=eff_total,
+            order_id=order_id,
+            cf_order_id=cf_order_id,
+            payment_id=payment_id,
+            payment_status=payment_status_val,
+            payment_reference=payment_ref or f"CF-PAY-{uuid.uuid4().hex[:8].upper()}",
             symptoms=symptoms,
             notes=notes,
             clinic_name=doc.clinic_name or "Healvia Medical Sanctuary",
             meeting_room_id=room_id,
             meeting_link=meeting_link,
-            created_at=datetime.utcnow()
+            booking_timestamp=now_utc_booking,
+            created_at=now_utc_booking
         )
         db.add(apt)
         db.flush()
@@ -1936,6 +2014,7 @@ def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
             "success": True,
             "appointment": {
                 "id": apt.id,
+                "appointment_id": apt.id,
                 "reference": apt.appointment_reference,
                 "appointment_reference": apt.appointment_reference,
                 "doctor_id": apt.doctor_id,
@@ -1956,13 +2035,20 @@ def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "type": apt.type,
                 "status": apt.status,
                 "fee": apt.fee,
+                "consultation_amount": apt.consultation_amount if apt.consultation_amount is not None else float(doc.consultation_fee or 0.0),
+                "platform_fee": apt.platform_fee if apt.platform_fee is not None else 10.0,
+                "total_amount": apt.total_amount if apt.total_amount is not None else apt.fee,
+                "order_id": apt.order_id,
+                "cf_order_id": apt.cf_order_id,
+                "payment_id": apt.payment_id,
                 "payment_status": apt.payment_status,
                 "payment_reference": apt.payment_reference,
                 "clinic_name": apt.clinic_name,
                 "meeting_room_id": apt.meeting_room_id,
                 "meeting_link": apt.meeting_link,
                 "symptoms": apt.symptoms,
-                "notes": apt.notes
+                "notes": apt.notes,
+                "booking_timestamp": apt.booking_timestamp.isoformat() if apt.booking_timestamp else (apt.created_at.isoformat() if apt.created_at else None)
             }
         }
     except Exception as e:
@@ -1976,87 +2062,135 @@ def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
 # 5. APPOINTMENTS LISTING & DASHBOARD QUERIES
 # =============================================================================
 
+def _serialize_appointment_with_payment(db, a: Appointment) -> Dict[str, Any]:
+    """Serializes Appointment consistently with linked Payment and Order breakdown."""
+    pay = None
+    if a.payment_id:
+        pay = db.query(Payment).filter_by(id=a.payment_id).first()
+    if not pay:
+        pay = db.query(Payment).filter_by(booking_id=a.id).first()
+    if not pay and a.payment_reference:
+        pay = db.query(Payment).filter(
+            (Payment.cf_payment_id == a.payment_reference) |
+            (Payment.cf_order_id == a.payment_reference)
+        ).first()
+    ord_rec = None
+    if a.order_id:
+        ord_rec = db.query(Order).filter_by(id=a.order_id).first()
+    elif pay and pay.order_id:
+        ord_rec = db.query(Order).filter_by(id=pay.order_id).first()
+
+    meta = (ord_rec.metadata_json or {}) if ord_rec and isinstance(ord_rec.metadata_json, dict) else {}
+    consult_amt = (
+        a.consultation_amount
+        if a.consultation_amount is not None
+        else (ord_rec.subtotal if ord_rec else float(a.fee or 0.0))
+    )
+    platform_amt = (
+        a.platform_fee
+        if a.platform_fee is not None
+        else float(meta.get("platform_fee", 10.0 if ord_rec else 0.0))
+    )
+    total_amt = (
+        a.total_amount
+        if a.total_amount is not None
+        else (pay.amount if pay else (ord_rec.total_amount if ord_rec else float(a.fee or 0.0)))
+    )
+    pay_status = pay.payment_status if pay else (a.payment_status or "paid")
+
+    return {
+        "id": a.id,
+        "appointment_id": a.id,
+        "reference": a.appointment_reference or a.id,
+        "appointment_reference": a.appointment_reference or a.id,
+        "doctor_id": a.doctor_id,
+        "doctor_name": a.doctor_name,
+        "doctor_specialty": a.doctor_specialty,
+        "doctor_avatar": a.doctor_avatar,
+        "patient_id": a.patient_id,
+        "patient_name": a.patient_name,
+        "patient_email": a.patient_email,
+        "patient_phone": a.patient_phone,
+        "date": a.date,
+        "time": a.time,
+        "start_time": a.start_time,
+        "end_time": a.end_time,
+        "type": a.type,
+        "status": a.status,
+        "appointment_status": a.status,
+        "fee": total_amt,
+        "consultation_amount": consult_amt,
+        "platform_fee": platform_amt,
+        "total_amount": total_amt,
+        "payment_id": a.payment_id or (pay.id if pay else None),
+        "order_id": a.order_id or (ord_rec.id if ord_rec else None),
+        "cf_order_id": a.cf_order_id or (pay.cf_order_id if pay else None),
+        "cf_payment_id": pay.cf_payment_id if pay else a.payment_reference,
+        "payment_reference": a.payment_reference or (pay.cf_payment_id if pay else None),
+        "payment_status": pay_status,
+        "clinic_name": a.clinic_name,
+        "meeting_room_id": a.meeting_room_id,
+        "meeting_link": a.meeting_link or (f"/consultation/{a.meeting_room_id}" if a.meeting_room_id else None),
+        "symptoms": a.symptoms,
+        "notes": a.notes,
+        "cancellation_reason": a.cancellation_reason,
+        "booking_timestamp": a.booking_timestamp.isoformat() if a.booking_timestamp else (a.created_at.isoformat() if a.created_at else None),
+        "created_at": a.created_at.isoformat() if a.created_at else None
+    }
+
+
 def get_patient_appointments(patient_id: str = "pt-101", status_filter: str = "all") -> List[Dict[str, Any]]:
-    """Retrieves all appointments for a patient with consultation room links."""
+    """Retrieves all appointments belonging strictly to the authenticated patient."""
     db = SessionLocal()
     try:
         query = db.query(Appointment).order_by(Appointment.date.desc(), Appointment.start_time.asc())
         if patient_id and patient_id != "all":
-            # Match by ID or demo patient
-            query = query.filter((Appointment.patient_id == patient_id) | (Appointment.patient_email.like("%patient%")))
+            # Resolve linked User.id <-> PatientProfile.id cleanly without leaking other patients
+            candidate_ids = {patient_id}
+            pat_prof = db.query(PatientProfile).filter(
+                (PatientProfile.id == patient_id) | (PatientProfile.user_id == patient_id)
+            ).first()
+            if pat_prof:
+                candidate_ids.add(pat_prof.id)
+                if pat_prof.user_id:
+                    candidate_ids.add(pat_prof.user_id)
+            else:
+                u_rec = db.query(User).filter_by(id=patient_id).first()
+                if u_rec:
+                    p_by_user = db.query(PatientProfile).filter_by(user_id=u_rec.id).first()
+                    if p_by_user:
+                        candidate_ids.add(p_by_user.id)
+            query = query.filter(Appointment.patient_id.in_(list(candidate_ids)))
 
         if status_filter and status_filter != "all":
-            query = query.filter(Appointment.status == status_filter)
+            norm = status_filter.strip().lower()
+            if norm in ("confirmed", "upcoming"):
+                query = query.filter(Appointment.status.in_(["confirmed", "CONFIRMED", "upcoming", "UPCOMING"]))
+            else:
+                query = query.filter(Appointment.status.in_([status_filter, norm, norm.upper()]))
 
         apts = query.all()
-        results = []
-        for a in apts:
-            results.append({
-                "id": a.id,
-                "reference": a.appointment_reference or a.id,
-                "doctor_id": a.doctor_id,
-                "doctor_name": a.doctor_name,
-                "doctor_specialty": a.doctor_specialty,
-                "doctor_avatar": a.doctor_avatar,
-                "patient_id": a.patient_id,
-                "patient_name": a.patient_name,
-                "date": a.date,
-                "time": a.time,
-                "start_time": a.start_time,
-                "end_time": a.end_time,
-                "type": a.type,
-                "status": a.status,
-                "fee": a.fee,
-                "payment_status": a.payment_status,
-                "clinic_name": a.clinic_name,
-                "meeting_room_id": a.meeting_room_id,
-                "meeting_link": a.meeting_link or (f"/consultation/{a.meeting_room_id}" if a.meeting_room_id else None),
-                "symptoms": a.symptoms,
-                "notes": a.notes,
-                "created_at": a.created_at.isoformat() if a.created_at else None
-            })
-        return results
+        return [_serialize_appointment_with_payment(db, a) for a in apts]
     finally:
         db.close()
 
 
 def get_doctor_appointments(doctor_id: str, status_filter: str = "all") -> List[Dict[str, Any]]:
-    """Retrieves appointments scheduled with a doctor."""
+    """Retrieves appointments scheduled with a specific doctor."""
     db = SessionLocal()
     try:
-        query = db.query(Appointment).filter(Appointment.doctor_id == doctor_id).order_by(Appointment.date.asc(), Appointment.start_time.asc())
+        query = db.query(Appointment).order_by(Appointment.date.asc(), Appointment.start_time.asc())
+        if doctor_id and doctor_id != "all":
+            query = query.filter(Appointment.doctor_id == doctor_id)
         if status_filter and status_filter != "all":
-            query = query.filter(Appointment.status == status_filter)
+            norm = status_filter.strip().lower()
+            if norm in ("confirmed", "upcoming"):
+                query = query.filter(Appointment.status.in_(["confirmed", "CONFIRMED", "upcoming", "UPCOMING"]))
+            else:
+                query = query.filter(Appointment.status.in_([status_filter, norm, norm.upper()]))
 
         apts = query.all()
-        results = []
-        for a in apts:
-            results.append({
-                "id": a.id,
-                "reference": a.appointment_reference or a.id,
-                "doctor_id": a.doctor_id,
-                "doctor_name": a.doctor_name,
-                "doctor_specialty": a.doctor_specialty,
-                "doctor_avatar": a.doctor_avatar,
-                "patient_id": a.patient_id,
-                "patient_name": a.patient_name,
-                "patient_email": a.patient_email,
-                "patient_phone": a.patient_phone,
-                "date": a.date,
-                "time": a.time,
-                "start_time": a.start_time,
-                "end_time": a.end_time,
-                "type": a.type,
-                "status": a.status,
-                "fee": a.fee,
-                "payment_status": a.payment_status,
-                "meeting_room_id": a.meeting_room_id,
-                "meeting_link": a.meeting_link or (f"/consultation/{a.meeting_room_id}" if a.meeting_room_id else None),
-                "symptoms": a.symptoms,
-                "notes": a.notes,
-                "created_at": a.created_at.isoformat() if a.created_at else None
-            })
-        return results
+        return [_serialize_appointment_with_payment(db, a) for a in apts]
     finally:
         db.close()
 
@@ -2143,7 +2277,7 @@ def cancel_appointment(appointment_id: str, reason: str, cancelled_by: str = "pa
             if vc:
                 vc.consultation_status = "cancelled"
 
-        # Notify doctor or patient
+        # Notify doctor & patient
         notif = DoctorNotification(
             id=f"dn-{uuid.uuid4().hex[:12]}",
             doctor_id=apt.doctor_id,
@@ -2154,8 +2288,41 @@ def cancel_appointment(appointment_id: str, reason: str, cancelled_by: str = "pa
             created_at=datetime.utcnow()
         )
         db.add(notif)
+        pat_notif = PatientNotification(
+            id=f"pn-{uuid.uuid4().hex[:12]}",
+            patient_id=apt.patient_id,
+            title="Appointment Cancelled",
+            message=f"Your appointment with {apt.doctor_name} on {apt.date} ({apt.time}) was cancelled.",
+            type="warning",
+            action_url="/patient/appointments",
+            created_at=datetime.utcnow()
+        )
+        db.add(pat_notif)
+
+        doc_user = db.query(User).filter_by(doctor_id=apt.doctor_id).first()
+        apt_snapshot = {
+            "id": apt.id,
+            "reference": apt.appointment_reference or apt.id,
+            "doctor_name": apt.doctor_name,
+            "doctor_email": doc_user.email if doc_user else "",
+            "patient_name": apt.patient_name,
+            "patient_email": apt.patient_email,
+            "date": apt.date,
+            "time": apt.time,
+        }
 
         db.commit()
+
+        # Non-blocking cancellation emails (APPOINTMENT_CANCELLED -> Patient & Doctor)
+        try:
+            try:
+                from backend.app.services.email_service import dispatch_appointment_cancelled_emails
+            except ImportError:
+                from app.services.email_service import dispatch_appointment_cancelled_emails
+            dispatch_appointment_cancelled_emails(apt_snapshot, apt.cancellation_reason or reason)
+        except Exception:
+            pass
+
         return {
             "success": True,
             "message": "Appointment cancelled successfully.",

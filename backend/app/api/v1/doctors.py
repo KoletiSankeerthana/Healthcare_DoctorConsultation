@@ -26,7 +26,9 @@ try:
         unblock_date_or_range,
         hold_appointment_slot,
         release_slot_hold,
-        book_appointment_atomic
+        book_appointment_atomic,
+        get_patient_appointments,
+        get_doctor_appointments
     )
     from backend.app.services.db_bridge import (
         get_approved_doctors,
@@ -54,7 +56,9 @@ except ImportError:
         unblock_date_or_range,
         hold_appointment_slot,
         release_slot_hold,
-        book_appointment_atomic
+        book_appointment_atomic,
+        get_patient_appointments,
+        get_doctor_appointments
     )
     from app.services.db_bridge import (
         get_approved_doctors,
@@ -125,7 +129,6 @@ def list_doctors(
     return get_approved_doctors(**filters)
 
 @router.get("/doctors/{doctor_id}")
-@router.get("/{doctor_id}")
 def get_doctor_details(doctor_id: str, workspace: bool = Query(False)):
     """Retrieve comprehensive physician credentials, verification status, and practice details."""
     if workspace:
@@ -299,14 +302,43 @@ def update_schedule(doctor_id: str, payload: Dict[str, Any]):
     """Update weekly working sessions for the doctor."""
     return save_doctor_schedule(doctor_id, payload)
 
+@router.get("/doctors/{doctor_id}/appointments")
+def list_specific_doctor_appointments(
+    doctor_id: str,
+    status: str = Query("all"),
+    authorization: Optional[str] = Header(None)
+):
+    """Retrieve appointments belonging to the authenticated doctor (or admin)."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    return get_doctor_appointments(doctor_id, status)
+
 @router.get("/appointments")
 def list_appointments(
-    role: str = Query("patient", description="Role: patient or doctor"),
+    role: str = Query("patient", description="Role: patient, doctor, or admin"),
     patient_id: Optional[str] = Query(None),
     doctor_id: Optional[str] = Query(None),
-    status: str = Query("all")
+    status: str = Query("all"),
+    authorization: Optional[str] = Header(None)
 ):
-    """List appointments for patient or doctor."""
+    """List appointments with strict authenticated patient/doctor isolation."""
+    auth_user = _resolve_authenticated_user(authorization)
+    if auth_user:
+        auth_role = (auth_user.get("role") or "patient").lower()
+        if auth_role == "patient":
+            eff_patient = auth_user.get("patient_id") or auth_user.get("id")
+            return get_patient_appointments(eff_patient, status)
+        if auth_role == "doctor":
+            eff_doctor = auth_user.get("doctor_id")
+            if not eff_doctor:
+                return []
+            return get_doctor_appointments(eff_doctor, status)
+        # Admin may inspect requested slice or all
+        if role == "doctor" and doctor_id:
+            return get_doctor_appointments(doctor_id, status)
+        if role == "admin" and not patient_id and not doctor_id:
+            return get_patient_appointments("all", status)
+        return get_patient_appointments(patient_id or "all", status)
+
     if role == "doctor" and doctor_id:
         return get_doctor_appointments(doctor_id, status)
     p_id = patient_id or "pt-101"
@@ -343,10 +375,18 @@ def cancel_appointment_endpoint(appointment_id: str, payload: CancelAppointmentR
 def get_notifications(
     role: str = Query("patient", description="Role: patient or doctor"),
     patient_id: Optional[str] = Query(None),
-    doctor_id: Optional[str] = Query(None)
+    doctor_id: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None)
 ):
     """Retrieve notifications for patient or doctor."""
     from backend.app.services.scheduling_service import get_patient_notifications, get_doctor_notifications
+    auth_user = _resolve_authenticated_user(authorization)
+    if auth_user:
+        auth_role = (auth_user.get("role") or role).lower()
+        if auth_role == "doctor" and auth_user.get("doctor_id"):
+            return get_doctor_notifications(auth_user["doctor_id"])
+        if auth_role == "patient":
+            return get_patient_notifications(auth_user.get("patient_id") or auth_user.get("id"))
     if role == "doctor" and doctor_id:
         return get_doctor_notifications(doctor_id)
     p_id = patient_id or "pat-101"
@@ -638,4 +678,10 @@ def admin_toggle_doctor_status(
         "verified": doc.verified,
         "is_active": user.is_active if user else doc.verified
     }
+
+
+@router.get("/{doctor_id}", include_in_schema=False)
+def get_doctor_details_direct_alias(doctor_id: str, workspace: bool = Query(False)):
+    """Fallback direct doctor lookup alias (registered last so it never shadows /appointments or /notifications)."""
+    return get_doctor_details(doctor_id=doctor_id, workspace=workspace)
 

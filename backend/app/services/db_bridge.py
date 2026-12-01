@@ -1752,8 +1752,9 @@ if __name__ == "__main__":
             payload = json.loads(payload_str)
             raw_body = payload.get("raw_body", "").encode("utf-8")
             sig_header = payload.get("signature_header", "")
+            ts_header = payload.get("timestamp_header")
             event_data = payload.get("event_data", {})
-            res = pay_process_webhook_event(raw_body=raw_body, signature_header=sig_header, event_data=event_data)
+            res = pay_process_webhook_event(raw_body=raw_body, signature_header=sig_header, event_data=event_data, timestamp_header=ts_header)
             print(json.dumps(res))
         elif action == "payment_status":
             payment_id = sys.argv[2]

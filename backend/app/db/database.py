@@ -119,8 +119,20 @@ def ensure_schema_migrations(target_engine=None):
         ("payments", "cf_payment_id", "VARCHAR(128)"),
         ("payments", "payment_session_id", "VARCHAR(512)"),
         ("payments", "cf_refund_id", "VARCHAR(128)"),
+        ("payments", "bank_reference", "VARCHAR(128)"),
+        ("payments", "payment_completion_time", "VARCHAR(64)"),
+        ("payments", "reconciliation_status", "VARCHAR(64) DEFAULT 'NONE'"),
+        ("payments", "reconciliation_reason", "TEXT"),
         ("orders", "cf_order_id", "VARCHAR(128)"),
-        ("orders", "payment_session_id", "VARCHAR(512)")
+        ("orders", "payment_session_id", "VARCHAR(512)"),
+        # Appointment Payment Linkage & Fee Breakdown extensions
+        ("appointments", "consultation_amount", "FLOAT"),
+        ("appointments", "platform_fee", "FLOAT DEFAULT 10.0"),
+        ("appointments", "total_amount", "FLOAT"),
+        ("appointments", "order_id", "VARCHAR(64)"),
+        ("appointments", "cf_order_id", "VARCHAR(128)"),
+        ("appointments", "payment_id", "VARCHAR(64)"),
+        ("appointments", "booking_timestamp", "DATETIME")
     ]
     with eng.connect() as conn:
         for table, col, col_type in new_cols:

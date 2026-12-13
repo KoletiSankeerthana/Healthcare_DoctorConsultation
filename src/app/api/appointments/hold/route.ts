@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
-import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
+import {
+  extractErrorMessage,
+  fetchBackendWithRetry,
+  getBackendApiUrl,
+  isForeignLocalServerResponse,
+  isLocalPythonBridgeAllowed,
+  isRemoteBackendUrl
+} from "@/lib/backendUrl";
 
 export const dynamic = "force-dynamic";
 
@@ -50,12 +57,21 @@ export async function POST(request: NextRequest) {
         const data = await apiRes.json();
         return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
       }
-      if (apiRes.status === 409 || isRemoteBackendUrl(backendUrl)) {
-        const errData = await apiRes.json().catch(() => ({}));
+      const rawHoldText = await apiRes.text().catch(() => "");
+      let errData: any = {};
+      try {
+        errData = rawHoldText ? JSON.parse(rawHoldText) : {};
+      } catch {
+        errData = {};
+      }
+      const allowLocalFallback =
+        isLocalPythonBridgeAllowed(backendUrl) &&
+        isForeignLocalServerResponse(apiRes.status, errData, rawHoldText);
+      if (!allowLocalFallback && (apiRes.status === 409 || isRemoteBackendUrl(backendUrl))) {
         return NextResponse.json(
           {
             success: false,
-            error: errData.detail || errData.error || "This slot is currently held or unavailable. Please choose another slot."
+            error: extractErrorMessage(errData, "This slot is currently held or unavailable. Please choose another slot.")
           },
           { status: apiRes.status, headers: NO_STORE_HEADERS }
         );

@@ -3,7 +3,14 @@ import { callDbBridge } from "@/lib/dbBridge";
 import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
 import { getPaymentMode } from "@/lib/paymentConfig";
 import { getCashfreeServerConfig } from "@/lib/cashfreeServer";
-import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
+import {
+  extractErrorMessage,
+  fetchBackendWithRetry,
+  getBackendApiUrl,
+  isForeignLocalServerResponse,
+  isLocalPythonBridgeAllowed,
+  isRemoteBackendUrl
+} from "@/lib/backendUrl";
 
 export const dynamic = "force-dynamic";
 
@@ -74,11 +81,20 @@ export async function POST(request: NextRequest) {
         );
         return NextResponse.json(data, { status: 201, headers: NO_STORE_HEADERS });
       } else {
-        const errData = await fastApiRes.json().catch(() => ({}));
+        const rawErrText = await fastApiRes.text().catch(() => "");
+        let errData: any = {};
+        try {
+          errData = rawErrText ? JSON.parse(rawErrText) : {};
+        } catch {
+          errData = {};
+        }
         console.warn(`[Payment API] FastAPI /payments/create-order returned ${fastApiRes.status}:`, errData);
-        if (isRemoteBackendUrl(backendUrl) || [400, 401, 403, 404, 409].includes(fastApiRes.status)) {
+        const allowLocalFallback =
+          isLocalPythonBridgeAllowed(backendUrl) &&
+          isForeignLocalServerResponse(fastApiRes.status, errData, rawErrText);
+        if (!allowLocalFallback && (isRemoteBackendUrl(backendUrl) || [400, 401, 403, 404, 409, 422].includes(fastApiRes.status))) {
           return NextResponse.json(
-            { success: false, error: errData.detail || errData.error || "Unable to create payment order." },
+            { success: false, error: extractErrorMessage(errData, "Unable to create payment order.") },
             { status: fastApiRes.status, headers: NO_STORE_HEADERS }
           );
         }

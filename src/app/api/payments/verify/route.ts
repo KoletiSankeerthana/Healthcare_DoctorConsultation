@@ -2,7 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
 import { sendAppointmentConfirmationEmails, sendPaymentReceiptEmail } from "@/lib/emailService";
-import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
+import {
+  extractErrorMessage,
+  fetchBackendWithRetry,
+  getBackendApiUrl,
+  isForeignLocalServerResponse,
+  isLocalPythonBridgeAllowed,
+  isRemoteBackendUrl
+} from "@/lib/backendUrl";
 
 export const dynamic = "force-dynamic";
 
@@ -90,14 +97,23 @@ export async function POST(request: NextRequest) {
         timeoutMs: 25000
       });
 
-      const data = await fastApiRes.json().catch(() => ({}));
+      const rawVerifyText = await fastApiRes.text().catch(() => "");
+      let data: any = {};
+      try {
+        data = rawVerifyText ? JSON.parse(rawVerifyText) : {};
+      } catch {
+        data = {};
+      }
       if (fastApiRes.ok && data.success) {
         await dispatchFallbackSeparatedEmails(data, user);
         return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
       }
-      if (isRemoteBackendUrl(backendUrl) || [400, 401, 403, 404, 409].includes(fastApiRes.status)) {
+      const allowLocalFallback =
+        isLocalPythonBridgeAllowed(backendUrl) &&
+        isForeignLocalServerResponse(fastApiRes.status, data, rawVerifyText);
+      if (!allowLocalFallback && (isRemoteBackendUrl(backendUrl) || [400, 401, 403, 404, 409, 422].includes(fastApiRes.status))) {
         return NextResponse.json(
-          { success: false, error: data.detail || data.error || "Payment verification failed on gateway." },
+          { success: false, error: extractErrorMessage(data, "Payment verification failed on gateway.") },
           { status: fastApiRes.status || 400, headers: NO_STORE_HEADERS }
         );
       }

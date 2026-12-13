@@ -285,7 +285,8 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
       if (res.ok && data.success) {
         setSlotHoldId(data.hold_id);
       } else if (res.status === 409) {
-        setBookingError(data.error || "This slot was just held by another patient. Please pick another available time.");
+        const errMsg = typeof data?.error === "string" ? data.error : (data?.error?.message || data?.message);
+        setBookingError(errMsg || "This slot was just held by another patient. Please pick another available time.");
         setSelectedSlot(null);
       }
     } catch (err) {
@@ -392,7 +393,14 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
 
       const orderData = await orderRes.json();
       if (!orderRes.ok || !orderData.success) {
-        throw new Error(orderData.error || orderData.message || "Failed to initialize Cashfree payment order on gateway.");
+        const rawErr = orderData?.error ?? orderData?.detail ?? orderData?.message;
+        const msg =
+          typeof rawErr === "string"
+            ? rawErr
+            : rawErr && typeof rawErr === "object" && typeof rawErr.message === "string"
+            ? rawErr.message
+            : "Failed to initialize Cashfree payment order on gateway.";
+        throw new Error(msg);
       }
 
       if (!orderData.payment_session_id) {
@@ -455,7 +463,14 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
             setStep("confirmed");
             if (onBookingSuccess) onBookingSuccess(verifyData.appointment);
           } else {
-            setBookingError(verifyData.error || "Payment has not yet been confirmed by Cashfree. If you completed payment, please wait a moment and refresh.");
+            const rawVerifyErr = verifyData?.error ?? verifyData?.detail ?? verifyData?.message;
+            const verifyMsg =
+              typeof rawVerifyErr === "string"
+                ? rawVerifyErr
+                : rawVerifyErr && typeof rawVerifyErr === "object" && typeof rawVerifyErr.message === "string"
+                ? rawVerifyErr.message
+                : "Payment has not yet been confirmed by Cashfree. If you completed payment, please wait a moment and refresh.";
+            setBookingError(verifyMsg);
           }
         } catch (e: any) {
           setBookingError("Error verifying payment with gateway: " + e.message);

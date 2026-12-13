@@ -49,13 +49,49 @@ export function isLocalPythonBridgeAllowed(url: string = getBackendApiUrl()): bo
   return !isRemoteBackendUrl(url);
 }
 
+export function extractErrorMessage(payload: unknown, fallback: string): string {
+  if (!payload) return fallback;
+  if (typeof payload === "string") {
+    const trimmed = payload.trim();
+    return trimmed || fallback;
+  }
+  if (Array.isArray(payload)) {
+    const parts = payload
+      .map((item) => extractErrorMessage(item, ""))
+      .filter(Boolean);
+    return parts.length > 0 ? parts.join("; ") : fallback;
+  }
+  if (typeof payload === "object") {
+    const obj = payload as Record<string, unknown>;
+    const candidate = obj.detail ?? obj.error ?? obj.message ?? obj.msg;
+    if (candidate !== undefined && candidate !== payload) {
+      return extractErrorMessage(candidate, fallback);
+    }
+  }
+  return fallback;
+}
+
+export function isForeignLocalServerResponse(status: number, parsed: any, rawText: string = ""): boolean {
+  const code = String(parsed?.code || parsed?.error?.code || "").toUpperCase();
+  if (status === 401 && code === "TOKEN_INVALID") {
+    return true;
+  }
+  if (status === 422 && (code === "VALIDATION_ERROR" || rawText.includes("Extra inputs are not permitted"))) {
+    return true;
+  }
+  if (status === 404 && (code === "NOT_FOUND" || parsed?.detail === "Not Found")) {
+    return true;
+  }
+  return false;
+}
+
 export async function readBackendErrorDetail(res: Response, fallback: string): Promise<string> {
   try {
     const raw = await res.text();
     if (!raw) return fallback;
     try {
       const parsed = JSON.parse(raw);
-      return parsed?.detail || parsed?.error || parsed?.message || fallback;
+      return extractErrorMessage(parsed, fallback);
     } catch {
       return fallback;
     }
@@ -91,8 +127,8 @@ export async function forwardJsonResponse(
     if (raw) {
       try {
         const errJson = JSON.parse(raw);
-        errMsg = errJson?.detail || errJson?.error || errJson?.message || fallbackError;
-        errCode = errJson?.error_code;
+        errMsg = extractErrorMessage(errJson, fallbackError);
+        errCode = errJson?.error_code || (typeof errJson?.error === "object" ? errJson?.error?.code : undefined);
       } catch {
         errMsg = fallbackError;
       }

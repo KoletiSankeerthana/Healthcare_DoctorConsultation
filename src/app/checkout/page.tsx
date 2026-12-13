@@ -8,6 +8,10 @@ import { formatINR } from "@/lib/utils";
 import { openCashfreeCheckout } from "@/lib/cashfree";
 import { useAuth } from "@/contexts/AuthContext";
 import {
+  ShareReportsSelector,
+  DEFAULT_SHARE_CONSENT_TEXT
+} from "@/components/medical-records/ShareReportsSelector";
+import {
   ShieldCheck,
   CreditCard,
   Lock,
@@ -112,18 +116,34 @@ function CheckoutContent() {
   // Active Order Ref for idempotency & retries
   const currentOrderDataRef = useRef<any>(null);
 
+  // Medical report sharing state (staged until Cashfree verification succeeds)
+  const [sharedDocIds, setSharedDocIds] = useState<string[]>([]);
+  const [shareConsentChecked, setShareConsentChecked] = useState<boolean>(false);
+  const [shareNotes, setShareNotes] = useState<string>("");
+
   // Test Simulator State (for sandbox / developer testing)
   const [showSimulatorModal, setShowSimulatorModal] = useState(false);
   const [simulatedOrderData, setSimulatedOrderData] = useState<any>(null);
 
-  // Payment mode configuration (mock vs razorpay)
-  const [paymentMode, setPaymentMode] = useState<string>("mock");
+  // Payment mode configuration ('cashfree' | 'mock')
+  const [paymentMode, setPaymentMode] = useState<string>("cashfree");
+  const [cashfreeEnv, setCashfreeEnv] = useState<"production" | "sandbox" | null>(null);
 
   useEffect(() => {
-    fetch("/api/payments/mode")
+    fetch("/api/payments/mode", { cache: "no-store" })
       .then((r) => r.json())
       .then((data) => {
         if (data?.payment_mode) setPaymentMode(data.payment_mode);
+        if (data?.cashfree_env === "production" || data?.cashfree_env === "sandbox") {
+          setCashfreeEnv(data.cashfree_env);
+        }
+        if (data?.environment_mismatch) {
+          setErrorMessage(
+            "Cashfree environment mismatch between frontend and backend services. Please restart the backend server to match .env."
+          );
+        } else if (data?.payment_mode === "cashfree" && data?.configured === false && data?.error) {
+          setErrorMessage(data.error);
+        }
       })
       .catch((e) => console.warn("[Checkout] Failed to load payment mode:", e));
   }, []);
@@ -148,6 +168,12 @@ function CheckoutContent() {
             if (meta.hold_id) setHoldId(meta.hold_id);
             if (meta.symptoms) setSymptoms(meta.symptoms);
             if (meta.notes) setNotes(meta.notes);
+            const restoredBp = meta.booking_payload || {};
+            if (Array.isArray(restoredBp.shared_document_ids) && restoredBp.shared_document_ids.length > 0) {
+              setSharedDocIds(restoredBp.shared_document_ids);
+              setShareConsentChecked(Boolean(restoredBp.share_consent_given));
+              if (restoredBp.share_notes) setShareNotes(restoredBp.share_notes);
+            }
             if (ord.discount_amount > 0) setDiscountAmount(ord.discount_amount);
             console.info(`[Checkout] Restored existing order details for ${existingOrderId}`);
           }
@@ -179,7 +205,8 @@ function CheckoutContent() {
   }, [doctorId]);
 
   // Financial calculations (backend remains single source of truth)
-  const unitPrice = typeof doctor?.consultationFee === "number" ? doctor.consultationFee : 500;
+  const isDemoDoctor = Boolean(doctor?.is_demo || doctor?.isDemo || doctor?.id === "doc-sankeerthana");
+  const unitPrice = isDemoDoctor ? 1 : (typeof doctor?.consultationFee === "number" ? doctor.consultationFee : 500);
   const subtotal = unitPrice;
   const platformFee = 10; // Healvia Platform Convenience Fee (default Rs 10)
   const taxAmount = 0; // 0% tax (GST removed per policy)
@@ -224,6 +251,13 @@ function CheckoutContent() {
       return;
     }
 
+    if (sharedDocIds.length > 0 && !shareConsentChecked) {
+      setErrorMessage(
+        "Please check the consent box to authorize sharing your selected medical reports, or clear selection before paying."
+      );
+      return;
+    }
+
     setErrorMessage(null);
     setPaymentState("CREATING_ORDER");
 
@@ -261,7 +295,11 @@ function CheckoutContent() {
             patient_phone: patientPhone.trim(),
             symptoms: symptoms,
             notes: notes,
-            hold_id: holdId
+            hold_id: holdId,
+            shared_document_ids: shareConsentChecked && sharedDocIds.length > 0 ? sharedDocIds : [],
+            share_consent_given: Boolean(shareConsentChecked && sharedDocIds.length > 0),
+            share_consent_text: DEFAULT_SHARE_CONSENT_TEXT,
+            share_notes: shareNotes.trim() || undefined
           }
         }
       };
@@ -292,6 +330,28 @@ function CheckoutContent() {
         throw new Error("Cashfree did not return a valid payment_session_id for checkout.");
       }
 
+      // If backend explicitly returned local development mock mode, show interactive simulator only in mock mode
+      if (orderData.payment_mode === "mock" || orderData.is_mock) {
+        setSimulatedOrderData(orderData);
+        setShowSimulatorModal(true);
+        setPaymentState("PAYMENT_PENDING");
+        return;
+      }
+
+      const resolvedCashfreeEnv =
+        orderData.cashfree_environment === "production" || orderData.cashfree_environment === "sandbox"
+          ? orderData.cashfree_environment
+          : cashfreeEnv;
+
+      if (resolvedCashfreeEnv !== "production" && resolvedCashfreeEnv !== "sandbox") {
+        throw new Error("Gateway environment mismatch: Cashfree environment is unconfigured on the payment server.");
+      }
+      if (cashfreeEnv && orderData.cashfree_environment && orderData.cashfree_environment !== cashfreeEnv) {
+        throw new Error(
+          `Gateway environment mismatch: active server mode is '${cashfreeEnv}' while order was created in '${orderData.cashfree_environment}'.`
+        );
+      }
+
       // Step 2: Prepare Gateway Initialization
       setPaymentState("LOADING_CASHFREE");
 
@@ -300,7 +360,7 @@ function CheckoutContent() {
 
       const checkoutResult = await openCashfreeCheckout({
         paymentSessionId: orderData.payment_session_id,
-        environment: orderData.cashfree_environment || "sandbox",
+        environment: resolvedCashfreeEnv,
         redirectTarget: "_modal",
         onFailure: (err) => {
           setPaymentState("PAYMENT_FAILED");
@@ -317,15 +377,8 @@ function CheckoutContent() {
           payment_method: selectedMethod
         });
       } else if (checkoutResult.error) {
-        if (checkoutResult.error === "SDK_NOT_LOADED") {
-          // Fallback to Test Gateway Simulator so developer or user is never blocked
-          setSimulatedOrderData(orderData);
-          setShowSimulatorModal(true);
-          setPaymentState("PAYMENT_PENDING");
-        } else {
-          setPaymentState("PAYMENT_FAILED");
-          setErrorMessage(checkoutResult.error);
-        }
+        setPaymentState("PAYMENT_FAILED");
+        setErrorMessage(checkoutResult.error);
       }
     } catch (err: any) {
       console.error("[Checkout] Payment initiation error:", err);
@@ -597,11 +650,20 @@ function CheckoutContent() {
             <div className="rounded-3xl bg-white border border-[#D5E4EF] p-6 shadow-editorial space-y-5">
               <div className="flex items-start justify-between border-b border-[#F1F5F9] pb-4">
                 <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#258FE5] bg-[#EAF5FC] px-2.5 py-1 rounded-full">
-                    {consultType === "online" ? "Telehealth Video Consultation" : "In-Clinic Visit"}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#258FE5] bg-[#EAF5FC] px-2.5 py-1 rounded-full">
+                      {consultType === "online" ? "Telehealth Video Consultation" : "In-Clinic Visit"}
+                    </span>
+                    {isDemoDoctor && (
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[#0F766E] bg-[#E6F7F5] border border-[#20B8AD]/40 px-2.5 py-1 rounded-full">
+                        Demo Doctor • ₹1 Fee
+                      </span>
+                    )}
+                  </div>
                   <h3 className="text-lg font-serif text-[#163B63] mt-2">
-                    {doctor.name}
+                    {isDemoDoctor && !String(doctor.name || "").includes("Demo")
+                      ? `${doctor.name} (Demo)`
+                      : doctor.name}
                   </h3>
                   <p className="text-xs text-[#526A82]">
                     {doctor.specialty} • {doctor.clinic?.name || "Healvia Health"}
@@ -701,6 +763,17 @@ function CheckoutContent() {
               </div>
             </div>
 
+            {/* Medical Reports Sharing Consent Section */}
+            <ShareReportsSelector
+              doctorName={doctor.name}
+              selectedIds={sharedDocIds}
+              onChangeSelectedIds={setSharedDocIds}
+              consentChecked={shareConsentChecked}
+              onChangeConsentChecked={setShareConsentChecked}
+              shareNotes={shareNotes}
+              onChangeShareNotes={setShareNotes}
+            />
+
             {/* Payment Method Selector */}
             <div className="rounded-3xl bg-white border border-[#D5E4EF] p-6 shadow-editorial space-y-4">
               <h3 className="text-sm font-semibold text-[#163B63] uppercase tracking-wider text-xs">
@@ -755,6 +828,17 @@ function CheckoutContent() {
               <h3 className="text-base font-serif text-[#163B63]">
                 Payment Summary
               </h3>
+
+              {isDemoDoctor && (
+                <div className="p-3 rounded-2xl bg-[#F4FBF9] border border-[#20B8AD]/40 text-[#0F766E] text-[11px] leading-relaxed">
+                  <strong>Demo Consultation Notice:</strong> Dr. Sankeerthana (Demo) charges a{" "}
+                  <strong>₹1</strong> consultation fee
+                  {platformFee > 0 ? ` (+ ${formatINR(platformFee)} platform fee = ${formatINR(totalAmount)} total)` : ""}.
+                  {paymentMode === "cashfree"
+                    ? " Real Cashfree checkout is active and processes actual payment verification."
+                    : " Local test payment mode is active."}
+                </div>
+              )}
 
               {/* Itemized breakdown */}
               <div className="space-y-3 text-xs border-b border-[#F1F5F9] pb-4">

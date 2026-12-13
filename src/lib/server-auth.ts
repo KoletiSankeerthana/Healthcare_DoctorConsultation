@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { callDbBridge } from "@/lib/dbBridge";
-import { getBackendApiUrl } from "./backendUrl";
+import { getBackendApiUrl, isLocalPythonBridgeAllowed } from "./backendUrl";
 
 export interface AuthUser {
   id: string;
@@ -128,17 +128,19 @@ export function getAuthenticatedUser(request: NextRequest): AuthUser | null {
     }
 
     // 4. Validate session via local dbBridge (local development only)
-    try {
-      const res = callDbBridge<{ authenticated: boolean; user: AuthUser }>("auth_me", [sessionToken]);
-      if (res && res.authenticated && res.user && res.user.id) {
-        sessionCache.set(sessionToken, {
-          user: res.user,
-          expiresAt: Date.now() + 60000
-        });
-        return res.user;
+    if (isLocalPythonBridgeAllowed()) {
+      try {
+        const res = callDbBridge<{ authenticated: boolean; user: AuthUser }>("auth_me", [sessionToken]);
+        if (res && res.authenticated && res.user && res.user.id) {
+          sessionCache.set(sessionToken, {
+            user: res.user,
+            expiresAt: Date.now() + 60000
+          });
+          return res.user;
+        }
+      } catch {
+        // dbBridge not available on serverless
       }
-    } catch {
-      // dbBridge not available on serverless
     }
   } catch (err) {
     console.error("[server-auth] Error in getAuthenticatedUser:", err);
@@ -209,22 +211,24 @@ export async function getAuthenticatedUserAsync(request: NextRequest): Promise<A
       console.warn("[server-auth] FastAPI /auth/me call failed:", netErr.message);
     }
 
-    // 4. Fallback to local dbBridge (local development)
-    try {
-      const dbRes = callDbBridge<{ authenticated: boolean; user: AuthUser }>("auth_me", [sessionToken]);
-      if (dbRes && dbRes.authenticated && dbRes.user && dbRes.user.id) {
-        const userWithToken: AuthUser = {
-          ...dbRes.user,
-          session_token: sessionToken
-        };
-        sessionCache.set(sessionToken, {
-          user: userWithToken,
-          expiresAt: Date.now() + 60000
-        });
-        return userWithToken;
+    // 4. Fallback to local dbBridge (local development only)
+    if (isLocalPythonBridgeAllowed()) {
+      try {
+        const dbRes = callDbBridge<{ authenticated: boolean; user: AuthUser }>("auth_me", [sessionToken]);
+        if (dbRes && dbRes.authenticated && dbRes.user && dbRes.user.id) {
+          const userWithToken: AuthUser = {
+            ...dbRes.user,
+            session_token: sessionToken
+          };
+          sessionCache.set(sessionToken, {
+            user: userWithToken,
+            expiresAt: Date.now() + 60000
+          });
+          return userWithToken;
+        }
+      } catch {
+        // Serverless environment
       }
-    } catch {
-      // Serverless environment
     }
 
     sessionCache.delete(sessionToken);

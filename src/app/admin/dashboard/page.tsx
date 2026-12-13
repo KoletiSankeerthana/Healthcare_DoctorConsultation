@@ -164,6 +164,10 @@ export default function AdminDashboardPage() {
     isConfigured: boolean;
     isAuthorized: boolean;
     accountEmail: string | null;
+    tokenExpired?: boolean;
+    needsReauthorization?: boolean;
+    lastError?: string | null;
+    smtpConfigured?: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -225,6 +229,7 @@ export default function AdminDashboardPage() {
           error: data.error || "Gmail API rejected email transmission.",
           recipient: data.recipient
         });
+        fetchOauthStatus();
       }
     } catch (err: any) {
       setTestEmailResult({
@@ -516,23 +521,58 @@ export default function AdminDashboardPage() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              {oauthStatus?.isAuthorized ? (
-                <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-800">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                  <span>Connected: <strong>{oauthStatus.accountEmail || "adminhealthcare4@gmail.com"}</strong></span>
-                </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              {oauthStatus?.isAuthorized && !oauthStatus?.needsReauthorization ? (
+                <>
+                  <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-800">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                    <span>Connected: <strong>{oauthStatus.accountEmail || "adminhealthcare4@gmail.com"}</strong></span>
+                  </div>
+                  <a
+                    href="/api/auth/google"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white border border-[#D5E4EF] text-[11px] font-medium text-[#163B63] hover:bg-[#EDF5FA] transition"
+                    title="Re-authorize sender Gmail account"
+                  >
+                    <span>Re-authorize</span>
+                  </a>
+                </>
               ) : (
                 <a
                   href="/api/auth/google"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-50 border border-amber-200 text-xs font-medium text-amber-800 hover:bg-amber-100 transition"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-50 border border-amber-300 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition"
                 >
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  <span>OAuth Pending &bull; Click to Authorize</span>
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                  <span>
+                    {oauthStatus?.needsReauthorization
+                      ? "OAuth Expired / Revoked • Click to Re-Authorize"
+                      : "OAuth Pending • Click to Authorize"}
+                  </span>
                 </a>
               )}
             </div>
           </div>
+
+          {oauthStatus?.needsReauthorization && oauthStatus?.lastError && (
+            <div className="p-3 rounded-xl bg-amber-50/90 border border-amber-200 text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <span className="font-semibold">Gmail Delivery Paused:</span>{" "}
+                <span className="font-mono text-[11px]">{oauthStatus.lastError}</span>
+                {oauthStatus.smtpConfigured ? (
+                  <span className="ml-2 text-emerald-700 font-medium">(SMTP fallback active)</span>
+                ) : (
+                  <span className="ml-1 text-amber-800">
+                    Click &ldquo;Click to Re-Authorize&rdquo; to issue a fresh Google OAuth token (or configure <code className="bg-amber-100 px-1 rounded">GMAIL_APP_PASSWORD</code> in <code className="bg-amber-100 px-1 rounded">.env</code>).
+                  </span>
+                )}
+              </div>
+              <a
+                href="/api/auth/google"
+                className="shrink-0 inline-flex items-center justify-center px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold text-xs transition"
+              >
+                Re-Authorize Gmail Now
+              </a>
+            </div>
+          )}
 
           <form onSubmit={handleSendTestEmail} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
             <div className="relative flex-1">

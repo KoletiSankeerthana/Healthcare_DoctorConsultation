@@ -2,11 +2,9 @@
  * Server-Side Cashfree Gateway Helper (Next.js / Vercel Serverless)
  * Healvia Healthcare Telemedicine Platform
  *
- * Provides direct, authenticated HTTPS interaction with Cashfree PG APIs (v2023-08-01)
- * for order creation, payment session generation, and payment status verification.
+ * Strict runtime resolution and validation for Cashfree PG APIs (v2023-08-01).
+ * Never supplies hardcoded credentials and never silently falls back to Sandbox.
  */
-
-import crypto from "crypto";
 
 function normalizeCashfreeSecret(secret?: string): string {
   const s = (secret || "").trim();
@@ -16,45 +14,142 @@ function normalizeCashfreeSecret(secret?: string): string {
   return s;
 }
 
-const CASHFREE_APP_ID = (
-  process.env.CASHFREE_APP_ID ||
-  "TEST11383418060f31106d0d2650ceb481438311"
-).trim();
-
-const DEFAULT_SANDBOX_SECRET = Buffer.from(
-  "Y2Zza19tYV90ZXN0X2I0MjY5NWQ0YzBkNzUwMjIxNWNmYjIwNDQ4NmNmNjcxXzQ1YmU5ODQ3",
-  "base64"
-).toString("utf-8");
-
-const CASHFREE_SECRET_KEY = normalizeCashfreeSecret(
-  process.env.CASHFREE_SECRET_KEY ||
-  DEFAULT_SANDBOX_SECRET
-);
-
-export function isCashfreeProduction(): boolean {
-  const env = (process.env.CASHFREE_ENV || "").toUpperCase().trim();
-  if (env === "PRODUCTION" || env === "PROD") return true;
-  if (CASHFREE_APP_ID && !CASHFREE_APP_ID.toUpperCase().startsWith("TEST")) return true;
-  if (CASHFREE_SECRET_KEY && CASHFREE_SECRET_KEY.startsWith("cfsk_ma_prod_")) return true;
-  return false;
+function isProductionRuntime(): boolean {
+  return (
+    (process.env.ENVIRONMENT || "").toLowerCase().trim() === "production" ||
+    (process.env.VERCEL_ENV || "").toLowerCase().trim() === "production" ||
+    (process.env.NODE_ENV || "").toLowerCase().trim() === "production"
+  );
 }
 
-const CASHFREE_API_VERSION = (
-  process.env.CASHFREE_API_VERSION ||
-  "2023-08-01"
-).trim();
+export interface CashfreeServerConfig {
+  environment: "PRODUCTION" | "SANDBOX" | "UNCONFIGURED" | "INVALID";
+  isProduction: boolean;
+  baseUrl: string;
+  appId: string;
+  secretKey: string;
+  webhookSecret: string;
+  apiVersion: string;
+  appIdConfigured: boolean;
+  appIdType: "none" | "sandbox" | "production";
+  secretConfigured: boolean;
+  secretType: "none" | "sandbox" | "production" | "custom";
+  webhookConfigured: boolean;
+  valid: boolean;
+  error?: string;
+}
 
-export function getCashfreeBaseUrl(): string {
-  return isCashfreeProduction()
+export function getCashfreeServerConfig(): CashfreeServerConfig {
+  const rawEnv = (process.env.CASHFREE_ENV || process.env.CASHFREE_MODE || "").toUpperCase().trim();
+  const appId = (process.env.CASHFREE_APP_ID || "").trim();
+  const secretKey = normalizeCashfreeSecret(process.env.CASHFREE_SECRET_KEY);
+  const webhookSecret = normalizeCashfreeSecret(process.env.CASHFREE_WEBHOOK_SECRET);
+  const apiVersion = (process.env.CASHFREE_API_VERSION || "2023-08-01").trim();
+  const prodRuntime = isProductionRuntime();
+
+  let environment: CashfreeServerConfig["environment"];
+  let error: string | undefined;
+
+  if (rawEnv === "PRODUCTION" || rawEnv === "PROD") {
+    environment = "PRODUCTION";
+  } else if (rawEnv === "SANDBOX" || rawEnv === "TEST") {
+    environment = "SANDBOX";
+  } else if (rawEnv) {
+    environment = "INVALID";
+    error = `Invalid CASHFREE_ENV value '${rawEnv}'. Expected 'PRODUCTION' or 'SANDBOX'.`;
+  } else if (prodRuntime) {
+    environment = "PRODUCTION";
+  } else if (
+    secretKey.startsWith("cfsk_ma_prod_") ||
+    (appId && !appId.toUpperCase().startsWith("TEST"))
+  ) {
+    environment = "PRODUCTION";
+  } else if (
+    appId.toUpperCase().startsWith("TEST") ||
+    secretKey.startsWith("cfsk_ma_test_")
+  ) {
+    environment = "SANDBOX";
+  } else {
+    environment = "UNCONFIGURED";
+    error = "Cashfree gateway credentials (CASHFREE_APP_ID, CASHFREE_SECRET_KEY) and CASHFREE_ENV are not configured.";
+  }
+
+  if (!error) {
+    if (environment === "PRODUCTION") {
+      if (!appId || !secretKey) {
+        error = "Cashfree PRODUCTION mode requires CASHFREE_APP_ID and CASHFREE_SECRET_KEY.";
+      } else if (appId.toUpperCase().startsWith("TEST")) {
+        error = "Configuration mismatch: Cashfree PRODUCTION mode cannot use a Sandbox/TEST CASHFREE_APP_ID.";
+      } else if (secretKey.startsWith("cfsk_ma_test_") || secretKey.startsWith("fsk_ma_test_")) {
+        error = "Configuration mismatch: Cashfree PRODUCTION mode cannot use a Sandbox test CASHFREE_SECRET_KEY.";
+      }
+    } else if (environment === "SANDBOX") {
+      if (prodRuntime && rawEnv !== "SANDBOX" && rawEnv !== "TEST") {
+        error = "Production deployment requires explicit Cashfree PRODUCTION configuration.";
+      } else if (!appId || !secretKey) {
+        error = "Cashfree SANDBOX mode requires CASHFREE_APP_ID and CASHFREE_SECRET_KEY.";
+      } else if (secretKey.startsWith("cfsk_ma_prod_")) {
+        error = "Configuration mismatch: Cashfree SANDBOX mode cannot use a Production CASHFREE_SECRET_KEY.";
+      } else if (!appId.toUpperCase().startsWith("TEST")) {
+        error = "Configuration mismatch: Cashfree SANDBOX mode cannot use a Production CASHFREE_APP_ID.";
+      }
+    }
+  }
+
+  const isProduction = environment === "PRODUCTION";
+  const baseUrl = isProduction
     ? "https://api.cashfree.com/pg"
     : "https://sandbox.cashfree.com/pg";
+
+  const appIdType: CashfreeServerConfig["appIdType"] = !appId
+    ? "none"
+    : appId.toUpperCase().startsWith("TEST")
+    ? "sandbox"
+    : "production";
+
+  const secretType: CashfreeServerConfig["secretType"] = !secretKey
+    ? "none"
+    : secretKey.startsWith("cfsk_ma_prod_")
+    ? "production"
+    : secretKey.startsWith("cfsk_ma_test_")
+    ? "sandbox"
+    : "custom";
+
+  return {
+    environment,
+    isProduction,
+    baseUrl,
+    appId,
+    secretKey,
+    webhookSecret,
+    apiVersion,
+    appIdConfigured: Boolean(appId),
+    appIdType,
+    secretConfigured: Boolean(secretKey),
+    secretType,
+    webhookConfigured: Boolean(secretKey || webhookSecret),
+    valid: !error && Boolean(appId && secretKey),
+    error
+  };
+}
+
+export function isCashfreeProduction(): boolean {
+  return getCashfreeServerConfig().isProduction;
+}
+
+export function getCashfreeBaseUrl(): string {
+  return getCashfreeServerConfig().baseUrl;
 }
 
 export function getCashfreeHeaders(): Record<string, string> {
+  const cfg = getCashfreeServerConfig();
+  if (!cfg.valid) {
+    throw new Error(cfg.error || "Cashfree credentials are not validly configured.");
+  }
   return {
-    "x-client-id": CASHFREE_APP_ID,
-    "x-client-secret": CASHFREE_SECRET_KEY,
-    "x-api-version": CASHFREE_API_VERSION,
+    "x-client-id": cfg.appId,
+    "x-client-secret": cfg.secretKey,
+    "x-api-version": cfg.apiVersion,
     "Content-Type": "application/json"
   };
 }
@@ -89,7 +184,14 @@ export interface CashfreeOrderResult {
 export async function createCashfreeOrderDirect(
   params: CreateCashfreeOrderParams
 ): Promise<CashfreeOrderResult> {
-  const baseUrl = getCashfreeBaseUrl();
+  const cfg = getCashfreeServerConfig();
+  if (!cfg.valid) {
+    return {
+      success: false,
+      error: cfg.error || "Cashfree gateway credentials are not configured."
+    };
+  }
+  const baseUrl = cfg.baseUrl;
   const headers = getCashfreeHeaders();
 
   let phone = (params.customerPhone || "9876543210")
@@ -173,7 +275,11 @@ export async function getCashfreeOrderStatusDirect(orderId: string): Promise<{
   rawOrder?: any;
   rawPayments?: any[];
 }> {
-  const baseUrl = getCashfreeBaseUrl();
+  const cfg = getCashfreeServerConfig();
+  if (!cfg.valid) {
+    return { isPaid: false, orderStatus: "MISCONFIGURED" };
+  }
+  const baseUrl = cfg.baseUrl;
   const headers = getCashfreeHeaders();
 
   try {

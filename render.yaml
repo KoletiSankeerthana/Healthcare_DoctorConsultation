@@ -10,8 +10,12 @@ services:
       mountPath: /var/data
       sizeGB: 1
     envVars:
+      - key: ENVIRONMENT
+        value: production
       - key: SQLITE_DB_PATH
         value: /var/data/healthcare_records.db
+      - key: STORAGE_DIR
+        value: /var/data/storage/documents
       - key: PAYMENT_MODE
         value: cashfree
       - key: CASHFREE_API_VERSION

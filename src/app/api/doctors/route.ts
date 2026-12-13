@@ -1,27 +1,32 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/pythonBridge";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import {
+  backendErrorResponse,
+  fetchBackendWithRetry,
+  forwardJsonResponse,
+  getBackendApiUrl,
+  isLocalPythonBridgeAllowed
+} from "@/lib/backendUrl";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   const { searchParams } = new URL(request.url);
   const backendUrl = getBackendApiUrl();
 
-  // 1. Try FastAPI backend over HTTP (ultra-fast < 5ms)
   try {
     const fastApiUrl = `${backendUrl}/doctors?${searchParams.toString()}`;
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
-    const res = await fetch(fastApiUrl, { signal: controller.signal });
-    clearTimeout(timeoutId);
-    if (res.ok) {
-      const data = await res.json();
-      return NextResponse.json(data, { status: 200 });
+    const res = await fetchBackendWithRetry(fastApiUrl, { timeoutMs: 12000 });
+    if (res.ok || !isLocalPythonBridgeAllowed(backendUrl) || res.status < 500) {
+      return await forwardJsonResponse(res, "Failed to load doctors.");
     }
-  } catch (e) {
-    // Backend initializing or offline; fall back to direct SQLite bridge
+  } catch (err: unknown) {
+    if (!isLocalPythonBridgeAllowed(backendUrl)) {
+      return backendErrorResponse(err, "Doctors directory service");
+    }
   }
 
-  // 2. High-reliability fallback to SQLite database via pythonBridge
+  // Local development fallback via SQLite bridge
   const payload = {
     search: searchParams.get("search") || "",
     specialty: searchParams.get("specialty") || "",
@@ -35,10 +40,8 @@ export async function GET(request: NextRequest) {
   };
 
   const doctors = callDbBridge("approved_doctors", [JSON.stringify(payload)]);
-
   if (!doctors || !Array.isArray(doctors)) {
-    return NextResponse.json([], { status: 200 });
+    return NextResponse.json({ error: "Doctors directory unavailable." }, { status: 503 });
   }
-
   return NextResponse.json(doctors, { status: 200 });
 }

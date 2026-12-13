@@ -1,6 +1,7 @@
+import json
 from typing import List, Optional, Dict, Any
 from datetime import datetime
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 class DoctorPersonalInfoSchema(BaseModel):
     full_name: str
@@ -18,6 +19,15 @@ class DoctorProfessionalInfoSchema(BaseModel):
     graduation_year: int
     experience_years: int = 1
     current_hospital: Optional[str] = None
+    clinic_address: Optional[str] = None
+    clinic_locality: Optional[str] = None
+    clinic_city: Optional[str] = None
+    clinic_district: Optional[str] = None
+    clinic_state: Optional[str] = None
+    clinic_country: Optional[str] = None
+    clinic_pincode: Optional[str] = None
+    practice_latitude: Optional[float] = None
+    practice_longitude: Optional[float] = None
     previous_experience: Optional[str] = None
     consultation_modes: List[str] = ["online", "in-person"]
     languages: List[str] = ["English"]
@@ -130,6 +140,21 @@ class DoctorVerificationApplicationDetailSchema(BaseModel):
     documents: List[DoctorCredentialDocumentSchema] = []
     reviews: List[DoctorVerificationReviewSchema] = []
     history: List[DoctorVerificationHistorySchema] = []
+    upload_token: Optional[str] = None
+
+    @field_validator("personal_info", "professional_info", "registration_info", "eligibility_checklist", mode="before")
+    @classmethod
+    def _coerce_json_dict(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            raw = v.strip()
+            if not raw:
+                return {}
+            try:
+                parsed = json.loads(raw)
+                return parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                return {}
+        return v
 
     class Config:
         from_attributes = True
@@ -142,7 +167,7 @@ class DoctorDecisionRequest(BaseModel):
     action: str # "approve", "reject", "request_additional_documents", "return_for_correction"
     reason_category: Optional[str] = None # required if reject
     justification: Optional[str] = None # required if reject or request_additional_documents
-    admin_id: str = "admin-gov-1"
+    admin_id: Optional[str] = None
 
 class DoctorVerificationStatsSchema(BaseModel):
     total_applications: int = 0

@@ -196,6 +196,11 @@ export default function DoctorProfilePage() {
                   <span className="text-[11px] font-semibold tracking-wider uppercase px-3 py-1 rounded-full bg-[#EAF5FC] text-[#258FE5] border border-[#20B8AD]/30">
                     {doctor.specialty}
                   </span>
+                  {(doctor.is_demo || doctor.isDemo || doctor.id === "doc-sankeerthana") && (
+                    <span className="text-[11px] font-semibold tracking-wider uppercase px-3 py-1 rounded-full bg-[#E6F7F5] text-[#0F766E] border border-[#20B8AD]/40">
+                      {doctor.demo_label || doctor.demoLabel || "Demo Doctor"}
+                    </span>
+                  )}
                   <div className="flex items-center gap-1 text-xs font-bold text-[#163B63] bg-[#EAF5FC] px-3 py-1 rounded-full border border-[#D5E4EF]/50">
                     <Star className="w-3.5 h-3.5 fill-[#DCE6EF] text-[#DCE6EF]" />
                     <span>{doctor.rating}</span>

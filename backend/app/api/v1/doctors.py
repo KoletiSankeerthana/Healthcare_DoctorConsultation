@@ -4,6 +4,7 @@ FastAPI Router: Doctors Discovery, Profile & Dynamic Scheduling
 
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Header, Query, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 try:
@@ -38,7 +39,17 @@ try:
         get_approved_doctor_by_id,
         get_doctor_workspace_profile
     )
-    from backend.app.api.v1.payments import _resolve_authenticated_user
+    from backend.app.dependencies.auth import (
+        get_current_user,
+        get_effective_patient_id,
+        require_admin,
+        require_patient_or_admin,
+        resolve_authenticated_user as _resolve_authenticated_user,
+        verify_appointment_access,
+        verify_consultation_room_access,
+        resolve_patient_identifiers,
+    )
+    from backend.app.db.models import Appointment, AppointmentSlotHold, DoctorNotification, PatientNotification
 except ImportError:
     from app.db.database import get_db
     from app.services.scheduling_service import (
@@ -71,7 +82,17 @@ except ImportError:
         get_approved_doctor_by_id,
         get_doctor_workspace_profile
     )
-    from app.api.v1.payments import _resolve_authenticated_user
+    from app.dependencies.auth import (
+        get_current_user,
+        get_effective_patient_id,
+        require_admin,
+        require_patient_or_admin,
+        resolve_authenticated_user as _resolve_authenticated_user,
+        verify_appointment_access,
+        verify_consultation_room_access,
+        resolve_patient_identifiers,
+    )
+    from app.db.models import Appointment, AppointmentSlotHold, DoctorNotification, PatientNotification
 
 router = APIRouter(tags=["Doctors & Scheduling"])
 
@@ -95,21 +116,25 @@ class BookAppointmentRequest(BaseModel):
     date: str
     time: str
     type: str = "online"
-    patient_id: str = "pat-101"
-    patient_name: str = "Aditya Vardhan"
-    patient_email: str = "patient@mediverse.org"
-    patient_phone: str = "+91 98765 43210"
+    patient_id: Optional[str] = None
+    patient_name: Optional[str] = None
+    patient_email: Optional[str] = None
+    patient_phone: Optional[str] = None
     symptoms: Optional[str] = "General consultation"
     notes: Optional[str] = ""
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     hold_id: Optional[str] = None
+    shared_document_ids: Optional[List[str]] = None
+    share_consent_given: Optional[bool] = False
+    share_consent_text: Optional[str] = None
+    share_notes: Optional[str] = None
 
 class HoldSlotRequest(BaseModel):
     date: str
     start_time: str
     end_time: str
-    patient_id: str = "pat-101"
+    patient_id: Optional[str] = None
     hold_seconds: int = 300
 
 @router.get("/doctors", response_model=List[Dict[str, Any]])
@@ -136,10 +161,465 @@ def list_doctors(
     }
     return get_approved_doctors(**filters)
 
+class NearbyDoctorsRequest(BaseModel):
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+    specialties: Optional[List[str]] = None
+    specialty: Optional[str] = None
+    consultation_type: str = "all"
+    search: str = ""
+    radius_km: float = 5.0
+    sort_by: str = "relevance"
+    min_exp: Optional[int] = None
+    max_fee: Optional[float] = None
+    min_rating: Optional[float] = None
+    page: int = 1
+    limit: int = 20
+    min_results: int = 1
+    allow_beyond_max_radius: bool = False
+
+
+def _resolve_discovery_coordinates(
+    latitude: Optional[float],
+    longitude: Optional[float],
+    authorization: Optional[str],
+    db: Session,
+) -> tuple[float, float]:
+    """
+    Validates supplied coordinates or reads the authenticated patient's saved DB coordinates.
+    Raises HTTP 400 when no location is provided or coordinates are out of bounds — never fakes a city.
+    """
+    try:
+        from backend.app.services.location_service import validate_coordinates
+    except ImportError:
+        from app.services.location_service import validate_coordinates
+
+    if latitude is not None and longitude is not None:
+        try:
+            return validate_coordinates(latitude, longitude)
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+    if latitude is not None or longitude is not None:
+        raise HTTPException(status_code=400, detail="Both latitude and longitude are required together.")
+
+    if authorization:
+        auth_user = _resolve_authenticated_user(authorization)
+        if auth_user and (auth_user.get("role") or "").lower() == "patient":
+            pat_id = get_effective_patient_id(auth_user, db)
+            try:
+                from backend.app.services.patient_service import get_patient_location
+            except ImportError:
+                from app.services.patient_service import get_patient_location
+            loc = get_patient_location(pat_id)
+            if loc.get("has_location") and loc.get("latitude") is not None and loc.get("longitude") is not None:
+                return validate_coordinates(loc["latitude"], loc["longitude"])
+
+    raise HTTPException(
+        status_code=400,
+        detail="Patient coordinates (latitude and longitude) are required for nearby discovery. Detect GPS or choose a saved location.",
+    )
+
+
+@router.get("/doctors/nearby")
+def find_nearby_doctors_get(
+    latitude: Optional[float] = Query(None),
+    longitude: Optional[float] = Query(None),
+    lat: Optional[float] = Query(None),
+    lng: Optional[float] = Query(None),
+    specialties: Optional[str] = Query(None),
+    specialty: Optional[str] = Query(None),
+    consultation_type: str = Query("all"),
+    search: str = Query(""),
+    radius_km: float = Query(5.0, ge=1.0, le=500.0),
+    radius: Optional[float] = Query(None, ge=1.0, le=500.0),
+    sort_by: str = Query("relevance"),
+    min_exp: Optional[int] = Query(None, ge=0, le=80),
+    max_fee: Optional[float] = Query(None, ge=0),
+    min_rating: Optional[float] = Query(None, ge=0.0, le=5.0),
+    page: int = Query(1, ge=1, le=200),
+    limit: int = Query(20, ge=1, le=50),
+    min_results: int = Query(1, ge=1, le=20),
+    allow_beyond_max_radius: bool = Query(False),
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Discover verified nearby doctors using Haversine distance, progressive radius expansion, and clinical ranking."""
+    try:
+        from backend.app.services.discovery_service import discover_nearby_doctors
+    except ImportError:
+        from app.services.discovery_service import discover_nearby_doctors
+
+    raw_lat = latitude if latitude is not None else lat
+    raw_lng = longitude if longitude is not None else lng
+    eff_lat, eff_lng = _resolve_discovery_coordinates(raw_lat, raw_lng, authorization, db)
+    raw_specs = specialties or specialty or ""
+    specs_list = [s.strip() for s in raw_specs.split(",") if s.strip()] if raw_specs else []
+    eff_radius = radius if radius is not None else radius_km
+    try:
+        return discover_nearby_doctors(
+            latitude=eff_lat,
+            longitude=eff_lng,
+            radius_km=float(eff_radius),
+            specialties=specs_list,
+            consultation_type=consultation_type,
+            search=search,
+            sort_by=sort_by,
+            min_exp=min_exp,
+            max_fee=max_fee,
+            min_rating=min_rating,
+            page=page,
+            limit=limit,
+            min_results=min_results,
+            allow_beyond_max_radius=allow_beyond_max_radius,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@router.post("/doctors/nearby")
+def find_nearby_doctors_post(
+    payload: NearbyDoctorsRequest,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Discover verified nearby doctors using Haversine distance, progressive radius expansion, and clinical ranking."""
+    try:
+        from backend.app.services.discovery_service import discover_nearby_doctors
+    except ImportError:
+        from app.services.discovery_service import discover_nearby_doctors
+
+    raw_lat = payload.lat if payload.lat is not None else payload.latitude
+    raw_lng = payload.lng if payload.lng is not None else payload.longitude
+    eff_lat, eff_lng = _resolve_discovery_coordinates(raw_lat, raw_lng, authorization, db)
+    specs_list = payload.specialties or ([payload.specialty] if payload.specialty else [])
+    if payload.radius_km < 1.0 or payload.radius_km > 500.0:
+        raise HTTPException(status_code=400, detail="radius_km must be between 1 and 500 km.")
+    if payload.page < 1 or payload.limit < 1 or payload.limit > 50:
+        raise HTTPException(status_code=400, detail="Invalid pagination parameters (page >= 1, 1 <= limit <= 50).")
+    try:
+        return discover_nearby_doctors(
+            latitude=eff_lat,
+            longitude=eff_lng,
+            radius_km=float(payload.radius_km or 5.0),
+            specialties=[s.strip() for s in specs_list if s and s.strip()],
+            consultation_type=payload.consultation_type,
+            search=payload.search,
+            sort_by=payload.sort_by,
+            min_exp=payload.min_exp,
+            max_fee=payload.max_fee,
+            min_rating=payload.min_rating,
+            page=payload.page,
+            limit=payload.limit,
+            min_results=payload.min_results,
+            allow_beyond_max_radius=payload.allow_beyond_max_radius,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@router.get("/doctors/hospitals/nearby")
+def find_nearby_hospitals_get(
+    latitude: Optional[float] = Query(None),
+    longitude: Optional[float] = Query(None),
+    lat: Optional[float] = Query(None),
+    lng: Optional[float] = Query(None),
+    radius_km: float = Query(10.0, ge=1.0, le=50.0),
+    include_external: bool = Query(True),
+    limit: int = Query(15, ge=1, le=30),
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Discover Healvia-verified clinic/hospital sites + external OpenStreetMap hospital listings."""
+    try:
+        from backend.app.services.discovery_service import discover_nearby_hospitals
+    except ImportError:
+        from app.services.discovery_service import discover_nearby_hospitals
+
+    eff_lat, eff_lng = _resolve_discovery_coordinates(
+        latitude if latitude is not None else lat,
+        longitude if longitude is not None else lng,
+        authorization,
+        db,
+    )
+    try:
+        return discover_nearby_hospitals(
+            latitude=eff_lat,
+            longitude=eff_lng,
+            radius_km=float(radius_km),
+            include_external=include_external,
+            limit=limit,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
+@router.get("/location/geocode")
+def location_geocode_get(
+    q: str = Query("", description="Location autocomplete query"),
+    city: str = Query("", description="Optional city hint"),
+    limit: int = Query(8, ge=1, le=10),
+):
+    """Forward geocoding / autocomplete powered by OpenStreetMap Nominatim (or Google Geocoding if configured)."""
+    try:
+        from backend.app.services.location_service import geocode_autocomplete
+    except ImportError:
+        from app.services.location_service import geocode_autocomplete
+    return geocode_autocomplete(q, city=city or None, limit=limit)
+
+
+@router.post("/location/geocode")
+def location_geocode_post(payload: Dict[str, Any] = Body(...)):
+    """Performs forward geocoding (address -> coordinates) or reverse geocoding (coordinates -> address)."""
+    try:
+        from backend.app.services.location_service import forward_geocode, reverse_geocode
+    except ImportError:
+        from app.services.location_service import forward_geocode, reverse_geocode
+
+    mode = (payload.get("mode") or "").strip().lower()
+    raw_lat = payload.get("latitude") if payload.get("latitude") is not None else payload.get("lat")
+    raw_lng = payload.get("longitude") if payload.get("longitude") is not None else payload.get("lng")
+
+    if mode == "reverse" or (raw_lat is not None and raw_lng is not None):
+        try:
+            res = reverse_geocode(float(raw_lat), float(raw_lng))
+        except (TypeError, ValueError) as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+        if not res.get("success"):
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "detail": res.get("error", "Reverse geocoding failed."),
+                    "error_code": res.get("error_code", "REVERSE_GEOCODING_FAILED"),
+                    "latitude": res.get("latitude"),
+                    "longitude": res.get("longitude"),
+                },
+            )
+        return res
+
+    res = forward_geocode(
+        query=payload.get("query") or payload.get("address"),
+        street_address=payload.get("street_address"),
+        locality=payload.get("locality") or payload.get("area"),
+        city=payload.get("city"),
+        district=payload.get("district"),
+        state=payload.get("state"),
+        postal_code=payload.get("postal_code") or payload.get("pincode"),
+        country=payload.get("country") or "India",
+    )
+    if not res.get("success"):
+        raise HTTPException(status_code=422, detail=res.get("error", "Could not geocode address."))
+    return res
+
+
+@router.get("/doctors/{doctor_id}/locations")
+def get_doctor_practice_locations(
+    doctor_id: str,
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Returns practice location(s) for the authenticated doctor (or admin)."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    try:
+        from backend.app.db.models import DoctorLocation, DoctorProfile
+    except ImportError:
+        from app.db.models import DoctorLocation, DoctorProfile
+
+    doc = db.query(DoctorProfile).filter_by(id=doctor_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Doctor profile not found.")
+
+    locs = db.query(DoctorLocation).filter_by(doctor_id=doctor_id, is_active=True).all()
+    items = [
+        {
+            "id": l.id,
+            "clinic_name": l.clinic_name,
+            "clinic_address": l.clinic_address,
+            "locality": l.locality or "",
+            "district": getattr(l, "district", None) or "",
+            "city": l.city,
+            "state": l.state or "",
+            "country": getattr(l, "country", None) or getattr(doc, "clinic_country", None) or "",
+            "postal_code": l.postal_code or "",
+            "latitude": l.latitude,
+            "longitude": l.longitude,
+            "is_primary": bool(getattr(l, "is_primary", True)),
+        }
+        for l in locs
+    ]
+    return {
+        "doctor_id": doctor_id,
+        "consultation_types": doc.consultation_types or [],
+        "primary": {
+            "clinic_name": doc.clinic_name or "",
+            "clinic_address": doc.clinic_address or "",
+            "clinic_locality": doc.clinic_locality or "",
+            "clinic_district": getattr(doc, "clinic_district", None) or "",
+            "clinic_city": doc.clinic_city or "",
+            "clinic_state": getattr(doc, "clinic_state", None) or "",
+            "clinic_country": getattr(doc, "clinic_country", None) or "",
+            "clinic_pincode": doc.clinic_pincode or "",
+            "latitude": doc.latitude,
+            "longitude": doc.longitude,
+        },
+        "locations": items,
+    }
+
+
+@router.put("/doctors/{doctor_id}/location")
+@router.post("/doctors/{doctor_id}/locations")
+def update_doctor_practice_location(
+    doctor_id: str,
+    payload: Dict[str, Any] = Body(...),
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    """Updates primary practice location (or adds a clinic location) and geocodes its address."""
+    _verify_doctor_authorization(doctor_id, authorization)
+    try:
+        from backend.app.db.models import DoctorLocation, DoctorProfile
+        from backend.app.services.location_service import forward_geocode, validate_coordinates
+    except ImportError:
+        from app.db.models import DoctorLocation, DoctorProfile
+        from app.services.location_service import forward_geocode, validate_coordinates
+    import uuid
+
+    doc = db.query(DoctorProfile).filter_by(id=doctor_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Doctor profile not found.")
+
+    clinic_name = (payload.get("clinic_name") or doc.clinic_name or f"{doc.name} Clinic").strip()
+    clinic_address = (payload.get("clinic_address") or payload.get("address") or "").strip()
+    locality = (payload.get("clinic_locality") or payload.get("locality") or payload.get("area") or "").strip()
+    district = (payload.get("clinic_district") or payload.get("district") or "").strip()
+    city = (payload.get("clinic_city") or payload.get("city") or "").strip()
+    state = (payload.get("clinic_state") or payload.get("state") or "").strip()
+    country = (payload.get("clinic_country") or payload.get("country") or "").strip()
+    pincode = (payload.get("clinic_pincode") or payload.get("postal_code") or "").strip()
+
+    raw_lat = payload.get("latitude")
+    raw_lng = payload.get("longitude")
+    if raw_lat is not None and raw_lng is not None:
+        try:
+            lat_v, lng_v = validate_coordinates(raw_lat, raw_lng)
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+    else:
+        geo = forward_geocode(
+            query=clinic_address or clinic_name,
+            locality=locality,
+            city=city,
+            district=district,
+            state=state,
+            postal_code=pincode,
+            country=country or "India",
+        )
+        if not geo.get("success"):
+            raise HTTPException(status_code=422, detail=geo.get("error", "Could not geocode clinic practice address."))
+        lat_v, lng_v = float(geo["latitude"]), float(geo["longitude"])
+        locality = locality or (geo.get("locality") or "")
+        district = district or (geo.get("district") or "")
+        city = city or (geo.get("city") or "")
+        state = state or (geo.get("state") or "")
+        country = country or (geo.get("country") or "")
+        pincode = pincode or (geo.get("postal_code") or "")
+
+    add_secondary = bool(payload.get("add_location"))
+    if not add_secondary:
+        doc.clinic_name = clinic_name
+        if clinic_address:
+            doc.clinic_address = clinic_address
+        doc.clinic_locality = locality or doc.clinic_locality
+        doc.clinic_district = district or getattr(doc, "clinic_district", None)
+        doc.clinic_city = city or doc.clinic_city
+        doc.clinic_state = state or getattr(doc, "clinic_state", None)
+        doc.clinic_country = country or getattr(doc, "clinic_country", None)
+        doc.clinic_pincode = pincode or doc.clinic_pincode
+        doc.latitude = lat_v
+        doc.longitude = lng_v
+        if isinstance(payload.get("consultation_types"), list) and payload["consultation_types"]:
+            doc.consultation_types = payload["consultation_types"]
+
+        loc_row = db.query(DoctorLocation).filter_by(doctor_id=doctor_id, is_primary=True, is_active=True).first()
+        if not loc_row:
+            loc_row = db.query(DoctorLocation).filter_by(doctor_id=doctor_id, is_active=True).first()
+        if loc_row:
+            loc_row.clinic_name = clinic_name
+            loc_row.clinic_address = clinic_address or doc.clinic_address or clinic_name
+            loc_row.locality = locality or loc_row.locality
+            loc_row.district = district or getattr(loc_row, "district", None)
+            loc_row.city = city or loc_row.city
+            loc_row.state = state or loc_row.state
+            loc_row.country = country or getattr(loc_row, "country", None)
+            loc_row.postal_code = pincode or loc_row.postal_code
+            loc_row.latitude = lat_v
+            loc_row.longitude = lng_v
+            loc_row.is_primary = True
+        else:
+            loc_row = DoctorLocation(
+                id=f"dloc-{uuid.uuid4().hex[:12]}",
+                doctor_id=doctor_id,
+                clinic_name=clinic_name,
+                clinic_address=clinic_address or doc.clinic_address or clinic_name,
+                locality=locality or None,
+                district=district or None,
+                city=city or "Unknown",
+                state=state or "India",
+                country=country or None,
+                postal_code=pincode or None,
+                latitude=lat_v,
+                longitude=lng_v,
+                is_primary=True,
+                is_active=True,
+            )
+            db.add(loc_row)
+    else:
+        loc_row = DoctorLocation(
+            id=f"dloc-{uuid.uuid4().hex[:12]}",
+            doctor_id=doctor_id,
+            clinic_name=clinic_name,
+            clinic_address=clinic_address or clinic_name,
+            locality=locality or None,
+            district=district or None,
+            city=city or doc.clinic_city or "Unknown",
+            state=state or getattr(doc, "clinic_state", None) or "India",
+            country=country or getattr(doc, "clinic_country", None) or None,
+            postal_code=pincode or None,
+            latitude=lat_v,
+            longitude=lng_v,
+            is_primary=False,
+            is_active=True,
+        )
+        db.add(loc_row)
+
+    db.commit()
+    db.refresh(doc)
+    return {
+        "success": True,
+        "doctor_id": doctor_id,
+        "latitude": lat_v,
+        "longitude": lng_v,
+        "clinic_name": doc.clinic_name,
+        "clinic_address": doc.clinic_address,
+        "clinic_locality": doc.clinic_locality,
+        "clinic_district": getattr(doc, "clinic_district", None),
+        "clinic_city": doc.clinic_city,
+        "clinic_state": getattr(doc, "clinic_state", None),
+        "clinic_pincode": doc.clinic_pincode,
+        "consultation_types": doc.consultation_types or [],
+    }
+
+
 @router.get("/doctors/{doctor_id}")
-def get_doctor_details(doctor_id: str, workspace: bool = Query(False)):
-    """Retrieve comprehensive physician credentials, verification status, and practice details."""
+def get_doctor_details(
+    doctor_id: str,
+    workspace: bool = Query(False),
+    authorization: Optional[str] = Header(None),
+):
+    """Retrieve comprehensive physician credentials (public) or private workspace profile (doctor/admin)."""
     if workspace:
+        _verify_doctor_authorization(doctor_id, authorization)
         doctor = get_doctor_workspace_profile(doctor_id)
     else:
         doctor = get_approved_doctor_by_id(doctor_id)
@@ -254,14 +734,21 @@ def unblock_doctor_date(
     return unblock_date_or_range(doctor_id, override_id)
 
 @router.post("/doctors/{doctor_id}/hold-slot")
-def hold_slot(doctor_id: str, payload: HoldSlotRequest):
-    """Temporarily hold a consultation slot for 5 minutes during checkout to avoid booking collisions."""
+def hold_slot(
+    doctor_id: str,
+    payload: HoldSlotRequest,
+    current_user: Dict[str, Any] = Depends(require_patient_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Temporarily hold a consultation slot for the authenticated patient (or admin)."""
+    role = (current_user.get("role") or "").lower()
+    eff_patient_id = (payload.patient_id if (role == "admin" and payload.patient_id) else get_effective_patient_id(current_user, db))
     data = {
         "doctor_id": doctor_id,
         "date": payload.date,
         "start_time": payload.start_time,
         "end_time": payload.end_time,
-        "patient_id": payload.patient_id,
+        "patient_id": eff_patient_id,
         "hold_seconds": payload.hold_seconds
     }
     res = hold_appointment_slot(data)
@@ -273,9 +760,17 @@ def hold_slot(doctor_id: str, payload: HoldSlotRequest):
     return res
 
 @router.post("/appointments/hold")
-def hold_appointment_slot_generic(payload: Dict[str, Any]):
-    """Generic endpoint to hold an appointment slot."""
-    res = hold_appointment_slot(payload)
+def hold_appointment_slot_generic(
+    payload: Dict[str, Any],
+    current_user: Dict[str, Any] = Depends(require_patient_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Generic endpoint to hold an appointment slot for the authenticated user."""
+    role = (current_user.get("role") or "").lower()
+    data = dict(payload or {})
+    if role != "admin" or not data.get("patient_id"):
+        data["patient_id"] = get_effective_patient_id(current_user, db)
+    res = hold_appointment_slot(data)
     if not res.get("success"):
         raise HTTPException(
             status_code=409,
@@ -284,25 +779,64 @@ def hold_appointment_slot_generic(payload: Dict[str, Any]):
     return res
 
 @router.delete("/appointments/hold")
-def release_appointment_hold_generic(hold_id: str = Query(...)):
-    """Release a temporary appointment slot hold."""
+def release_appointment_hold_generic(
+    hold_id: str = Query(...),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Release a temporary appointment slot hold belonging to caller (or admin)."""
+    role = (current_user.get("role") or "").lower()
+    hold_row = db.query(AppointmentSlotHold).filter_by(id=hold_id).first()
+    if hold_row and role != "admin":
+        caller_ids = resolve_patient_identifiers(db, get_effective_patient_id(current_user, db))
+        if hold_row.patient_id not in caller_ids and hold_row.doctor_id != current_user.get("doctor_id"):
+            raise HTTPException(status_code=403, detail="Forbidden: Cannot release another user's hold.")
     released = release_slot_hold(hold_id)
     return {"success": released}
 
 @router.post("/doctors/{doctor_id}/book")
-def book_consultation(doctor_id: str, payload: BookAppointmentRequest):
-    """Atomic booking confirmation ensuring no duplicate bookings."""
-    res = book_appointment_atomic(payload.model_dump())
+def book_consultation(
+    doctor_id: str,
+    payload: BookAppointmentRequest,
+    current_user: Dict[str, Any] = Depends(require_patient_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Atomic booking confirmation strictly scoped to the authenticated patient (or admin)."""
+    role = (current_user.get("role") or "").lower()
+    data = payload.model_dump()
+    data["doctor_id"] = doctor_id
+    data["user_id"] = current_user.get("id")
+    if role != "admin" or not data.get("patient_id"):
+        data["patient_id"] = get_effective_patient_id(current_user, db)
+    data["patient_name"] = data.get("patient_name") or current_user.get("full_name") or "Patient"
+    data["patient_email"] = data.get("patient_email") or current_user.get("email") or ""
+    data["patient_phone"] = data.get("patient_phone") or current_user.get("phone") or ""
+
+    res = book_appointment_atomic(data)
     if not res.get("success"):
         raise HTTPException(
             status_code=409 if res.get("conflict") else 400,
             detail=res.get("error", "Unable to complete booking.")
         )
+
+    # Dispatch appointment confirmation emails to both patient & doctor (non-fatal, idempotent)
+    if res.get("appointment") and (res["appointment"].get("status") or "").lower() == "confirmed":
+        try:
+            try:
+                from backend.app.services.email_service import dispatch_appointment_confirmed_emails
+            except ImportError:
+                from app.services.email_service import dispatch_appointment_confirmed_emails
+            res["email_dispatch"] = dispatch_appointment_confirmed_emails(res["appointment"])
+        except Exception as mail_exc:
+            import logging
+            logging.getLogger("healvia.doctors").warning(f"[Booking] Non-fatal email dispatch error: {mail_exc}")
+
     return res
 
 @router.get("/doctors/{doctor_id}/schedule")
-def get_schedule(doctor_id: str):
-    """Get weekly working sessions and schedule configuration for the doctor."""
+def get_schedule(doctor_id: str, authorization: Optional[str] = Header(None)):
+    """Get weekly working sessions and schedule configuration for the authenticated doctor."""
+    _verify_doctor_authorization(doctor_id, authorization)
     return get_doctor_schedule(doctor_id)
 
 @router.post("/doctors/{doctor_id}/schedule")
@@ -333,9 +867,11 @@ def apply_doctor_weekday_schedule(
 @router.get("/doctors/{doctor_id}/leaves")
 def list_doctor_leaves(
     doctor_id: str,
-    status: str = Query("all")
+    status: str = Query("all"),
+    authorization: Optional[str] = Header(None),
 ):
-    """Retrieve leaves configured by the doctor."""
+    """Retrieve leaves configured by the authenticated doctor."""
+    _verify_doctor_authorization(doctor_id, authorization)
     return get_doctor_leaves(doctor_id, status)
 
 
@@ -367,8 +903,9 @@ def cancel_doctor_leave_endpoint(
 
 
 @router.get("/doctors/{doctor_id}/settings")
-def read_doctor_settings(doctor_id: str):
-    """Get schedule configuration settings for the doctor."""
+def read_doctor_settings(doctor_id: str, authorization: Optional[str] = Header(None)):
+    """Get schedule configuration settings for the authenticated doctor."""
+    _verify_doctor_authorization(doctor_id, authorization)
     return get_doctor_schedule_settings(doctor_id)
 
 
@@ -422,53 +959,123 @@ def list_appointments(
     patient_id: Optional[str] = Query(None),
     doctor_id: Optional[str] = Query(None),
     status: str = Query("all"),
-    authorization: Optional[str] = Header(None)
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
     """List appointments with strict authenticated patient/doctor isolation."""
-    auth_user = _resolve_authenticated_user(authorization)
-    if auth_user:
-        auth_role = (auth_user.get("role") or "patient").lower()
-        if auth_role == "patient":
-            eff_patient = auth_user.get("patient_id") or auth_user.get("id")
-            return get_patient_appointments(eff_patient, status)
-        if auth_role == "doctor":
-            eff_doctor = auth_user.get("doctor_id")
-            if not eff_doctor:
-                return []
-            return get_doctor_appointments(eff_doctor, status)
-        # Admin may inspect requested slice or all
+    auth_role = (current_user.get("role") or "patient").lower()
+    if auth_role == "patient":
+        eff_patient = current_user.get("patient_id") or current_user.get("id")
+        return get_patient_appointments(eff_patient, status)
+    if auth_role == "doctor":
+        eff_doctor = current_user.get("doctor_id")
+        if not eff_doctor:
+            return []
+        return get_doctor_appointments(eff_doctor, status)
+    if auth_role == "admin":
         if role == "doctor" and doctor_id:
             return get_doctor_appointments(doctor_id, status)
         if role == "admin" and not patient_id and not doctor_id:
             return get_patient_appointments("all", status)
         return get_patient_appointments(patient_id or "all", status)
+    raise HTTPException(status_code=403, detail="Forbidden.")
 
-    if role == "doctor" and doctor_id:
-        return get_doctor_appointments(doctor_id, status)
-    p_id = patient_id or "pt-101"
-    return get_patient_appointments(p_id, status)
+
+@router.get("/appointments/{appointment_id}")
+def get_appointment_detail_endpoint(
+    appointment_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Retrieve a single appointment strictly verifying ownership."""
+    apt = db.query(Appointment).filter(
+        (Appointment.id == appointment_id) | (Appointment.appointment_reference == appointment_id)
+    ).first()
+    if not apt:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+    verify_appointment_access(db, current_user, apt)
+    from backend.app.services.payment_service import _build_appointment_summary
+    return _build_appointment_summary(db, apt)
+
+
+@router.patch("/appointments/{appointment_id}")
+def reschedule_appointment_endpoint(
+    appointment_id: str,
+    payload: Dict[str, Any] = Body(...),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Reschedule an appointment after strictly verifying ownership."""
+    apt = db.query(Appointment).filter(
+        (Appointment.id == appointment_id) | (Appointment.appointment_reference == appointment_id)
+    ).first()
+    if not apt:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+    verify_appointment_access(db, current_user, apt)
+    new_date = (payload.get("date") or payload.get("new_date") or "").strip()
+    new_time = (payload.get("time") or payload.get("new_time") or "").strip()
+    new_start = (payload.get("start_time") or payload.get("new_start_time") or "").strip()
+    new_end = (payload.get("end_time") or payload.get("new_end_time") or "").strip()
+    if not new_date or not new_time:
+        raise HTTPException(status_code=400, detail="Both new date and time are required to reschedule.")
+    try:
+        from backend.app.services.scheduling_service import reschedule_appointment
+    except ImportError:
+        from app.services.scheduling_service import reschedule_appointment
+    try:
+        res = reschedule_appointment(apt.id, new_date, new_time, new_start, new_end)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Unable to reschedule appointment."))
+    return res
+
 
 @router.get("/appointments/{appointment_id}/cancellation-policy")
-def get_cancellation_policy(appointment_id: str):
-    """Check if appointment is eligible for cancellation under the 24-hour deadline."""
+def get_cancellation_policy(
+    appointment_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Check if appointment is eligible for cancellation strictly for owner/doctor/admin."""
+    apt = db.query(Appointment).filter(
+        (Appointment.id == appointment_id) | (Appointment.appointment_reference == appointment_id)
+    ).first()
+    if not apt:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+    verify_appointment_access(db, current_user, apt)
     from backend.app.services.scheduling_service import check_cancellation_eligibility
-    res = check_cancellation_eligibility(appointment_id)
-    return res
+    return check_cancellation_eligibility(appointment_id)
+
 
 class CancelAppointmentRequest(BaseModel):
     reason: str
-    cancelled_by: str = "patient"
+    cancelled_by: Optional[str] = None
+
 
 @router.post("/appointments/{appointment_id}/cancel")
-def cancel_appointment_endpoint(appointment_id: str, payload: CancelAppointmentRequest):
-    """Cancel an appointment with 24-hour non-refundable policy enforcement."""
+def cancel_appointment_endpoint(
+    appointment_id: str,
+    payload: CancelAppointmentRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Cancel an appointment after verifying caller owns or is assigned to the appointment."""
+    apt = db.query(Appointment).filter(
+        (Appointment.id == appointment_id) | (Appointment.appointment_reference == appointment_id)
+    ).first()
+    if not apt:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+    verify_appointment_access(db, current_user, apt)
+
+    role = (current_user.get("role") or "patient").lower()
+    cancelled_by = payload.cancelled_by if role == "admin" and payload.cancelled_by else role
     from backend.app.services.scheduling_service import cancel_appointment
     try:
-        res = cancel_appointment(appointment_id, payload.reason, payload.cancelled_by)
+        res = cancel_appointment(appointment_id, payload.reason, cancelled_by)
         return res
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
+    except Exception:
         raise HTTPException(status_code=500, detail="Internal server error while cancelling appointment.")
 
 
@@ -480,69 +1087,92 @@ def get_notifications(
     role: str = Query("patient", description="Role: patient or doctor"),
     patient_id: Optional[str] = Query(None),
     doctor_id: Optional[str] = Query(None),
-    authorization: Optional[str] = Header(None)
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    """Retrieve notifications for patient or doctor."""
+    """Retrieve notifications strictly for the authenticated user (or target if admin)."""
     from backend.app.services.scheduling_service import get_patient_notifications, get_doctor_notifications
-    auth_user = _resolve_authenticated_user(authorization)
-    if auth_user:
-        auth_role = (auth_user.get("role") or role).lower()
-        if auth_role == "doctor" and auth_user.get("doctor_id"):
-            return get_doctor_notifications(auth_user["doctor_id"])
-        if auth_role == "patient":
-            return get_patient_notifications(auth_user.get("patient_id") or auth_user.get("id"))
-    if role == "doctor" and doctor_id:
-        return get_doctor_notifications(doctor_id)
-    p_id = patient_id or "pat-101"
-    return get_patient_notifications(p_id)
+    auth_role = (current_user.get("role") or "patient").lower()
+    if auth_role == "doctor" and current_user.get("doctor_id"):
+        return get_doctor_notifications(current_user["doctor_id"])
+    if auth_role == "patient":
+        return get_patient_notifications(current_user.get("patient_id") or current_user.get("id"))
+    if auth_role == "admin":
+        if role == "doctor" and doctor_id:
+            return get_doctor_notifications(doctor_id)
+        if patient_id:
+            return get_patient_notifications(patient_id)
+        return []
+    raise HTTPException(status_code=403, detail="Forbidden.")
 
 
 @router.post("/notifications/read")
-def mark_notification_read(payload: Dict[str, Any]):
-    """Mark a notification as read."""
-    from backend.app.db.database import SessionLocal
-    from backend.app.db.models import DoctorNotification, PatientNotification
+def mark_notification_read(
+    payload: Dict[str, Any],
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Mark an owned notification as read."""
     notif_id = payload.get("notification_id") or payload.get("id")
-    role = payload.get("role", "patient")
     if not notif_id:
         raise HTTPException(status_code=400, detail="Notification ID is required")
 
-    db = SessionLocal()
-    try:
-        if role == "doctor":
-            db.query(DoctorNotification).filter_by(id=notif_id).update({"is_read": True})
-        else:
-            db.query(PatientNotification).filter_by(id=notif_id).update({"is_read": True})
-        db.commit()
-        return {"success": True}
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=str(e))
-    finally:
-        db.close()
+    auth_role = (current_user.get("role") or "patient").lower()
+    if auth_role == "doctor":
+        notif = db.query(DoctorNotification).filter_by(id=notif_id).first()
+        if notif and notif.doctor_id != current_user.get("doctor_id"):
+            raise HTTPException(status_code=403, detail="Forbidden: Cannot modify another doctor's notification.")
+        if notif:
+            notif.is_read = True
+    elif auth_role == "patient":
+        notif = db.query(PatientNotification).filter_by(id=notif_id).first()
+        caller_ids = resolve_patient_identifiers(db, current_user.get("patient_id") or current_user.get("id") or "")
+        if notif and notif.patient_id not in caller_ids:
+            raise HTTPException(status_code=403, detail="Forbidden: Cannot modify another patient's notification.")
+        if notif:
+            notif.is_read = True
+    else:
+        db.query(DoctorNotification).filter_by(id=notif_id).update({"is_read": True})
+        db.query(PatientNotification).filter_by(id=notif_id).update({"is_read": True})
+
+    db.commit()
+    return {"success": True}
 
 
 # -------------------------------------------------------------
 # WebRTC Video Consultation Endpoints
 # -------------------------------------------------------------
 class JoinConsultationRequest(BaseModel):
-    user_id: str
-    user_name: str
-    user_role: str = "patient"
+    user_id: Optional[str] = None
+    user_name: Optional[str] = None
+    user_role: Optional[str] = None
 
 
 @router.post("/consultations/{room_id}/join")
-def join_consultation_endpoint(room_id: str, payload: JoinConsultationRequest):
-    """Enforce strict role-based ownership and join WebRTC video consultation room."""
-    from backend.app.services.scheduling_service import join_consultation_session
+def join_consultation_endpoint(
+    room_id: str,
+    payload: JoinConsultationRequest = Body(default=JoinConsultationRequest()),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Enforce strict authenticated participant ownership and join WebRTC video consultation room."""
+    verify_consultation_room_access(db, current_user, room_id)
+    auth_role = (current_user.get("role") or "patient").lower()
+    eff_role = payload.user_role if (auth_role == "admin" and payload.user_role) else auth_role
+    eff_id = (
+        (payload.user_id if (auth_role == "admin" and payload.user_id) else None)
+        or (current_user.get("doctor_id") if eff_role == "doctor" else current_user.get("patient_id"))
+        or current_user["id"]
+    )
+    eff_name = current_user.get("full_name") or payload.user_name or eff_role.title()
+
+    from backend.app.services.scheduling_service import join_video_consultation
     try:
-        res = join_consultation_session(
+        return join_video_consultation(
             room_id=room_id,
-            user_id=payload.user_id,
-            user_name=payload.user_name,
-            user_role=payload.user_role
+            user_id=eff_id,
+            user_name=eff_name,
+            user_role=eff_role,
         )
-        return res
     except ValueError as ve:
         raise HTTPException(status_code=403, detail=str(ve))
     except Exception as e:
@@ -550,25 +1180,32 @@ def join_consultation_endpoint(room_id: str, payload: JoinConsultationRequest):
 
 
 class EndConsultationRequest(BaseModel):
-    user_id: str
+    user_id: Optional[str] = None
     notes: Optional[str] = ""
     diagnosis: Optional[str] = ""
     prescription: Optional[str] = ""
 
 
 @router.post("/consultations/{room_id}/end")
-def end_consultation_endpoint(room_id: str, payload: EndConsultationRequest):
-    """End a video consultation session and record clinical documentation."""
-    from backend.app.services.scheduling_service import end_consultation_session
+def end_consultation_endpoint(
+    room_id: str,
+    payload: EndConsultationRequest = Body(default=EndConsultationRequest()),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """End a video consultation session strictly for authorized participants."""
+    verify_consultation_room_access(db, current_user, room_id)
+    from backend.app.services.scheduling_service import end_video_consultation
     try:
-        res = end_consultation_session(
+        return end_video_consultation(
             room_id=room_id,
-            user_id=payload.user_id,
-            notes=payload.notes,
-            diagnosis=payload.diagnosis,
-            prescription=payload.prescription
+            payload={
+                "user_id": current_user["id"],
+                "clinical_notes": payload.notes,
+                "diagnosis": payload.diagnosis,
+                "prescription": payload.prescription,
+            },
         )
-        return res
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
@@ -576,32 +1213,49 @@ def end_consultation_endpoint(room_id: str, payload: EndConsultationRequest):
 
 
 @router.get("/consultations/{room_id}/messages")
-def get_consultation_messages_endpoint(room_id: str):
-    """Retrieve chat transcript for a consultation room."""
-    from backend.app.services.scheduling_service import get_consultation_messages
-    return get_consultation_messages(room_id)
+def get_consultation_messages_endpoint(
+    room_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Retrieve chat transcript strictly for authorized consultation participants."""
+    verify_consultation_room_access(db, current_user, room_id)
+    from backend.app.services.scheduling_service import get_chat_messages
+    return get_chat_messages(room_id)
 
 
 class SendMessageRequest(BaseModel):
-    sender_id: str
-    sender_name: str
-    sender_role: str = "patient"
+    sender_id: Optional[str] = None
+    sender_name: Optional[str] = None
+    sender_role: Optional[str] = None
     message: str
 
 
 @router.post("/consultations/{room_id}/messages")
-def send_consultation_message_endpoint(room_id: str, payload: SendMessageRequest):
-    """Send an encrypted message inside consultation room."""
-    from backend.app.services.scheduling_service import post_consultation_message
+def send_consultation_message_endpoint(
+    room_id: str,
+    payload: SendMessageRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Send an authenticated message inside consultation room."""
+    verify_consultation_room_access(db, current_user, room_id)
+    auth_role = (current_user.get("role") or "patient").lower()
+    eff_role = payload.sender_role if (auth_role == "admin" and payload.sender_role) else auth_role
+    eff_id = (
+        (current_user.get("doctor_id") if eff_role == "doctor" else current_user.get("patient_id"))
+        or current_user["id"]
+    )
+    eff_name = current_user.get("full_name") or payload.sender_name or eff_role.title()
+    from backend.app.services.scheduling_service import send_chat_message
     try:
-        res = post_consultation_message(
+        return send_chat_message(
             room_id=room_id,
-            sender_id=payload.sender_id,
-            sender_name=payload.sender_name,
-            sender_role=payload.sender_role,
-            message=payload.message
+            sender_id=eff_id,
+            sender_name=eff_name,
+            sender_role=eff_role,
+            message=payload.message,
         )
-        return res
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -610,33 +1264,45 @@ def send_consultation_message_endpoint(room_id: str, payload: SendMessageRequest
 def get_signals_endpoint(
     room_id: str,
     target_role: str = Query("doctor"),
-    since: Optional[str] = Query(None)
+    since: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-    """Retrieve pending WebRTC signaling payloads."""
-    from backend.app.services.scheduling_service import get_webrtc_signals
-    return get_webrtc_signals(room_id, target_role, since)
+    """Retrieve pending WebRTC signaling payloads strictly for authenticated room participants."""
+    verify_consultation_room_access(db, current_user, room_id)
+    auth_role = (current_user.get("role") or "patient").lower()
+    eff_target = target_role if auth_role == "admin" else auth_role
+    from backend.app.services.scheduling_service import get_pending_signals
+    return get_pending_signals(room_id, eff_target)
 
 
 class SendSignalRequest(BaseModel):
-    sender_role: str
+    sender_role: Optional[str] = None
     target_role: str
     signal_type: str
     signal_data: Dict[str, Any]
 
 
 @router.post("/consultations/{room_id}/signal")
-def send_signal_endpoint(room_id: str, payload: SendSignalRequest):
-    """Send WebRTC offer/answer/ICE candidate signal."""
-    from backend.app.services.scheduling_service import post_webrtc_signal
+def send_signal_endpoint(
+    room_id: str,
+    payload: SendSignalRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Send WebRTC offer/answer/ICE candidate signal strictly for authenticated room participants."""
+    verify_consultation_room_access(db, current_user, room_id)
+    auth_role = (current_user.get("role") or "patient").lower()
+    eff_sender_role = payload.sender_role if (auth_role == "admin" and payload.sender_role) else auth_role
+    from backend.app.services.scheduling_service import send_consultation_signal
     try:
-        res = post_webrtc_signal(
+        return send_consultation_signal(
             room_id=room_id,
-            sender_role=payload.sender_role,
+            sender_role=eff_sender_role,
             target_role=payload.target_role,
             signal_type=payload.signal_type,
-            signal_data=payload.signal_data
+            signal_data=payload.signal_data,
         )
-        return res
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -647,6 +1313,7 @@ def admin_list_all_doctors(
     status_filter: Optional[str] = Query("all"),
     limit: int = Query(150, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    current_user: Dict[str, Any] = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     """Admin endpoint to retrieve all registered doctors with verification & user account details."""
@@ -749,6 +1416,7 @@ def admin_list_all_doctors(
 def admin_toggle_doctor_status(
     doctor_id: str,
     payload: Dict[str, Any] = Body(...),
+    current_user: Dict[str, Any] = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     """Admin endpoint to toggle doctor verified status or user active status."""
@@ -785,7 +1453,11 @@ def admin_toggle_doctor_status(
 
 
 @router.get("/{doctor_id}", include_in_schema=False)
-def get_doctor_details_direct_alias(doctor_id: str, workspace: bool = Query(False)):
+def get_doctor_details_direct_alias(
+    doctor_id: str,
+    workspace: bool = Query(False),
+    authorization: Optional[str] = Header(None),
+):
     """Fallback direct doctor lookup alias (registered last so it never shadows /appointments or /notifications)."""
-    return get_doctor_details(doctor_id=doctor_id, workspace=workspace)
+    return get_doctor_details(doctor_id=doctor_id, workspace=workspace, authorization=authorization)
 

@@ -142,7 +142,56 @@ def register_patient(payload: Dict[str, Any]) -> Dict[str, Any]:
         db.add(user)
         db.flush()
 
+        # Optional structured location during patient registration (never hardcoded defaults)
+        reg_country = (payload.get("country") or "").strip() or None
+        reg_state = (payload.get("state") or "").strip() or None
+        reg_district = (payload.get("district") or "").strip() or None
+        reg_city = (payload.get("city") or "").strip() or None
+        reg_locality = (payload.get("locality") or payload.get("area") or "").strip() or None
+        reg_street = (payload.get("street_address") or "").strip() or None
+        reg_postal = (payload.get("postal_code") or "").strip() or None
+        reg_lat = payload.get("latitude") if payload.get("latitude") is not None else payload.get("home_latitude")
+        reg_lng = payload.get("longitude") if payload.get("longitude") is not None else payload.get("home_longitude")
+
+        has_reg_addr = any([reg_city, reg_locality, reg_postal, reg_state, reg_street, address])
+        if (reg_lat is None or reg_lng is None) and has_reg_addr:
+            try:
+                try:
+                    from backend.app.services.location_service import forward_geocode
+                except ImportError:
+                    from app.services.location_service import forward_geocode
+                geo = forward_geocode(
+                    query=address,
+                    street_address=reg_street,
+                    locality=reg_locality,
+                    city=reg_city,
+                    district=reg_district,
+                    state=reg_state,
+                    postal_code=reg_postal,
+                    country=reg_country or "India",
+                )
+                if geo.get("success") and geo.get("latitude") is not None and geo.get("longitude") is not None:
+                    reg_lat = float(geo["latitude"])
+                    reg_lng = float(geo["longitude"])
+                    reg_locality = reg_locality or (geo.get("locality") or None)
+                    reg_city = reg_city or (geo.get("city") or None)
+                    reg_district = reg_district or (geo.get("district") or None)
+                    reg_state = reg_state or (geo.get("state") or None)
+                    reg_postal = reg_postal or (geo.get("postal_code") or None)
+                    reg_country = reg_country or (geo.get("country") or None)
+                    if not address:
+                        address = geo.get("formatted_address")
+            except Exception:
+                pass
+        elif reg_lat is not None and reg_lng is not None:
+            reg_lat = float(reg_lat)
+            reg_lng = float(reg_lng)
+
+        if not address and has_reg_addr:
+            address = ", ".join(p for p in [reg_street, reg_locality, reg_city, reg_district, reg_state, reg_postal, reg_country] if p) or None
+
         # Create linked patient profile
+        now_ts = datetime.utcnow()
         profile = PatientProfile(
             id=patient_id,
             user_id=user_id,
@@ -151,11 +200,37 @@ def register_patient(payload: Dict[str, Any]) -> Dict[str, Any]:
             phone=phone,
             date_of_birth=dob,
             gender=gender,
+            country=reg_country,
+            state=reg_state,
+            district=reg_district,
+            city=reg_city,
+            locality=reg_locality,
+            street_address=reg_street,
+            postal_code=reg_postal,
             address=address,
+            home_latitude=reg_lat,
+            home_longitude=reg_lng,
+            preferred_location_latitude=reg_lat,
+            preferred_location_longitude=reg_lng,
+            preferred_location_address=address,
+            registered_address=address,
+            registered_locality=reg_locality,
+            registered_district=reg_district,
+            registered_city=reg_city,
+            registered_state=reg_state,
+            registered_postal_code=reg_postal,
+            registered_latitude=reg_lat,
+            registered_longitude=reg_lng,
+            search_latitude=reg_lat,
+            search_longitude=reg_lng,
+            search_address=address,
+            search_city=reg_city,
+            location_source="REGISTERED_ADDRESS" if (reg_lat is not None and reg_lng is not None) else None,
+            location_updated_at=now_ts if (reg_lat is not None and reg_lng is not None) else None,
             blood_group=blood_group,
             allergies=payload.get("allergies", []),
             emergency_contact=emergency_contact,
-            created_at=datetime.utcnow()
+            created_at=now_ts
         )
         db.add(profile)
         db.flush()
@@ -925,7 +1000,7 @@ def seed_default_accounts():
         if not doc_profile:
             doc_profile = DoctorProfile(
                 id=doc_id,
-                name="Dr. Sankeerthana",
+                name="Dr. Sankeerthana (Demo)",
                 title="Senior General Physician",
                 specialty="General Physician",
                 specialty_slug="general-physician",
@@ -955,7 +1030,7 @@ def seed_default_accounts():
             )
             db.add(doc_profile)
         else:
-            doc_profile.name = "Dr. Sankeerthana"
+            doc_profile.name = "Dr. Sankeerthana (Demo)"
             doc_profile.verified = True
             doc_profile.specialty = "General Physician"
             doc_profile.consultation_fee = 1.0
@@ -973,7 +1048,7 @@ def seed_default_accounts():
                 phone=_safe_unique_phone(db, "+919876543219"),
                 password_hash=hash_password("DoctorPassword@123"),
                 role="doctor",
-                full_name="Dr. Sankeerthana",
+                full_name="Dr. Sankeerthana (Demo)",
                 doctor_id=doc_id,
                 is_active=True,
                 is_verified=True,
@@ -982,7 +1057,7 @@ def seed_default_accounts():
             db.add(dr_sankeerthana_user)
         else:
             dr_sankeerthana_user.email = dr_sankeerthana_email
-            dr_sankeerthana_user.full_name = "Dr. Sankeerthana"
+            dr_sankeerthana_user.full_name = "Dr. Sankeerthana (Demo)"
             dr_sankeerthana_user.doctor_id = doc_id
             dr_sankeerthana_user.role = "doctor"
             dr_sankeerthana_user.is_active = True
@@ -1000,21 +1075,21 @@ def seed_default_accounts():
                 status="approved",
                 approved_at=now_dt,
                 assigned_admin_id=admin_user.id,
-                personal_info=json.dumps({
-                    "full_name": "Dr. Sankeerthana",
+                personal_info={
+                    "full_name": "Dr. Sankeerthana (Demo)",
                     "email": dr_sankeerthana_email,
                     "phone": "+91 98765 43219"
-                }),
-                professional_info=json.dumps({
+                },
+                professional_info={
                     "specialty": "General Physician",
                     "highest_qualification": "MBBS, MD",
                     "experience_years": 10,
                     "current_hospital": "Healvia Health Sanctuary Clinic"
-                }),
-                registration_info=json.dumps({
+                },
+                registration_info={
                     "registration_number": "TSMC-2015-88991",
                     "issuing_council": "Telangana State Medical Council"
-                }),
+                },
                 submitted_at=now_dt,
                 created_at=now_dt,
                 updated_at=now_dt
@@ -1043,6 +1118,11 @@ def seed_default_accounts():
                     updated_at=now_dt
                 )
                 db.add(dav)
+        try:
+            from backend.app.services.demo_doctor import ensure_demo_doctor_presentation_availability
+        except ImportError:
+            from app.services.demo_doctor import ensure_demo_doctor_presentation_availability
+        ensure_demo_doctor_presentation_availability(db, doctor_id=doc_id, days_ahead=14)
         db.flush()
 
         # 3. Sample Patient (Keerthana / pat-101)
@@ -1183,21 +1263,21 @@ def seed_default_accounts():
                 status="approved",
                 approved_at=now_dt,
                 assigned_admin_id=admin_user.id,
-                personal_info=json.dumps({
+                personal_info={
                     "full_name": "Dr. Ram",
                     "email": ram_email,
                     "phone": "+91 91829 32559"
-                }),
-                professional_info=json.dumps({
+                },
+                professional_info={
                     "specialty": "General Physician",
                     "highest_qualification": "MBBS, MD",
                     "experience_years": 10,
                     "current_hospital": "Healvia Care Clinic"
-                }),
-                registration_info=json.dumps({
+                },
+                registration_info={
                     "registration_number": "TSMC-2016-44102",
                     "issuing_council": "Telangana State Medical Council"
-                }),
+                },
                 submitted_at=now_dt,
                 created_at=now_dt,
                 updated_at=now_dt

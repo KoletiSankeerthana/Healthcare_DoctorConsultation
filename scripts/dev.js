@@ -42,11 +42,84 @@ function findWorkingPython() {
   return isWin ? "python" : "python3";
 }
 
-// 2. Health probe helper for FastAPI
+function readExpectedCashfreeEnv() {
+  try {
+    const envPath = path.join(projectRoot, ".env");
+    if (!fs.existsSync(envPath)) return { paymentMode: null, cashfreeEnv: null };
+    const lines = fs.readFileSync(envPath, "utf-8").split(/\r?\n/);
+    let paymentMode = null;
+    let cashfreeEnv = null;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eqIdx = trimmed.indexOf("=");
+      if (eqIdx <= 0) continue;
+      const k = trimmed.slice(0, eqIdx).trim().toUpperCase();
+      const v = trimmed.slice(eqIdx + 1).trim();
+      if (k === "PAYMENT_MODE") paymentMode = v.toLowerCase();
+      if ((k === "CASHFREE_ENV" || k === "CASHFREE_MODE") && v) {
+        const up = v.toUpperCase();
+        if (up === "TEST" || up === "SANDBOX") cashfreeEnv = "sandbox";
+        else if (up === "PRODUCTION" || up === "PROD") cashfreeEnv = "production";
+      }
+    }
+    return { paymentMode, cashfreeEnv };
+  } catch (e) {
+    return { paymentMode: null, cashfreeEnv: null };
+  }
+}
+
+// 2. Health + route-parity + Cashfree environment probe helper for FastAPI
 function checkFastApiHealth() {
   return new Promise((resolve) => {
-    const req = http.get("http://127.0.0.1:8000/health", { timeout: 1200 }, (res) => {
-      resolve(res.statusCode === 200);
+    const req = http.get("http://127.0.0.1:8000/openapi.json", { timeout: 1500 }, (res) => {
+      if (res.statusCode !== 200) {
+        resolve(false);
+        return;
+      }
+      let body = "";
+      res.on("data", (chunk) => {
+        body += chunk;
+      });
+      res.on("end", () => {
+        const hasLocationRoutes =
+          body.includes("/api/v1/location/geocode") &&
+          body.includes("/api/v1/doctors/hospitals/nearby") &&
+          body.includes("/api/v1/patient/location");
+        if (!hasLocationRoutes) {
+          console.log("\x1b[33m[Dev Runner] Existing :8000 FastAPI instance is outdated (missing location routes). Restarting...\x1b[0m");
+          resolve(false);
+          return;
+        }
+        const modeReq = http.get("http://127.0.0.1:8000/api/v1/payments/mode", { timeout: 1500 }, (mRes) => {
+          let mBody = "";
+          mRes.on("data", (chunk) => { mBody += chunk; });
+          mRes.on("end", () => {
+            try {
+              const modeJson = JSON.parse(mBody);
+              const expected = readExpectedCashfreeEnv();
+              if (expected.cashfreeEnv && modeJson.cashfree_env && modeJson.cashfree_env !== expected.cashfreeEnv) {
+                console.log(`\x1b[33m[Dev Runner] Existing :8000 FastAPI instance has stale CASHFREE_ENV='${modeJson.cashfree_env}' (expected '${expected.cashfreeEnv}' from .env). Restarting...\x1b[0m`);
+                resolve(false);
+                return;
+              }
+              if (expected.paymentMode && modeJson.payment_mode && modeJson.payment_mode !== expected.paymentMode) {
+                console.log(`\x1b[33m[Dev Runner] Existing :8000 FastAPI instance has stale PAYMENT_MODE='${modeJson.payment_mode}' (expected '${expected.paymentMode}' from .env). Restarting...\x1b[0m`);
+                resolve(false);
+                return;
+              }
+              resolve(true);
+            } catch (e) {
+              resolve(false);
+            }
+          });
+        });
+        modeReq.on("error", () => resolve(false));
+        modeReq.on("timeout", () => {
+          modeReq.destroy();
+          resolve(false);
+        });
+      });
     });
     req.on("error", () => resolve(false));
     req.on("timeout", () => {
@@ -89,6 +162,17 @@ async function start() {
 
   // Clear orphaned Next.js port 3000
   cleanupPort(3000);
+
+  // Prevent stale production/dev .next chunk collisions (e.g. Cannot find module './1682.js')
+  const nextDir = path.join(projectRoot, ".next");
+  if (fs.existsSync(nextDir)) {
+    try {
+      console.log("\x1b[33m[Dev Runner] Clearing stale .next cache before starting Next.js Dev Server...\x1b[0m");
+      fs.rmSync(nextDir, { recursive: true, force: true });
+    } catch (err) {
+      console.warn("\x1b[33m[Dev Runner] Warning: could not fully remove .next directory:\x1b[0m", err?.message || err);
+    }
+  }
 
   // Check if FastAPI is already running and healthy
   const alreadyHealthy = await checkFastApiHealth();
@@ -153,6 +237,23 @@ async function start() {
               }
             }, 600);
           }
+        });
+      }
+      const envFilePath = path.join(projectRoot, ".env");
+      if (fs.existsSync(envFilePath)) {
+        fs.watch(envFilePath, () => {
+          if (restartDebounceTimer) clearTimeout(restartDebounceTimer);
+          restartDebounceTimer = setTimeout(() => {
+            if (isShuttingDown || !backendProcess) return;
+            console.log("\x1b[36m[FastAPI :8000] .env change detected. Restarting backend...\x1b[0m");
+            if (isWin && backendProcess.pid) {
+              try {
+                spawnSync("taskkill", ["/F", "/T", "/PID", backendProcess.pid.toString()]);
+              } catch (e) {}
+            } else {
+              backendProcess.kill("SIGTERM");
+            }
+          }, 600);
         });
       }
     } catch (e) {

@@ -2,27 +2,36 @@ import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import {
   getGoogleClientId,
+  getGoogleClientSecret,
   getGoogleRedirectUri,
-  getGmailOAuthStatus
+  getGmailOAuthStatusAsync
 } from "@/lib/gmailAuth";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
-  const { searchParams } = new URL(request.url);
+  const { user, error } = await requireAuth(request, ["admin"]);
+  if (error) return error;
 
-  // If status query is present, return safe OAuth connection status
+  const { searchParams } = new URL(request.url);
+  const authHeader = getBackendAuthorizationHeader(request, user);
+
+  // Return non-sensitive OAuth configuration and authorization status
   if (searchParams.get("status") === "1" || searchParams.get("format") === "json") {
-    const status = getGmailOAuthStatus();
+    const status = await getGmailOAuthStatusAsync(authHeader);
     return NextResponse.json(status);
   }
 
   const clientId = getGoogleClientId();
+  const clientSecret = getGoogleClientSecret();
   const redirectUri = getGoogleRedirectUri();
 
-  if (!clientId) {
+  if (!clientId || !clientSecret) {
     return NextResponse.json(
       {
-        error: "Google OAuth Client ID is not configured.",
-        hint: "Please set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in your .env file."
+        error: "Google OAuth Client ID or Client Secret is not configured.",
+        redirectUri
       },
       { status: 500 }
     );
@@ -46,12 +55,14 @@ export async function GET(request: NextRequest) {
     googleAuthUrl.searchParams.set("login_hint", loginHint);
   }
 
-  // Redirect user to Google OAuth consent page and set state cookie
+  // Redirect admin to Google OAuth consent page and set CSRF state cookie
   const response = NextResponse.redirect(googleAuthUrl.toString());
+  const forwardedProto = (request.headers.get("x-forwarded-proto") || "").split(",")[0].trim().toLowerCase();
+  const isHttpsRequest = request.nextUrl.protocol === "https:" || forwardedProto === "https";
 
   response.cookies.set("mediverse_oauth_state", state, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: isHttpsRequest,
     sameSite: "lax",
     path: "/",
     maxAge: 10 * 60 // 10 minutes

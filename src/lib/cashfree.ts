@@ -122,7 +122,20 @@ export async function openCashfreeCheckout(
     };
   }
 
-  const mode = options.environment === "production" ? "production" : "sandbox";
+  if (options.environment !== "production" && options.environment !== "sandbox") {
+    const errorMsg = "Cashfree checkout environment ('production' | 'sandbox') is missing or invalid.";
+    console.error("[Cashfree]", errorMsg);
+    if (options.onFailure) {
+      options.onFailure({ message: errorMsg, code: "INVALID_ENVIRONMENT" });
+    }
+    return {
+      success: false,
+      status: "FAILED",
+      error: errorMsg
+    };
+  }
+
+  const mode = options.environment;
 
   try {
     const cashfree = (window as any).Cashfree({ mode });

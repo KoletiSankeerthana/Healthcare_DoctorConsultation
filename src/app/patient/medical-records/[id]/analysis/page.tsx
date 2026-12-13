@@ -29,6 +29,7 @@ import {
   HeartPulse,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { getClientAuthHeaders } from "@/lib/utils";
 
 interface ParameterExplanation {
   parameter: string;
@@ -223,8 +224,16 @@ export default function DocumentAnalysisPage() {
         setErrorMsg(null);
 
         const [analysisRes, docRes] = await Promise.all([
-          fetch(`/api/medical-documents/${id}/analysis?language=${lang}`),
-          fetch(`/api/medical-documents/${id}`),
+          fetch(`/api/medical-documents/${id}/analysis?language=${lang}`, {
+            headers: getClientAuthHeaders(),
+            credentials: "include",
+            cache: "no-store"
+          }),
+          fetch(`/api/medical-documents/${id}`, {
+            headers: getClientAuthHeaders(),
+            credentials: "include",
+            cache: "no-store"
+          }),
         ]);
 
         if (docRes.ok) {
@@ -270,7 +279,11 @@ export default function DocumentAnalysisPage() {
       setErrorMsg(null);
       const res = await fetch(
         `/api/medical-documents/${id}/analyze?language=${selectedLanguage}`,
-        { method: "POST" }
+        {
+          method: "POST",
+          headers: getClientAuthHeaders(),
+          credentials: "include"
+        }
       );
       if (res.ok) {
         await loadAnalysisData(selectedLanguage);

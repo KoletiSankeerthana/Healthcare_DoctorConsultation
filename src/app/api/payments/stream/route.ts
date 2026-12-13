@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
-import { requireAuth } from "@/lib/server-auth";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
+import { getBackendApiUrl, isLocalPythonBridgeAllowed } from "@/lib/backendUrl";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +14,11 @@ export async function GET(request: NextRequest) {
   }
 
   const { user, error } = await requireAuth(request);
-    if (error) return error;
+  if (error) return error;
+
+  const backendUrl = getBackendApiUrl();
+  const authHeader = getBackendAuthorizationHeader(request, user);
+  const allowLocalFallback = isLocalPythonBridgeAllowed(backendUrl);
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
@@ -21,63 +26,95 @@ export async function GET(request: NextRequest) {
       let closed = false;
       let lastStatus = "";
       let iterations = 0;
-      const maxIterations = 60; // 60 seconds max connection lifecycle
+      const maxIterations = 30; // Poll cleanly every 2s up to 60s
 
-      const interval = setInterval(async () => {
+      const closeStream = () => {
+        if (!closed) {
+          closed = true;
+          try {
+            controller.close();
+          } catch {}
+        }
+      };
+
+      const pollOnce = async () => {
         if (closed || iterations >= maxIterations) {
           clearInterval(interval);
-          if (!closed) {
-            try {
-              controller.close();
-            } catch (e) {}
-            closed = true;
-          }
+          closeStream();
           return;
         }
-
         iterations++;
 
         try {
-          const res = callDbBridge("payment_status", [paymentId, user.id]);
-          if (res && res.success) {
-            const currentStatus = res.status;
-            // Send event if status changed or heartbeat every 5 iterations
-            if (currentStatus !== lastStatus || iterations % 5 === 0) {
+          let resData: any = null;
+
+          try {
+            const apiRes = await fetch(
+              `${backendUrl}/payments/${encodeURIComponent(paymentId)}/status`,
+              {
+                headers: authHeader ? { Authorization: authHeader } : {},
+                cache: "no-store",
+                signal: AbortSignal.timeout(8000)
+              }
+            );
+            if (apiRes.ok) {
+              resData = await apiRes.json();
+            } else if ([401, 403, 404].includes(apiRes.status) || !allowLocalFallback) {
+              const errBody = await apiRes.json().catch(() => ({ error: "Payment status check failed." }));
+              if (apiRes.status < 500) {
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({
+                      error: errBody.detail || errBody.error || "Payment unavailable.",
+                      status_code: apiRes.status,
+                      timestamp: new Date().toISOString()
+                    })}\n\n`
+                  )
+                );
+                clearInterval(interval);
+                closeStream();
+                return;
+              }
+            }
+          } catch {
+            if (allowLocalFallback) {
+              resData = callDbBridge("payment_status", [paymentId, user.id]);
+            }
+          }
+
+          if (resData && resData.success) {
+            const currentStatus = resData.status;
+            if (currentStatus !== lastStatus || iterations % 3 === 0) {
               lastStatus = currentStatus;
-              const eventPayload = `data: ${JSON.stringify({
-                status: currentStatus,
-                payment: res.payment,
-                order: res.order,
-                appointment: res.appointment,
-                timestamp: new Date().toISOString()
-              })}\n\n`;
-              controller.enqueue(encoder.encode(eventPayload));
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    status: currentStatus,
+                    payment: resData.payment,
+                    order: resData.order,
+                    appointment: resData.appointment,
+                    timestamp: new Date().toISOString()
+                  })}\n\n`
+                )
+              );
             }
 
-            // Terminal statuses
-            if (["SUCCESS", "FAILED", "CANCELLED", "REFUNDED"].includes(currentStatus)) {
+            if (["SUCCESS", "TEST_SUCCESS", "FAILED", "CANCELLED", "REFUNDED"].includes(currentStatus)) {
               clearInterval(interval);
-              setTimeout(() => {
-                if (!closed) {
-                  try {
-                    controller.close();
-                  } catch (e) {}
-                  closed = true;
-                }
-              }, 1000);
+              setTimeout(closeStream, 500);
             }
           }
         } catch (err) {
           console.error("Payment stream check error:", err);
         }
-      }, 1000);
+      };
+
+      const interval = setInterval(pollOnce, 2000);
+      pollOnce();
 
       request.signal.addEventListener("abort", () => {
         clearInterval(interval);
-        closed = true;
-        try {
-          controller.close();
-        } catch (e) {}
+        closeStream();
       });
     }
   });

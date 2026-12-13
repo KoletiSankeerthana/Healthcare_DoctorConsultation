@@ -1,5 +1,10 @@
 import { callDbBridge } from "@/lib/pythonBridge";
-import { getValidGmailAccessToken, getStoredOAuthTokens } from "@/lib/gmailAuth";
+import {
+  getCanonicalAppUrl,
+  getLastGmailAuthError,
+  getStoredOAuthTokens,
+  getValidGmailAccessToken
+} from "@/lib/gmailAuth";
 
 export interface AppointmentEmailPayload {
   id: string;
@@ -68,7 +73,9 @@ function createMimeMessage({
   const textBase64 = Buffer.from(text, "utf-8").toString("base64").match(/.{1,76}/g)?.join("\r\n") || "";
   const htmlBase64 = Buffer.from(html, "utf-8").toString("base64").match(/.{1,76}/g)?.join("\r\n") || "";
   const dateStr = new Date().toUTCString();
-  const messageId = `<healvia-${Date.now()}-${Math.random().toString(36).substring(2, 10)}@healvia.com>`;
+  const emailDomainMatch = from.match(/@([A-Za-z0-9.-]+)/);
+  const messageIdDomain = emailDomainMatch ? emailDomainMatch[1] : "gmail.com";
+  const messageId = `<healvia-${Date.now()}-${Math.random().toString(36).substring(2, 10)}@${messageIdDomain}>`;
 
   const lines = [
     `From: ${from}`,
@@ -129,6 +136,12 @@ async function sendViaGmailApi(
 /**
  * Sends a single notification email with automatic retry and idempotency logging.
  */
+function isPlaceholderEmail(email?: string): boolean {
+  const clean = (email || "").trim().toLowerCase();
+  if (!clean || !clean.includes("@")) return true;
+  return clean.endsWith("@mediverse.org") || clean.endsWith("@healvia.org") || clean === "patient@example.com";
+}
+
 export async function sendNotificationEmail({
   appointmentId,
   recipientEmail,
@@ -148,6 +161,34 @@ export async function sendNotificationEmail({
   textContent: string;
   idempotencyKey: string;
 }): Promise<EmailDispatchResult> {
+  const cleanRecipient = (recipientEmail || "").trim();
+  if (!cleanRecipient || !cleanRecipient.includes("@") || (recipientRole !== "admin" && isPlaceholderEmail(cleanRecipient))) {
+    const invalidErr = `Missing or invalid ${recipientRole} recipient email address.`;
+    try {
+      callDbBridge("log_email", [], {
+        appointment_id: appointmentId,
+        recipient_email: cleanRecipient,
+        recipient_role: recipientRole,
+        recipient_name: recipientName,
+        subject,
+        body_html: htmlContent,
+        body_text: textContent,
+        idempotency_key: idempotencyKey,
+        status: "failed",
+        delivery_provider: "gmail_api",
+        error_message: invalidErr,
+        retry_count: 0
+      });
+    } catch {}
+    return {
+      recipient_role: recipientRole,
+      recipient_email: cleanRecipient,
+      success: false,
+      status: "failed",
+      error: invalidErr
+    };
+  }
+
   const maxRetries = 3;
   let attempt = 0;
   let lastError: string | undefined;
@@ -163,7 +204,7 @@ export async function sendNotificationEmail({
 
   const mimeMessage = createMimeMessage({
     from: fromAddress,
-    to: recipientEmail,
+    to: cleanRecipient,
     subject,
     html: htmlContent,
     text: textContent
@@ -194,7 +235,10 @@ export async function sendNotificationEmail({
   const gmailAccessToken = await getValidGmailAccessToken();
 
   if (!gmailAccessToken) {
-    const errorMsg = "Gmail API OAuth 2.0 access token is not configured or expired. Please authorize admin Gmail account at /api/auth/google.";
+    const authDetail = getLastGmailAuthError();
+    const errorMsg = authDetail
+      ? `Gmail OAuth unavailable (${authDetail}). Please re-authorize admin Gmail account at /api/auth/google.`
+      : "Gmail API OAuth 2.0 access token is not configured or expired. Please authorize admin Gmail account at /api/auth/google.";
     console.warn(`[emailService] ${errorMsg}`);
 
     // Log unfulfilled delivery in audit table without simulating success
@@ -239,6 +283,7 @@ export async function sendNotificationEmail({
           idempotency_key: idempotencyKey,
           status: "sent",
           delivery_provider: "gmail_api",
+          message_id: liveResult.messageId,
           retry_count: attempt - 1
         });
 
@@ -293,16 +338,21 @@ export async function sendNotificationEmail({
 export async function sendAppointmentConfirmationEmails(
   appointment: AppointmentEmailPayload
 ): Promise<{ patient: EmailDispatchResult; doctor: EmailDispatchResult }> {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  const appUrl = getCanonicalAppUrl();
   const refCode = appointment.reference || appointment.id;
-  const isOnline = (appointment.type || "online") === "online";
-  const consultModeLabel = isOnline ? "Online Consultation (Encrypted HD Video)" : "In-Person Clinical Visit";
-  const feeDisplay = appointment.fee ? `₹${appointment.fee}` : "₹500";
-  const patientName = appointment.patient_name || "Keerthana";
-  const patientEmail = appointment.patient_email || "sankeerthana2905@gmail.com";
-  const doctorName = appointment.doctor_name || "Dr. Sankeerthana";
+  const isOnline = (appointment.type || "online").toLowerCase() === "online";
+  const consultModeLabel = isOnline ? "Online" : "In-person";
+  const patientName = appointment.patient_name || "Patient";
+  const patientEmail = (appointment.patient_email || "").trim();
+  const doctorName = appointment.doctor_name || "Consulting Doctor";
+  const doctorSalutation = doctorName.toLowerCase().startsWith("dr") ? doctorName : `Dr. ${doctorName}`;
   const doctorSpecialty = appointment.doctor_specialty || "General Physician";
-  const doctorEmail = appointment.doctor_email || (appointment.doctor_id === "doc-sankeerthana" ? "koletisankeerthana@gmail.com" : "");
+  const doctorEmail = (appointment.doctor_email || "").trim();
+  const rawPayStatus = String((appointment as any).payment_status || "Paid").trim().toUpperCase();
+  const paymentStatusLabel =
+    rawPayStatus === "SUCCESS" || rawPayStatus === "TEST_SUCCESS" || rawPayStatus === "PAID"
+      ? "Paid"
+      : String((appointment as any).payment_status || "Paid");
 
   const roomUrl = appointment.meeting_room_id
     ? `${appUrl}/consultation/${appointment.meeting_room_id}?role=patient&name=${encodeURIComponent(patientName)}`
@@ -312,7 +362,7 @@ export async function sendAppointmentConfirmationEmails(
     : `${appUrl}/doctor/dashboard`;
 
   // 1. Patient Confirmation Email
-  const patientSubject = "Appointment Booking Confirmation – Healvia";
+  const patientSubject = "Your Appointment Has Been Confirmed – HEALVIA";
   const patientHtml = `
 <!DOCTYPE html>
 <html>
@@ -334,93 +384,84 @@ export async function sendAppointmentConfirmationEmails(
 <body>
   <div class="card">
     <div class="header">
-      <div style="margin-bottom: 12px;">
-        <img src="${appUrl}/images/healvia-logo.png" width="44" height="44" alt="HEALVIA" style="border-radius: 50%; vertical-align: middle; background: #ffffff; padding: 2px;" />
-      </div>
-      <span class="badge">Appointment Confirmed</span>
-      <h1 style="margin: 12px 0 4px 0; font-size: 24px; font-weight: 500;">HEALVIA Healthcare Platform</h1>
-      <p style="margin: 0; font-size: 13px; opacity: 0.85;">Official Clinical Consultation Confirmation</p>
+      <span class="badge">Appointment Booking Confirmation</span>
+      <h1 style="margin: 12px 0 4px 0; font-size: 24px; font-weight: 500;">Your Appointment Has Been Confirmed</h1>
+      <p style="margin: 0; font-size: 13px; opacity: 0.85;">HEALVIA Healthcare Platform</p>
     </div>
     <div class="content">
       <p style="font-size: 15px; margin-top: 0;">Dear <strong>${patientName}</strong>,</p>
-      <p style="font-size: 13px; color: #526A82;">Your consultation has been successfully booked and confirmed in our clinical scheduling system.</p>
+      <p style="font-size: 13px; color: #526A82;">Your appointment has been successfully booked through HEALVIA.</p>
+      <p style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">Here are your appointment details:</p>
 
       <div class="info-box">
         <div class="info-row"><span>Patient Name:</span><strong>${patientName}</strong></div>
-        <div class="info-row"><span>Consulting Doctor:</span><strong>${doctorName}</strong></div>
-        <div class="info-row"><span>Medical Specialty:</span><span>${doctorSpecialty}</span></div>
-        <div class="info-row"><span>Scheduled Date:</span><strong>${appointment.date}</strong></div>
-        <div class="info-row"><span>Consultation Window:</span><strong>${appointment.time} (IST)</strong></div>
-        <div class="info-row"><span>Consultation Mode:</span><span>${consultModeLabel}</span></div>
-        <div class="info-row"><span>Booking Reference:</span><strong style="color: #258FE5;">${refCode}</strong></div>
+        <div class="info-row"><span>Doctor Name:</span><strong>${doctorName}</strong></div>
+        <div class="info-row"><span>Doctor Specialization:</span><span>${doctorSpecialty}</span></div>
+        <div class="info-row"><span>Appointment Date:</span><strong>${appointment.date}</strong></div>
+        <div class="info-row"><span>Appointment Time:</span><strong>${appointment.time} (IST)</strong></div>
+        <div class="info-row"><span>Consultation Type:</span><span>${consultModeLabel}</span></div>
         <div class="info-row"><span>Appointment ID:</span><span>${appointment.id}</span></div>
-        <div class="info-row"><span>Consultation Fee:</span><strong>${feeDisplay}</strong></div>
-        <div class="info-row"><span>Booking Status:</span><strong style="color: #059669;">CONFIRMED</strong></div>
+        <div class="info-row"><span>Booking Reference:</span><strong style="color: #258FE5;">${refCode}</strong></div>
+        <div class="info-row"><span>Payment Status:</span><strong>${paymentStatusLabel}</strong></div>
+        <div class="info-row"><span>Booking Status:</span><strong style="color: #059669;">Confirmed</strong></div>
         ${appointment.clinic_name && !isOnline ? `<div class="info-row"><span>Clinic Premises:</span><span>${appointment.clinic_name}</span></div>` : ""}
       </div>
 
+      <p style="font-size: 13px; color: #526A82;">Your appointment has been successfully scheduled with the selected doctor.<br/>Please log in to your HEALVIA account to view your appointment details.</p>
+
       ${isOnline
       ? `
-      <div style="text-align: center; margin: 28px 0;">
-        <p style="font-size: 13px; color: #526A82; margin-bottom: 12px;">Your secure encrypted video room is ready for consultation:</p>
+      <div style="text-align: center; margin: 24px 0;">
         <a href="${roomUrl}" class="btn">Enter Video Consultation Room &rarr;</a>
       </div>`
       : `
-      <div style="text-align: center; margin: 28px 0;">
-        <a href="${appUrl}/patient/dashboard" class="btn">View Appointment in Sanctuary Dashboard &rarr;</a>
+      <div style="text-align: center; margin: 24px 0;">
+        <a href="${appUrl}/patient/dashboard" class="btn">View Appointment Details &rarr;</a>
       </div>`
     }
 
-      <div style="background: #F1F7FC; border-radius: 12px; padding: 16px; margin-top: 20px; font-size: 12px; color: #334155;">
-        <strong>Important Consultation Instructions:</strong>
-        <ul style="margin: 8px 0 0 0; padding-left: 20px; line-height: 1.6;">
-          <li>Please join the consultation link 5 minutes prior to your scheduled time.</li>
-          <li>Ensure a stable internet connection and that camera/microphone permissions are granted.</li>
-          <li>Keep your previous medical reports or symptom history accessible during the call.</li>
-        </ul>
-      </div>
-
-      <p style="font-size: 12px; color: #64748B; margin-top: 24px;">
-        For support or rescheduling inquiries, contact our clinical care desk at sankeerthanakoleti@gmail.com (Phone: 9182932559).
+      <p style="font-size: 13px; margin-top: 20px;">
+        Thank you for choosing HEALVIA.<br/>
+        Regards,<br/>
+        <strong>HEALVIA Healthcare Team</strong>
       </p>
     </div>
     <div class="footer">
-      Healvia Healthcare Ecosystem • Clinical Care Services • Confidential & Encrypted
+      HEALVIA Healthcare Ecosystem • Clinical Care Services
     </div>
   </div>
 </body>
 </html>`;
 
-  const patientText = `
-Healvia Healthcare Platform - Appointment Booking Confirmation
+  const patientText = `HEALVIA Appointment Booking Confirmation
 
 Dear ${patientName},
 
-Your consultation with ${doctorName} (${doctorSpecialty}) has been successfully confirmed.
+Your appointment has been successfully booked through HEALVIA.
 
-Booking Summary:
-- Patient Name: ${patientName}
-- Consulting Doctor: ${doctorName}
-- Medical Specialization: ${doctorSpecialty}
-- Scheduled Date: ${appointment.date}
-- Consultation Window: ${appointment.time} (IST)
-- Consultation Mode: ${consultModeLabel}
-- Booking Reference: ${refCode}
-- Appointment ID: ${appointment.id}
-- Consultation Fee: ${feeDisplay}
-- Booking Status: CONFIRMED
-${isOnline ? `- Video Consultation Room: ${roomUrl}` : `- Clinic: ${appointment.clinic_name || "Healvia Medical Clinic"}`}
+Here are your appointment details:
+Patient Name: ${patientName}
+Doctor Name: ${doctorName}
+Doctor Specialization: ${doctorSpecialty}
+Appointment Date: ${appointment.date}
+Appointment Time: ${appointment.time} (IST)
+Consultation Type: ${consultModeLabel}
+Appointment ID: ${appointment.id}
+Booking Reference: ${refCode}
+Payment Status: ${paymentStatusLabel}
+Booking Status: Confirmed
 
-Consultation Instructions:
-- Please join 5 minutes before your scheduled slot.
-- Ensure camera and microphone permissions are active.
-- Keep previous medical documents ready for review.
+Your appointment has been successfully scheduled with the selected doctor.
+Please log in to your HEALVIA account to view your appointment details.
+Access Link: ${isOnline ? roomUrl : `${appUrl}/patient/dashboard`}
 
-Access your dashboard at: ${appUrl}/patient/dashboard
-`;
+Thank you for choosing HEALVIA.
+
+Regards,
+HEALVIA Healthcare Team`;
 
   // 2. Doctor Notification Email
-  const doctorSubject = "New Appointment Booked – Healvia";
+  const doctorSubject = "New Patient Appointment Confirmed – HEALVIA";
   const doctorHtml = `
 <!DOCTYPE html>
 <html>
@@ -442,61 +483,72 @@ Access your dashboard at: ${appUrl}/patient/dashboard
 <body>
   <div class="card">
     <div class="header">
-      <div style="margin-bottom: 12px;">
-        <img src="${appUrl}/images/healvia-logo.png" width="44" height="44" alt="HEALVIA" style="border-radius: 50%; vertical-align: middle; background: #ffffff; padding: 2px;" />
-      </div>
       <span class="badge">Doctor Schedule Notice</span>
-      <h1 style="margin: 12px 0 4px 0; font-size: 24px; font-weight: 500;">New Confirmed Consultation</h1>
-      <p style="margin: 0; font-size: 13px; opacity: 0.85;">Patient-Initiated Booking via Published Schedule</p>
+      <h1 style="margin: 12px 0 4px 0; font-size: 24px; font-weight: 500;">New Patient Appointment Confirmed</h1>
+      <p style="margin: 0; font-size: 13px; opacity: 0.85;">HEALVIA Practitioner Portal</p>
     </div>
     <div class="content">
-      <p style="font-size: 15px; margin-top: 0;">Dear <strong>${doctorName}</strong>,</p>
-      <p style="font-size: 13px; color: #526A82;">A new patient consultation has been reserved from your available schedule slots.</p>
+      <p style="font-size: 15px; margin-top: 0;">Dear <strong>${doctorSalutation}</strong>,</p>
+      <p style="font-size: 13px; color: #526A82;">A new patient appointment has been successfully booked through HEALVIA.</p>
+      <p style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">Appointment Details:</p>
 
       <div class="info-box">
+        <div class="info-row"><span>Doctor Name:</span><strong>${doctorName}</strong></div>
         <div class="info-row"><span>Patient Name:</span><strong>${patientName}</strong></div>
-        <div class="info-row"><span>Patient Email:</span><span>${patientEmail}</span></div>
-        <div class="info-row"><span>Contact Phone:</span><span>${appointment.patient_phone || "Not recorded"}</span></div>
-        <div class="info-row"><span>Consultation Date:</span><strong>${appointment.date}</strong></div>
-        <div class="info-row"><span>Slot Time:</span><strong>${appointment.time} (IST)</strong></div>
-        <div class="info-row"><span>Consultation Mode:</span><span>${consultModeLabel}</span></div>
-        <div class="info-row"><span>Medical Specialization:</span><strong>${doctorSpecialty}</strong></div>
-        <div class="info-row"><span>Booking Reference:</span><strong style="color: #258FE5;">${refCode}</strong></div>
-        <div class="info-row"><span>Symptoms / Reason:</span><span>${appointment.symptoms || "General medical consultation"}</span></div>
+        <div class="info-row"><span>Patient Email:</span><span>${patientEmail || "Not provided"}</span></div>
+        <div class="info-row"><span>Appointment Date:</span><strong>${appointment.date}</strong></div>
+        <div class="info-row"><span>Appointment Time:</span><strong>${appointment.time} (IST)</strong></div>
+        <div class="info-row"><span>Consultation Type:</span><span>${consultModeLabel}</span></div>
         <div class="info-row"><span>Appointment ID:</span><strong>${appointment.id}</strong></div>
+        <div class="info-row"><span>Booking Reference:</span><strong style="color: #258FE5;">${refCode}</strong></div>
+        <div class="info-row"><span>Booking Status:</span><strong style="color: #059669;">Confirmed</strong></div>
       </div>
 
-      <div style="text-align: center; margin: 28px 0;">
+      <p style="font-size: 13px; color: #526A82;">Please log in to your HEALVIA Doctor Dashboard to view the appointment details and manage your schedule.</p>
+
+      <div style="text-align: center; margin: 24px 0;">
         <a href="${isOnline ? doctorRoomUrl : `${appUrl}/doctor/dashboard`}" class="btn">
           ${isOnline ? "Open Consultation Video Room &rarr;" : "Open Doctor Dashboard &rarr;"}
         </a>
       </div>
+
+      <p style="font-size: 13px; margin-top: 20px;">
+        Thank you for being part of HEALVIA.<br/>
+        Regards,<br/>
+        <strong>HEALVIA Healthcare Team</strong>
+      </p>
     </div>
     <div class="footer">
-      Healvia Practitioner Portal • Automatic Schedule Coordination
+      HEALVIA Practitioner Portal • Automatic Schedule Coordination
     </div>
   </div>
 </body>
 </html>`;
 
-  const doctorText = `
-Healvia Healthcare Platform - Doctor Schedule Notification
+  const doctorText = `HEALVIA New Patient Appointment Confirmed
 
-Dear ${doctorName},
+Dear ${doctorSalutation},
 
-A new patient appointment has been confirmed for you.
+A new patient appointment has been successfully booked through HEALVIA.
 
-Details:
-- Patient: ${patientName} (${patientEmail}, ${appointment.patient_phone || "N/A"})
-- Date: ${appointment.date}
-- Time: ${appointment.time} (IST)
-- Specialization: ${doctorSpecialty}
-- Mode: ${consultModeLabel}
-- Reference ID: ${refCode}
-- Symptoms: ${appointment.symptoms || "General clinical evaluation"}
-- Appointment ID: ${appointment.id}
-${isOnline ? `- Video Room URL: ${doctorRoomUrl}` : `- Dashboard: ${appUrl}/doctor/dashboard`}
-`;
+Appointment Details:
+Doctor Name: ${doctorName}
+Patient Name: ${patientName}
+Patient Email: ${patientEmail || "Not provided"}
+Appointment Date: ${appointment.date}
+Appointment Time: ${appointment.time} (IST)
+Consultation Type: ${consultModeLabel}
+Appointment ID: ${appointment.id}
+Booking Reference: ${refCode}
+Booking Status: Confirmed
+
+Please log in to your HEALVIA Doctor Dashboard to view the appointment details and manage your schedule.
+Portal: ${isOnline ? doctorRoomUrl : `${appUrl}/doctor/dashboard`}
+
+Thank you for being part of HEALVIA.
+
+Regards,
+HEALVIA Healthcare Team`;
 
   // Dispatch both notifications independently with distinct idempotency keys
   let patientResult: EmailDispatchResult;
@@ -577,7 +629,7 @@ export async function sendDoctorRegistrationNotification(
     process.env.ADMIN_NOTIFICATION_EMAIL ||
     "adminhealthcare4@gmail.com";
 
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  const appUrl = getCanonicalAppUrl();
   const refId = payload.applicationReference || payload.doctorId || `DOC-${Date.now()}`;
 
   // Exact subject as specified by requirements
@@ -715,7 +767,7 @@ ${appUrl}/admin/dashboard
 export async function sendAdminTestEmail(
   recipientEmail: string = "adminhealthcare4@gmail.com"
 ): Promise<EmailDispatchResult> {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  const appUrl = getCanonicalAppUrl();
   const targetEmail = recipientEmail.trim() || "adminhealthcare4@gmail.com";
   const timestamp = new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
   const testBatchId = `test-${Date.now().toString(36).toUpperCase()}`;
@@ -812,7 +864,7 @@ export interface DoctorApprovalPayload {
 export async function sendDoctorApprovalNotification(
   payload: DoctorApprovalPayload
 ): Promise<EmailDispatchResult> {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  const appUrl = getCanonicalAppUrl();
   const cleanDoctorName = (payload.doctorName || "Doctor").replace(/^Dr\.\s*/i, "");
   const subject = "Congratulations! Your Doctor Registration Has Been Approved – Healvia";
   const approvalDate = payload.approvedAt
@@ -962,7 +1014,7 @@ export interface DoctorRejectionPayload {
 export async function sendDoctorRejectionNotification(
   payload: DoctorRejectionPayload
 ): Promise<EmailDispatchResult> {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  const appUrl = getCanonicalAppUrl();
   const cleanDoctorName = (payload.doctorName || "Doctor").replace(/^Dr\.\s*/i, "");
   const subject = "Update Regarding Your Doctor Registration – Healvia";
   const decisionDate = payload.rejectedAt
@@ -1102,7 +1154,7 @@ export interface PasswordResetOtpPayload {
 export async function sendPasswordResetOtpEmail(
   payload: PasswordResetOtpPayload
 ): Promise<EmailDispatchResult> {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  const appUrl = getCanonicalAppUrl();
   const roleLabel = (payload.role || "account").toLowerCase();
   const capitalizedRole = roleLabel.charAt(0).toUpperCase() + roleLabel.slice(1);
   const cleanName = payload.recipientName || (payload.role === "doctor" ? "Doctor" : "Valued Member");
@@ -1225,7 +1277,7 @@ export interface PaymentReceiptPayload {
  * Never dispatched to doctors.
  */
 export async function sendPaymentReceiptEmail(payload: PaymentReceiptPayload): Promise<EmailDispatchResult> {
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL || "https://healthcare-doctor-consultation.vercel.app";
+  const appUrl = getCanonicalAppUrl();
   const subtotal = payload.consultationAmount ?? Math.max(payload.amount - (payload.platformFee ?? 10), 0);
   const platformFee = payload.platformFee ?? 10;
   const paidAt = payload.paymentDate || new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });

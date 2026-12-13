@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
+import { getClientAuthHeaders } from "@/lib/utils";
 
 export interface UploadDocumentDialogProps {
   isOpen: boolean;
@@ -48,6 +49,10 @@ const SUPPORTED_EXTENSIONS = [
   "DICOM"
 ];
 
+const ALLOWED_EXTENSION_SET = new Set([
+  "PDF", "DOCX", "DOC", "TXT", "RTF", "JPG", "JPEG", "PNG", "WEBP", "TIFF", "BMP", "XLS", "XLSX", "CSV", "DCM", "DICOM"
+]);
+
 const CATEGORIES = [
   "Auto-Detect (AI Classification)",
   "Blood test reports",
@@ -79,6 +84,16 @@ export function UploadDocumentDialog({
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       const ext = file.name.split(".").pop()?.toUpperCase() || "UNKNOWN";
+
+      if (!ALLOWED_EXTENSION_SET.has(ext)) {
+        setUploadError(`Unsupported format ".${ext}" for "${file.name}". Please upload PDF, image (PNG/JPG/WEBP), TXT, or office document files.`);
+        continue;
+      }
+
+      if (file.size === 0) {
+        setUploadError(`File "${file.name}" is empty.`);
+        continue;
+      }
 
       // Max size check: 50MB
       if (file.size > 50 * 1024 * 1024) {
@@ -155,6 +170,8 @@ export function UploadDocumentDialog({
 
       const res = await fetch("/api/medical-documents/upload", {
         method: "POST",
+        headers: getClientAuthHeaders(),
+        credentials: "include",
         body: formData
       });
 

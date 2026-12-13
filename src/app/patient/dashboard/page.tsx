@@ -7,7 +7,15 @@ import { useRouter } from "next/navigation";
 import { BRAND } from "@/lib/brand";
 import { useAuth } from "@/contexts/AuthContext";
 import { DOCTORS } from "@/data/doctors";
-import { formatINR, formatDate } from "@/lib/utils";
+import {
+  formatINR,
+  formatDate,
+  formatDocumentFileType,
+  formatFileSize,
+  getClientAuthHeaders,
+  isUpcomingConsultation,
+  isPastOrCompletedConsultation
+} from "@/lib/utils";
 import { Button } from "@/components/ui/Button";
 import { Badge } from "@/components/ui/Badge";
 import { Modal } from "@/components/ui/Modal";
@@ -36,12 +44,7 @@ import {
 } from "lucide-react";
 
 function getPatientRequestHeaders(): Record<string, string> {
-  const headers: Record<string, string> = {};
-  if (typeof window !== "undefined") {
-    const token = localStorage.getItem("mediverse_session_token");
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-  }
-  return headers;
+  return getClientAuthHeaders();
 }
 
 export default function PatientDashboardPage() {
@@ -100,6 +103,14 @@ export default function PatientDashboardPage() {
     fetchPatientProfile();
     fetchDocuments();
     fetchNotifications();
+
+    const onWindowFocus = () => {
+      fetchDocuments();
+    };
+    window.addEventListener("focus", onWindowFocus);
+    return () => {
+      window.removeEventListener("focus", onWindowFocus);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoading, isAuthenticated, user?.id, user?.role]);
 
@@ -185,8 +196,8 @@ export default function PatientDashboardPage() {
     }
   };
 
-  const upcomingApts = liveAppointments.filter((a) => a.status === "upcoming" || a.status === "confirmed");
-  const pastApts = liveAppointments.filter((a) => a.status === "completed");
+  const upcomingApts = liveAppointments.filter((a) => isUpcomingConsultation(a));
+  const pastApts = liveAppointments.filter((a) => isPastOrCompletedConsultation(a));
   const cancelledApts = liveAppointments.filter((a) => a.status === "cancelled");
 
   const displayName = patientProfile?.full_name || user?.full_name || "Valued Patient";
@@ -369,15 +380,30 @@ export default function PatientDashboardPage() {
                   <MapPin className="w-4 h-4" />
                   <span>Geocoded Home Area</span>
                 </div>
-                <div className="font-medium text-[#163B63] text-sm">
-                  {patientProfile.locality || patientProfile.city || "Chennai"}, {patientProfile.state || "Tamil Nadu"}
-                </div>
-                <div className="text-[11px] text-[#526A82]">
-                  {patientProfile.address || `${patientProfile.locality || 'Central'}, ${patientProfile.city || 'Chennai'}`}
-                </div>
-                <div className="font-mono text-[10px] text-[#258FE5] bg-white p-1 rounded border border-[#D5E4EF] inline-block">
-                  Lat: {patientProfile.home_latitude?.toFixed(4) || "12.9815"} • Lng: {patientProfile.home_longitude?.toFixed(4) || "80.2180"}
-                </div>
+                {patientProfile.home_latitude != null && patientProfile.home_longitude != null ? (
+                  <>
+                    <div className="font-medium text-[#163B63] text-sm">
+                      {[patientProfile.locality, patientProfile.city, patientProfile.state].filter(Boolean).join(", ") || "Saved Location"}
+                    </div>
+                    <div className="text-[11px] text-[#526A82]">
+                      {patientProfile.address || [patientProfile.locality, patientProfile.city].filter(Boolean).join(", ")}
+                    </div>
+                    <div className="font-mono text-[10px] text-[#258FE5] bg-white p-1 rounded border border-[#D5E4EF] inline-block">
+                      Lat: {patientProfile.home_latitude.toFixed(4)} • Lng: {patientProfile.home_longitude.toFixed(4)}
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-xs text-[#526A82]">
+                    Not set yet — Configure in{" "}
+                    <Link href="/patient/profile" className="text-[#258FE5] font-semibold hover:underline">
+                      Profile
+                    </Link>{" "}
+                    or{" "}
+                    <Link href="/doctors" className="text-[#258FE5] font-semibold hover:underline">
+                      Find Doctors
+                    </Link>
+                  </div>
+                )}
               </div>
 
               {/* Documented Allergies */}
@@ -540,6 +566,17 @@ export default function PatientDashboardPage() {
                               <Clock className="w-3.5 h-3.5 text-[#258FE5]" />
                               {apt.time}
                             </span>
+                            {Number((apt as any).shared_documents_count || 0) > 0 && (
+                              <>
+                                <span>•</span>
+                                <Link
+                                  href="/patient/appointments"
+                                  className="text-[#20B8AD] font-semibold hover:underline"
+                                >
+                                  {(apt as any).shared_documents_count} Report{(apt as any).shared_documents_count === 1 ? "" : "s"} Shared
+                                </Link>
+                              </>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -751,15 +788,27 @@ export default function PatientDashboardPage() {
                       onClick={() => setSelectedRecord(rec)}
                       className="p-4 rounded-2xl bg-[#FFFFFF] border border-[#D5E4EF] hover:border-[#258FE5] transition-all cursor-pointer space-y-1.5"
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#EAF5FC] text-[#258FE5]">
-                          {rec.document_category || "Medical Record"}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#EAF5FC] text-[#258FE5] truncate">
+                            {rec.document_category || "Medical Record"}
+                          </span>
+                          <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#F5F9FC] text-[#163B63] border border-[#D5E4EF]">
+                            {rec.file_type || formatDocumentFileType(rec.original_filename, rec.mime_type)}
+                          </span>
+                        </div>
+                        <span className="text-[10px] text-[#94A3B8] shrink-0">
+                          {rec.report_date || (rec.created_at ? formatDate(rec.created_at) : "")}
                         </span>
-                        <span className="text-[10px] text-[#94A3B8]">{rec.report_date || rec.created_at?.slice(0, 10)}</span>
                       </div>
                       <div className="text-xs font-semibold text-[#163B63] line-clamp-1">
                         {rec.title || rec.original_filename}
                       </div>
+                      {rec.original_filename && (
+                        <div className="text-[10px] font-mono text-[#64748B] truncate">
+                          {rec.original_filename} • {formatFileSize(rec.file_size_bytes)}
+                        </div>
+                      )}
                       <div className="text-[11px] text-[#526A82] flex items-center justify-between pt-1">
                         <span>{rec.issuing_facility || "Clinical Laboratory"}</span>
                         <span className="text-[#258FE5] font-medium flex items-center gap-1">
@@ -781,11 +830,45 @@ export default function PatientDashboardPage() {
               </div>
             </div>
 
-            {/* Recommended Practitioners */}
+            {/* Recommended Practitioners & Demo Doctor */}
             <div className="rounded-[32px] bg-white border border-[#D5E4EF] p-7 shadow-subtle space-y-4">
-              <h3 className="text-lg font-serif font-normal text-[#163B63] pb-3 border-b border-[#D5E4EF]">
-                Recommended Specialists
-              </h3>
+              <div className="flex items-center justify-between pb-3 border-b border-[#D5E4EF]">
+                <h3 className="text-lg font-serif font-normal text-[#163B63]">
+                  Recommended Specialists
+                </h3>
+                <Link href="/doctors" className="text-xs text-[#258FE5] font-semibold hover:underline flex items-center gap-1">
+                  Find Doctors <ChevronRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-[#F4FBF9] border border-[#20B8AD]/40 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#E6F7F5] text-[#0F766E] border border-[#20B8AD]/40">
+                    Demo Doctor • ₹1 Fee
+                  </span>
+                  <span className="text-xs font-serif font-bold text-[#163B63]">₹1</span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="relative w-12 h-12 rounded-xl overflow-hidden shrink-0 border border-[#20B8AD]/30">
+                    <Image src="/images/doctor-examining-patient.jpg" alt="Dr. Sankeerthana (Demo)" fill className="object-cover" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-semibold text-[#163B63] truncate">Dr. Sankeerthana (Demo)</div>
+                    <div className="text-[11px] text-[#526A82] truncate">General Physician • Online &amp; In-Clinic</div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <Link href="/doctor/doc-sankeerthana" className="w-full">
+                    <Button variant="outline" size="sm" className="w-full h-7 text-[11px]">
+                      View Profile
+                    </Button>
+                  </Link>
+                  <Link href="/doctors?autoBookDoctor=doc-sankeerthana" className="w-full">
+                    <Button variant="primary" size="sm" className="w-full h-7 text-[11px] bg-[#258FE5] hover:bg-[#1D78C4]">
+                      Book ₹1 Demo
+                    </Button>
+                  </Link>
+                </div>
+              </div>
               <div className="space-y-3.5">
                 {DOCTORS.slice(1, 3).map((doc) => (
                   <div key={doc.id} className="flex items-center gap-3.5">
@@ -871,38 +954,53 @@ export default function PatientDashboardPage() {
         <Modal
           isOpen={!!selectedRecord}
           onClose={() => setSelectedRecord(null)}
-          title={selectedRecord.title}
-          description={`${selectedRecord.type} • ${selectedRecord.doctorOrLab}`}
+          title={selectedRecord.title || selectedRecord.original_filename || "Medical Report"}
+          description={`${selectedRecord.document_category || selectedRecord.type || "Medical Record"} • ${selectedRecord.issuing_facility || selectedRecord.doctorOrLab || "Clinical Laboratory"}`}
           size="md"
         >
           <div className="space-y-4 text-left text-xs">
             <div className="p-4 rounded-2xl bg-[#F1F5F9] border border-[#D5E4EF] space-y-2">
+              {selectedRecord.original_filename && (
+                <div className="flex justify-between gap-2 text-[#526A82]">
+                  <span>File Name:</span>
+                  <span className="font-mono text-[#163B63] truncate max-w-[240px]">{selectedRecord.original_filename}</span>
+                </div>
+              )}
               <div className="flex justify-between text-[#526A82]">
-                <span>Date of Report:</span>
-                <span className="font-semibold text-[#163B63]">{selectedRecord.date}</span>
+                <span>Upload / Report Date:</span>
+                <span className="font-semibold text-[#163B63]">
+                  {selectedRecord.report_date || (selectedRecord.created_at ? formatDate(selectedRecord.created_at) : selectedRecord.date || "Recorded")}
+                </span>
               </div>
               <div className="flex justify-between text-[#526A82]">
                 <span>Status:</span>
-                <span className="text-[#258FE5] font-semibold">{selectedRecord.status}</span>
+                <span className="text-[#258FE5] font-semibold uppercase">{selectedRecord.status || "completed"}</span>
               </div>
               <div className="flex justify-between text-[#526A82]">
-                <span>File Format:</span>
-                <span className="font-mono text-[#163B63]">{selectedRecord.fileSize}</span>
+                <span>File Format & Size:</span>
+                <span className="font-mono text-[#163B63]">
+                  {selectedRecord.file_type || formatDocumentFileType(selectedRecord.original_filename, selectedRecord.mime_type)} • {formatFileSize(selectedRecord.file_size_bytes)}
+                </span>
               </div>
             </div>
 
-            {selectedRecord.summary && (
+            {(selectedRecord.ai_summary || selectedRecord.summary) && (
               <div className="space-y-1.5">
                 <h4 className="font-semibold text-[#163B63] uppercase tracking-wider text-[11px]">
-                  Clinical Summary
+                  AI Summary Preview
                 </h4>
                 <p className="p-3.5 rounded-xl bg-white border border-[#D5E4EF] text-[#526A82] leading-relaxed">
-                  {selectedRecord.summary}
+                  {selectedRecord.ai_summary || selectedRecord.summary}
                 </p>
               </div>
             )}
 
-            <div className="pt-2 flex justify-end">
+            <div className="pt-2 flex flex-wrap justify-between items-center gap-2 border-t border-[#D5E4EF]">
+              <Link href={`/patient/medical-records/${selectedRecord.id}`}>
+                <Button variant="primary" size="sm" className="text-xs bg-[#258FE5] hover:bg-[#1D78C4]">
+                  Open Report & AI Insights
+                </Button>
+              </Link>
               <Button variant="outline" size="sm" onClick={() => setSelectedRecord(null)}>
                 Close
               </Button>

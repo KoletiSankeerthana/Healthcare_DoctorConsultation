@@ -1,11 +1,26 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
-import { getBackendApiUrl } from "@/lib/backendUrl";
-import { createSignedSessionToken } from "@/lib/server-auth";
+import {
+  backendErrorResponse,
+  fetchBackendWithRetry,
+  getBackendApiUrl,
+  isLocalPythonBridgeAllowed,
+  isRemoteBackendUrl
+} from "@/lib/backendUrl";
+import { createSignedSessionToken, invalidateSession } from "@/lib/server-auth";
+
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
+    let body: any;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid login request payload." }, { status: 400 });
+    }
+
     const identifier = body.identifier || body.email || body.phone || "";
     const password = body.password || "";
     const expected_role = body.expected_role || body.role;
@@ -24,14 +39,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // Clear any prior cached session token cleanly when switching accounts
+    const previousToken = request.cookies.get("mediverse_session")?.value;
+    if (previousToken) {
+      invalidateSession(previousToken);
+    }
+
     const backendUrl = getBackendApiUrl();
+    const allowLocal = isLocalPythonBridgeAllowed(backendUrl);
     let result: any = null;
 
-    // 1. Try FastAPI backend over HTTP (Render or Localhost)
+    // 1. Call FastAPI backend with bounded cold-start retries ONLY for 502/503/504/network timeouts
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 25000);
-      const apiRes = await fetch(`${backendUrl}/auth/login`, {
+      const apiRes = await fetchBackendWithRetry(`${backendUrl}/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -40,36 +60,75 @@ export async function POST(request: NextRequest) {
           password,
           expected_role
         }),
-        signal: controller.signal
+        timeoutMs: 18000,
+        maxAttempts: isRemoteBackendUrl(backendUrl) ? 3 : 1,
+        retryDelayMs: 1200
       });
-      clearTimeout(timeoutId);
+
+      const rawText = await apiRes.text().catch(() => "");
+      let parsed: any = null;
+      if (rawText) {
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          parsed = null;
+        }
+      }
 
       if (apiRes.ok) {
-        result = await apiRes.json();
+        if (!parsed || typeof parsed !== "object") {
+          return NextResponse.json(
+            { error: "Authentication server returned an invalid response. Please try again." },
+            { status: 502 }
+          );
+        }
+        result = parsed;
+      } else if ([502, 503, 504].includes(apiRes.status)) {
+        if (!allowLocal) {
+          return NextResponse.json(
+            {
+              error:
+                apiRes.status === 504
+                  ? "Authentication server timed out while waking up. Please retry in a few seconds."
+                  : "Authentication server is starting up or temporarily unavailable. Please retry in a few seconds."
+            },
+            { status: apiRes.status === 504 ? 504 : 503 }
+          );
+        }
       } else {
-        const errJson = await apiRes.json().catch(() => ({}));
+        // Authoritative 400 / 401 / 403 / 404 / 500 from backend — NEVER retry or mask as 200/401
         const errorMessage =
-          errJson.detail ||
-          errJson.message ||
+          (parsed && (parsed.detail || parsed.error || parsed.message)) ||
           (apiRes.status === 401
-            ? "Invalid email or password. Please check your credentials."
-            : "Authentication failed. Please verify your credentials.");
+            ? "Invalid email or password. Please verify your credentials."
+            : apiRes.status === 403
+            ? "Access denied for this account or portal role."
+            : "Authentication server error. Please try again shortly.");
         return NextResponse.json(
-          { error: errorMessage },
+          { error: typeof errorMessage === "string" ? errorMessage : JSON.stringify(errorMessage) },
           { status: apiRes.status }
         );
       }
     } catch (netErr: any) {
-      console.warn("[Login] FastAPI call timed out or unreachable, using local bridge fallback:", netErr.message);
+      console.warn("[Login] FastAPI network/timeout failure:", netErr?.message);
+      if (!allowLocal) {
+        return backendErrorResponse(netErr, "Authentication server");
+      }
     }
 
-    // 2. Direct Python DB bridge fallback
-    if (!result) {
+    // 2. Direct Python DB bridge fallback (local development only)
+    if (!result && allowLocal) {
       result = callDbBridge("auth_login", [], {
         identifier: identifier.trim(),
         password,
         expected_role
       });
+      if (!result) {
+        return NextResponse.json(
+          { error: "Local authentication service unavailable. Ensure backend or local database is accessible." },
+          { status: 503 }
+        );
+      }
     }
 
     if (!result || result.error || !result.success) {
@@ -93,10 +152,13 @@ export async function POST(request: NextRequest) {
     });
 
     // Set secure HTTP-only cookies with session token and cryptographic signature
+    // Honor actual HTTPS transport so Vercel HTTPS sets Secure=true while localhost `next start` over HTTP works cleanly.
+    const forwardedProto = (request.headers.get("x-forwarded-proto") || "").split(",")[0].trim().toLowerCase();
+    const isHttpsRequest = request.nextUrl.protocol === "https:" || forwardedProto === "https";
     if (result.session_token) {
       response.cookies.set("mediverse_session", result.session_token, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
+        secure: isHttpsRequest,
         sameSite: "lax",
         path: "/",
         maxAge: 7 * 24 * 60 * 60 // 7 days
@@ -106,7 +168,7 @@ export async function POST(request: NextRequest) {
       const signedAuth = createSignedSessionToken(userWithToken, result.session_token);
       response.cookies.set("mediverse_auth", signedAuth, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
+        secure: isHttpsRequest,
         sameSite: "lax",
         path: "/",
         maxAge: 7 * 24 * 60 * 60
@@ -115,7 +177,7 @@ export async function POST(request: NextRequest) {
       // Client-accessible role cookie for frontend UI routing
       response.cookies.set("mediverse_role", result.user.role, {
         httpOnly: false,
-        secure: process.env.NODE_ENV === "production",
+        secure: isHttpsRequest,
         sameSite: "lax",
         path: "/",
         maxAge: 7 * 24 * 60 * 60

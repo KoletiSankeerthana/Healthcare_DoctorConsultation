@@ -1,10 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sendAdminTestEmail } from "@/lib/emailService";
-import { getGmailOAuthStatus } from "@/lib/gmailAuth";
+import { getGmailOAuthStatusAsync } from "@/lib/gmailAuth";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
+import {
+  backendErrorResponse,
+  fetchBackendWithRetry,
+  forwardJsonResponse,
+  getBackendApiUrl,
+  isLocalPythonBridgeAllowed
+} from "@/lib/backendUrl";
 
-export async function GET() {
+export const dynamic = "force-dynamic";
+
+export async function GET(request: NextRequest) {
+  const { user, error } = await requireAuth(request, ["admin"]);
+  if (error) return error;
   try {
-    const status = getGmailOAuthStatus();
+    const authHeader = getBackendAuthorizationHeader(request, user);
+    const status = await getGmailOAuthStatusAsync(authHeader);
     return NextResponse.json(status);
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Failed to query OAuth status" }, { status: 500 });
@@ -12,11 +25,13 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const { user, error } = await requireAuth(request, ["admin"]);
+  if (error) return error;
+
   try {
     const body = await request.json().catch(() => ({}));
-    const recipient = (body.recipient || "adminhealthcare4@gmail.com").trim();
+    const recipient = (body.recipient || process.env.ADMIN_NOTIFICATION_EMAIL || "adminhealthcare4@gmail.com").trim();
 
-    // Basic email validation
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(recipient)) {
       return NextResponse.json(
@@ -29,7 +44,31 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    console.info(`[admin/test-email] Attempting live Gmail API dispatch to: ${recipient}`);
+    const backendUrl = getBackendApiUrl();
+    const authHeader = getBackendAuthorizationHeader(request, user);
+
+    // 1. Authoritative dispatch via persistent backend (uses Render SQLite oauth_tokens)
+    try {
+      const apiRes = await fetchBackendWithRetry(`${backendUrl}/email/test`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(authHeader ? { Authorization: authHeader } : {})
+        },
+        body: JSON.stringify({ recipient }),
+        timeoutMs: 18000
+      });
+      if (apiRes.ok || !isLocalPythonBridgeAllowed(backendUrl) || apiRes.status < 500) {
+        return await forwardJsonResponse(apiRes, "Gmail API rejected test email transmission.");
+      }
+    } catch (err: unknown) {
+      if (!isLocalPythonBridgeAllowed(backendUrl)) {
+        return backendErrorResponse(err, "Backend email service");
+      }
+    }
+
+    // 2. Local development fallback only
+    console.info("[admin/test-email] Dispatching test email locally...");
     const result = await sendAdminTestEmail(recipient);
 
     if (result.success) {
@@ -43,7 +82,6 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Return the exact error returned by Gmail API
     return NextResponse.json(
       {
         success: false,
@@ -54,7 +92,7 @@ export async function POST(request: NextRequest) {
       { status: 400 }
     );
   } catch (err: any) {
-    console.error("[admin/test-email] Unhandled error during test email dispatch:", err);
+    console.error("[admin/test-email] Error during test email dispatch.");
     return NextResponse.json(
       {
         success: false,

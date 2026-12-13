@@ -3,9 +3,13 @@ import re
 import uuid
 import hashlib
 from pathlib import Path
-from typing import Tuple
-from fastapi import UploadFile, HTTPException
-from backend.app.config import settings
+from typing import Optional, Tuple
+from fastapi import HTTPException
+
+try:
+    from backend.app.config import BASE_DIR, settings
+except ImportError:
+    from app.config import BASE_DIR, settings
 
 # Recognized magic bytes signatures for medical and standard document formats
 MAGIC_SIGNATURES = {
@@ -93,8 +97,14 @@ class StorageService:
         matched_mime = None
         for sig, mime in MAGIC_SIGNATURES.items():
             if file_bytes.startswith(sig):
+                if mime == "image/webp" and b"WEBP" not in file_bytes[:16]:
+                    continue
                 matched_mime = mime
                 break
+
+        # Tolerate PDFs with leading whitespace/BOM before %PDF- header (common in clinical exports)
+        if not matched_mime and ext == ".pdf" and b"%PDF-" in file_bytes[:1024]:
+            matched_mime = "application/pdf"
 
         # Plain text and CSV fallback
         if not matched_mime:
@@ -112,49 +122,115 @@ class StorageService:
 
         return matched_mime
 
+    @staticmethod
+    def sanitize_patient_folder(patient_id: str) -> str:
+        """Sanitize patient_id into a flat directory name without traversal characters."""
+        cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", (patient_id or "").strip())
+        if not cleaned or cleaned in {".", ".."}:
+            raise HTTPException(status_code=400, detail="Invalid patient storage identifier.")
+        return cleaned
+
+    @classmethod
+    def get_allowed_roots(cls) -> Tuple[Path, ...]:
+        roots = [
+            Path(settings.STORAGE_DIR).resolve(),
+            (BASE_DIR / "storage" / "documents").resolve(),
+            (BASE_DIR / "storage" / "medical_documents").resolve(),
+            (BASE_DIR / "uploads").resolve(),
+        ]
+        deduped = []
+        for r in roots:
+            if r not in deduped:
+                deduped.append(r)
+        return tuple(deduped)
+
+    @classmethod
+    def resolve_existing_file(cls, storage_path: str, patient_id: Optional[str] = None) -> Optional[Path]:
+        """Resolves an authorized storage file safely across configured persistent roots."""
+        raw = (storage_path or "").strip()
+        if not raw or ".." in Path(raw).parts:
+            return None
+        try:
+            candidate = Path(raw).resolve()
+        except Exception:
+            return None
+
+        allowed_roots = cls.get_allowed_roots()
+        if any(root in candidate.parents for root in allowed_roots):
+            if candidate.exists() and candidate.is_file():
+                return candidate
+
+        # Handle moved root directory (e.g., repository relocated or mounted onto /var/data)
+        parts_lower = [part.lower() for part in Path(raw).parts]
+        has_doc_root_marker = "documents" in parts_lower or "uploads" in parts_lower
+        if has_doc_root_marker:
+            active_root = Path(settings.STORAGE_DIR).resolve()
+            folder_candidates = []
+            if patient_id:
+                folder_candidates.append(cls.sanitize_patient_folder(patient_id))
+            parent_name = Path(raw).parent.name
+            if parent_name and parent_name not in {".", ".."}:
+                folder_candidates.append(re.sub(r"[^A-Za-z0-9_-]", "_", parent_name))
+            fname = Path(raw).name
+            for folder in folder_candidates:
+                rel_target = (active_root / folder / fname).resolve()
+                if active_root in rel_target.parents and rel_target.exists() and rel_target.is_file():
+                    return rel_target
+        return None
+
     @classmethod
     def save_document(cls, file_bytes: bytes, original_filename: str, patient_id: str) -> Tuple[str, str, str, str]:
         """
-        Securely save document to private storage.
+        Securely save document to private persistent storage and verify physical write before returning.
         Returns: (doc_id, storage_path, mime_type, file_hash)
         """
         mime_type = cls.validate_file_security(file_bytes, original_filename)
         sanitized_name = cls.sanitize_filename(original_filename)
-        
+        safe_patient_dir = cls.sanitize_patient_folder(patient_id)
+
         doc_id = f"doc_{uuid.uuid4().hex[:16]}"
         file_hash = hashlib.sha256(file_bytes).hexdigest()
-        
+
         # Partition directory by patient to prevent cross-contamination and ensure isolated traversal
-        patient_storage_dir = settings.STORAGE_DIR / patient_id
+        base_storage = Path(settings.STORAGE_DIR).resolve()
+        patient_storage_dir = (base_storage / safe_patient_dir).resolve()
+        if base_storage not in patient_storage_dir.parents and patient_storage_dir != base_storage:
+            raise HTTPException(status_code=403, detail="Invalid patient storage target.")
         patient_storage_dir.mkdir(parents=True, exist_ok=True)
-        
+
         ext = Path(sanitized_name).suffix.lower()
         storage_filename = f"{doc_id}{ext}"
-        target_path = patient_storage_dir / storage_filename
-        
+        target_path = (patient_storage_dir / storage_filename).resolve()
+
         with open(target_path, "wb") as f:
             f.write(file_bytes)
-            
+            f.flush()
+            os.fsync(f.fileno())
+
+        if not target_path.is_file() or target_path.stat().st_size != len(file_bytes):
+            raise HTTPException(status_code=500, detail="Failed to persist uploaded document to disk storage.")
+
         return doc_id, str(target_path), mime_type, file_hash
 
     @classmethod
     def read_document_bytes(cls, storage_path: str, patient_id: str) -> bytes:
         """Securely read document verifying patient boundary."""
-        path = Path(storage_path).resolve()
-        
-        # Prevent path traversal outside storage directory
-        base_storage = settings.STORAGE_DIR.resolve()
-        if base_storage not in path.parents:
+        raw = (storage_path or "").strip()
+        if not raw or ".." in Path(raw).parts:
             raise HTTPException(status_code=403, detail="Access denied: invalid storage path.")
-            
-        # Verify patient ownership isolation in directory hierarchy
-        if path.parent.name != patient_id:
-            raise HTTPException(status_code=403, detail="Access denied: patient boundary violation.")
-            
-        if not path.exists():
+
+        resolved = cls.resolve_existing_file(raw, patient_id=patient_id)
+        if not resolved:
+            path = Path(raw).resolve()
+            if not any(root in path.parents for root in cls.get_allowed_roots()):
+                raise HTTPException(status_code=403, detail="Access denied: invalid storage path.")
             raise HTTPException(status_code=404, detail="Requested medical document file not found.")
-            
-        with open(path, "rb") as f:
+
+        expected_folder = cls.sanitize_patient_folder(patient_id)
+        if resolved.parent.name != expected_folder:
+            raise HTTPException(status_code=403, detail="Access denied: patient boundary violation.")
+
+        with open(resolved, "rb") as f:
             return f.read()
 
     @classmethod
@@ -170,12 +246,12 @@ class StorageService:
         }
 
     @classmethod
-    def delete_file(cls, storage_path: str) -> bool:
-        """Convenience delete method safely deleting path if it exists."""
+    def delete_file(cls, storage_path: str, patient_id: Optional[str] = None) -> bool:
+        """Convenience delete method safely deleting authorized file path if it exists."""
         try:
-            p = Path(storage_path).resolve()
-            if p.exists() and settings.STORAGE_DIR.resolve() in p.parents:
-                p.unlink()
+            target = cls.resolve_existing_file(storage_path, patient_id=patient_id)
+            if target and target.exists() and target.is_file():
+                target.unlink()
                 return True
         except Exception:
             pass
@@ -183,12 +259,12 @@ class StorageService:
 
     @classmethod
     def delete_document_file(cls, storage_path: str, patient_id: str) -> bool:
-        """Securely remove document from private disk storage."""
+        """Securely remove document from private disk storage with strict patient boundary check."""
         try:
-            path = Path(storage_path).resolve()
-            base_storage = settings.STORAGE_DIR.resolve()
-            if base_storage in path.parents and path.parent.name == patient_id and path.exists():
-                path.unlink()
+            target = cls.resolve_existing_file(storage_path, patient_id=patient_id)
+            expected_folder = cls.sanitize_patient_folder(patient_id)
+            if target and target.parent.name == expected_folder and target.exists():
+                target.unlink()
                 return True
         except Exception:
             pass

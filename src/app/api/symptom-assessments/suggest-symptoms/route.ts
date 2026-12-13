@@ -1,67 +1,68 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
-import { requireAuth } from "@/lib/server-auth";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
+import {
+  backendErrorResponse,
+  fetchBackendWithRetry,
+  forwardJsonResponse,
+  getBackendApiUrl,
+  isLocalPythonBridgeAllowed
+} from "@/lib/backendUrl";
+
+export const dynamic = "force-dynamic";
 
 export async function POST(request: NextRequest) {
   const { user, error } = await requireAuth(request);
   if (error) return error;
 
+  let body: any;
   try {
-    const body = await request.json();
-    const description = body.description || body.health_concern || "";
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+  }
 
-    if (!description.trim()) {
-      return NextResponse.json(
-        { error: "Description is required to suggest symptoms." },
-        { status: 400 }
-      );
-    }
-
-    const payload = {
-      description: description.trim(),
-      patient_context: body.patient_context || null
-    };
-
-    const backendUrl = getBackendApiUrl();
-
-    // 1. Try FastAPI backend over HTTP
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
-      const apiRes = await fetch(`${backendUrl}/symptom-assessments/suggest-symptoms`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: request.headers.get("authorization") || ""
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      });
-      clearTimeout(timeoutId);
-
-      if (apiRes.ok) {
-        const data = await apiRes.json();
-        return NextResponse.json(data);
-      }
-    } catch (netErr: any) {
-      console.warn("[SuggestSymptoms] FastAPI unreachable, falling back to local dbBridge:", netErr.message);
-    }
-
-    // 2. Local fallback
-    const res = callDbBridge("suggest_symptoms", [], payload);
-    if (!res || res.error) {
-      return NextResponse.json(
-        { error: res?.error || "Failed to generate symptom suggestions." },
-        { status: 500 }
-      );
-    }
-
-    return NextResponse.json(res);
-  } catch (err: any) {
+  const description = body.description || body.health_concern || "";
+  if (!description.trim()) {
     return NextResponse.json(
-      { error: err.message || "Internal server error generating symptom suggestions." },
+      { error: "Description is required to suggest symptoms." },
+      { status: 400 }
+    );
+  }
+
+  const payload = {
+    description: description.trim(),
+    patient_context: body.patient_context || null
+  };
+
+  const backendUrl = getBackendApiUrl();
+  const authHeader = getBackendAuthorizationHeader(request, user);
+
+  try {
+    const apiRes = await fetchBackendWithRetry(`${backendUrl}/symptom-assessments/suggest-symptoms`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(authHeader ? { Authorization: authHeader } : {})
+      },
+      body: JSON.stringify(payload),
+      timeoutMs: 12000
+    });
+    if (apiRes.ok || !isLocalPythonBridgeAllowed(backendUrl) || apiRes.status < 500) {
+      return await forwardJsonResponse(apiRes, "Failed to generate symptom suggestions.");
+    }
+  } catch (netErr: unknown) {
+    if (!isLocalPythonBridgeAllowed(backendUrl)) {
+      return backendErrorResponse(netErr, "Symptom suggestion service");
+    }
+  }
+
+  const res = callDbBridge("suggest_symptoms", [], payload);
+  if (!res || res.error) {
+    return NextResponse.json(
+      { error: res?.error || "Failed to generate symptom suggestions." },
       { status: 500 }
     );
   }
+  return NextResponse.json(res);
 }

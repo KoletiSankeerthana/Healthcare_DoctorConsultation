@@ -1,8 +1,13 @@
 import path from "path";
 import { spawnSync } from "child_process";
 import { getPythonBinary } from "./pythonBridge";
+import { isLocalPythonBridgeAllowed } from "./backendUrl";
 
 export function callDbBridge<T = any>(action: string, args: string[] = [], stdinPayload?: any): T | null {
+  if (!isLocalPythonBridgeAllowed()) {
+    console.warn(`[dbBridge] Refusing local Python subprocess (${action}) in serverless/remote backend mode.`);
+    return null;
+  }
   try {
     const pythonBin = getPythonBinary();
     const scriptPath = path.join(process.cwd(), "backend", "app", "services", "db_bridge.py");

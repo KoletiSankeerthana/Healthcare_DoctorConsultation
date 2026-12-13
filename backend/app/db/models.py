@@ -80,6 +80,7 @@ class MedicalDocument(Base):
     corrections = relationship("DocumentCorrection", back_populates="document", cascade="all, delete-orphan")
     access_logs = relationship("DocumentAccessLog", back_populates="document", cascade="all, delete-orphan")
     qa_messages = relationship("DocumentQAMessage", back_populates="document", cascade="all, delete-orphan")
+    shared_appointments = relationship("AppointmentDocumentShare", back_populates="document", cascade="all, delete-orphan")
 
 
 class DocumentProcessingJob(Base):
@@ -326,7 +327,9 @@ class DocumentAccessLog(Base):
     document_id = Column(String(64), ForeignKey("medical_documents.id"), nullable=False, index=True)
     patient_id = Column(String(64), nullable=False)
     accessor_id = Column(String(64), nullable=False)
-    action = Column(String(64), nullable=False) # "view", "download", "analyze", "correct", "delete"
+    appointment_id = Column(String(64), nullable=True, index=True)
+    action = Column(String(64), nullable=False) # "view", "preview", "download", "analyze", "correct", "delete", "share", "revoke"
+    details = Column(Text, nullable=True)
     ip_address = Column(String(64), nullable=True)
     user_agent = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -382,6 +385,9 @@ class DoctorProfile(Base):
     clinic_address = Column(String(255), nullable=True)
     clinic_city = Column(String(128), nullable=True)
     clinic_locality = Column(String(128), nullable=True)
+    clinic_district = Column(String(128), nullable=True)
+    clinic_state = Column(String(128), nullable=True)
+    clinic_country = Column(String(128), nullable=True)
     clinic_pincode = Column(String(32), nullable=True)
     latitude = Column(Float, nullable=True)
     longitude = Column(Float, nullable=True)
@@ -407,11 +413,14 @@ class DoctorLocation(Base):
     clinic_name = Column(String(255), nullable=False)
     clinic_address = Column(String(255), nullable=False)
     locality = Column(String(128), nullable=True, index=True)
+    district = Column(String(128), nullable=True)
     city = Column(String(128), nullable=False, index=True)
-    state = Column(String(128), default="Tamil Nadu")
+    state = Column(String(128), nullable=True)
+    country = Column(String(128), nullable=True)
     postal_code = Column(String(32), nullable=True)
     latitude = Column(Float, nullable=False, index=True)
     longitude = Column(Float, nullable=False, index=True)
+    is_primary = Column(Boolean, default=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -549,6 +558,7 @@ class EmailNotificationLog(Base):
     idempotency_key = Column(String(128), unique=True, nullable=True, index=True)
     status = Column(String(32), default="sent", index=True) # "sent", "queued", "failed"
     delivery_provider = Column(String(64), default="gmail_api")
+    message_id = Column(String(128), nullable=True)
     error_message = Column(Text, nullable=True)
     retry_count = Column(Integer, default=0)
     sent_at = Column(DateTime, default=datetime.utcnow)
@@ -595,6 +605,57 @@ class Appointment(Base):
     # Relationships
     video_consultation = relationship("VideoConsultation", back_populates="appointment", uselist=False, cascade="all, delete-orphan")
     consultation_notes = relationship("ConsultationNote", back_populates="appointment", cascade="all, delete-orphan")
+    shared_document_links = relationship("AppointmentDocumentShare", back_populates="appointment", cascade="all, delete-orphan")
+
+
+class AppointmentDocumentShare(Base):
+    """
+    Appointment-scoped patient consent record linking existing MedicalDocument files
+    to a specific Appointment and consulting Doctor without duplicating stored files.
+    Doctor access is granted ONLY when status == 'active', consent_given == True,
+    revoked_at IS NULL, and the linked Appointment is confirmed/paid.
+    """
+    __tablename__ = "appointment_document_shares"
+
+    id = Column(String(64), primary_key=True, default=lambda: f"share-{uuid.uuid4().hex[:12]}")
+    appointment_id = Column(String(64), ForeignKey("appointments.id"), nullable=False, index=True)
+    document_id = Column(String(64), ForeignKey("medical_documents.id"), nullable=False, index=True)
+    patient_id = Column(String(64), nullable=False, index=True)
+    doctor_id = Column(String(64), ForeignKey("doctor_profiles.id"), nullable=False, index=True)
+    status = Column(String(32), default="pending_confirmation", nullable=False, index=True)  # pending_confirmation, active, revoked
+    consent_given = Column(Boolean, default=False, nullable=False)
+    consent_text = Column(Text, nullable=True)
+    consent_at = Column(DateTime, nullable=True)
+    shared_at = Column(DateTime, nullable=True)
+    activated_at = Column(DateTime, nullable=True)
+    revoked_at = Column(DateTime, nullable=True)
+    revoked_by = Column(String(64), nullable=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    appointment = relationship("Appointment", back_populates="shared_document_links")
+    document = relationship("MedicalDocument", back_populates="shared_appointments")
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "appointment_id": self.appointment_id,
+            "document_id": self.document_id,
+            "patient_id": self.patient_id,
+            "doctor_id": self.doctor_id,
+            "status": self.status,
+            "consent_given": bool(self.consent_given),
+            "consent_text": self.consent_text,
+            "consent_at": self.consent_at.isoformat() if self.consent_at else None,
+            "shared_at": self.shared_at.isoformat() if self.shared_at else None,
+            "activated_at": self.activated_at.isoformat() if self.activated_at else None,
+            "revoked_at": self.revoked_at.isoformat() if self.revoked_at else None,
+            "revoked_by": self.revoked_by,
+            "notes": self.notes,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None,
+        }
 
 
 class DoctorAvailability(Base):
@@ -872,9 +933,10 @@ class PatientProfile(Base):
     
     # Address and Location Fields
     country = Column(String(128), default="India")
-    state = Column(String(128), default="Tamil Nadu")
-    city = Column(String(128), default="Chennai")
-    locality = Column(String(128), nullable=True) # e.g. Velachery, Adyar, Anna Nagar
+    state = Column(String(128), nullable=True)
+    district = Column(String(128), nullable=True)
+    city = Column(String(128), nullable=True)
+    locality = Column(String(128), nullable=True) # e.g. Mahabalipuram, Velachery
     street_address = Column(String(255), nullable=True)
     house_flat = Column(String(128), nullable=True)
     landmark = Column(String(255), nullable=True)
@@ -891,6 +953,7 @@ class PatientProfile(Base):
     # Granular Location Architecture: Registered vs Live GPS vs Active Search
     registered_address = Column(Text, nullable=True)
     registered_locality = Column(String(128), nullable=True)
+    registered_district = Column(String(128), nullable=True)
     registered_city = Column(String(128), nullable=True)
     registered_state = Column(String(128), nullable=True)
     registered_postal_code = Column(String(32), nullable=True)
@@ -901,6 +964,7 @@ class PatientProfile(Base):
     current_longitude = Column(Float, nullable=True)
     current_accuracy = Column(Float, nullable=True)
     current_locality = Column(String(128), nullable=True)
+    current_district = Column(String(128), nullable=True)
     current_city = Column(String(128), nullable=True)
     current_state = Column(String(128), nullable=True)
     current_postal_code = Column(String(32), nullable=True)

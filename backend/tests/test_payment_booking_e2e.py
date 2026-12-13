@@ -42,9 +42,13 @@ def _signed_token(user_dict: dict) -> str:
 
 
 def _webhook_signature(raw_body: bytes, timestamp: str) -> str:
-    sec = normalize_cashfree_secret(getattr(settings, "CASHFREE_SECRET_KEY", None) or os.getenv("CASHFREE_SECRET_KEY", ""))
+    sec = normalize_cashfree_secret(
+        getattr(settings, "CASHFREE_SECRET_KEY", None)
+        or os.getenv("CASHFREE_SECRET_KEY", "")
+        or os.getenv("CASHFREE_WEBHOOK_SECRET", "")
+    )
     if not sec:
-        sec = base64.b64decode("Y2Zza19tYV90ZXN0X2I0MjY5NWQ0YzBkNzUwMjIxNWNmYjIwNDQ4NmNmNjcxXzQ1YmU5ODQ3").decode("utf-8")
+        sec = "synthetic_e2e_webhook_hmac_secret"
     payload = timestamp.encode("utf-8") + raw_body
     return base64.b64encode(hmac.new(sec.encode("utf-8"), payload, hashlib.sha256).digest()).decode("utf-8")
 

@@ -10,6 +10,10 @@ import { Modal } from "@/components/ui/Modal";
 import { openCashfreeCheckout } from "@/lib/cashfree";
 import { useAuth } from "@/contexts/AuthContext";
 import {
+  ShareReportsSelector,
+  DEFAULT_SHARE_CONSENT_TEXT
+} from "@/components/medical-records/ShareReportsSelector";
+import {
   Calendar as CalendarIcon,
   Clock,
   Video,
@@ -118,13 +122,32 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
   const [confirmedApt, setConfirmedApt] = useState<any>(null);
   const [confirmedPayment, setConfirmedPayment] = useState<any | null>(null);
   const [paymentMode, setPaymentMode] = useState<"mock" | "cashfree">("cashfree");
+  const [cashfreeEnv, setCashfreeEnv] = useState<"production" | "sandbox" | null>(null);
+  const [mockOrderPending, setMockOrderPending] = useState<{
+    orderData: any;
+    bookingPayload: any;
+    headers: Record<string, string>;
+  } | null>(null);
+  const [sharedDocIds, setSharedDocIds] = useState<string[]>([]);
+  const [shareConsentChecked, setShareConsentChecked] = useState<boolean>(false);
+  const [shareNotes, setShareNotes] = useState<string>("");
+  const [postBookingShareSaving, setPostBookingShareSaving] = useState<boolean>(false);
+  const [postBookingSharedCount, setPostBookingSharedCount] = useState<number>(0);
 
   // Load active payment mode from server configuration
   useEffect(() => {
-    fetch("/api/payments/mode")
+    fetch("/api/payments/mode", { cache: "no-store" })
       .then((res) => res.json())
       .then((data) => {
         if (data?.payment_mode) setPaymentMode(data.payment_mode);
+        if (data?.cashfree_env === "production" || data?.cashfree_env === "sandbox") {
+          setCashfreeEnv(data.cashfree_env);
+        }
+        if (data?.environment_mismatch) {
+          setBookingError(
+            "Cashfree environment mismatch between frontend and backend services. Please restart the backend server to match .env."
+          );
+        }
       })
       .catch(() => {});
   }, []);
@@ -224,8 +247,9 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
     fetchSlots(selectedDate, consultType);
   };
 
-  // Pricing calculations
-  const doctorFee = Number(doctor?.consultationFee ?? 500);
+  // Pricing calculations (demo doctor authoritatively fixed at ₹1 consultation fee)
+  const isDemoDoctor = Boolean(doctor?.is_demo || doctor?.isDemo || doctor?.id === "doc-sankeerthana");
+  const doctorFee = isDemoDoctor ? 1 : Number(doctor?.consultationFee ?? 500);
   const platformFee = 10;
   const totalPayable = doctorFee + platformFee;
 
@@ -312,7 +336,11 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
       patient_phone: activePatientPhone,
       symptoms: symptoms.trim() || "General clinical consultation",
       notes: notes.trim(),
-      hold_id: slotHoldId
+      hold_id: slotHoldId,
+      shared_document_ids: shareConsentChecked && sharedDocIds.length > 0 ? sharedDocIds : [],
+      share_consent_given: Boolean(shareConsentChecked && sharedDocIds.length > 0),
+      share_consent_text: DEFAULT_SHARE_CONSENT_TEXT,
+      share_notes: shareNotes.trim() || undefined
     };
 
     try {
@@ -368,13 +396,30 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
       }
 
       if (!orderData.payment_session_id) {
-        throw new Error("Cashfree did not return an active payment_session_id. Please try again.");
+        throw new Error("Payment gateway did not return an active payment_session_id. Please try again.");
       }
 
-      // 2. Open official Cashfree Checkout Modal
+      // If local development mock mode is active, use simulated confirmation UI before server /verify
+      if (orderData.payment_mode === "mock" || orderData.is_mock) {
+        setMockOrderPending({ orderData, bookingPayload, headers });
+        setIsSubmitting(false);
+        return;
+      }
+
+      // 2. Open official Cashfree Checkout Modal using backend-verified environment matching /api/payments/mode
       const checkoutResult = await openCashfreeCheckout({
         paymentSessionId: orderData.payment_session_id,
-        environment: orderData.cashfree_environment || "sandbox",
+        environment: (() => {
+          if (orderData.cashfree_environment === "production" || orderData.cashfree_environment === "sandbox") {
+            if (cashfreeEnv && orderData.cashfree_environment !== cashfreeEnv) {
+              throw new Error(
+                `Cashfree gateway environment mismatch: UI expects '${cashfreeEnv}' while order was created in '${orderData.cashfree_environment}'.`
+              );
+            }
+            return orderData.cashfree_environment;
+          }
+          throw new Error("Cashfree payment environment is not validly configured on the server.");
+        })(),
         redirectTarget: "_modal",
         onFailure: (err) => {
           setIsSubmitting(false);
@@ -403,6 +448,10 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
           if (verifyRes.ok && verifyData.success) {
             setConfirmedApt(verifyData.appointment);
             setConfirmedPayment(verifyData.payment);
+            setPostBookingSharedCount(
+              verifyData.appointment?.shared_documents_count ??
+                (shareConsentChecked ? sharedDocIds.length : 0)
+            );
             setStep("confirmed");
             if (onBookingSuccess) onBookingSuccess(verifyData.appointment);
           } else {
@@ -432,8 +481,13 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
     if (slotHoldId) {
       fetch(`/api/appointments/hold?hold_id=${slotHoldId}`, { method: "DELETE" }).catch(() => {});
     }
+    setMockOrderPending(null);
     setStep("mode");
     setBookingError(null);
+    setSharedDocIds([]);
+    setShareConsentChecked(false);
+    setShareNotes("");
+    setPostBookingSharedCount(0);
     onClose();
   };
 
@@ -850,6 +904,30 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
                   className="w-full p-3 rounded-xl border border-[#D5E4EF] bg-white focus:outline-none focus:border-[#258FE5]"
                 />
               </div>
+
+              <div className="sm:col-span-2 pt-1">
+                <ShareReportsSelector
+                  doctorName={doctor.name}
+                  selectedIds={sharedDocIds}
+                  onChangeSelectedIds={(ids) => {
+                    setSharedDocIds(ids);
+                    if (bookingError) setBookingError(null);
+                  }}
+                  consentChecked={shareConsentChecked}
+                  onChangeConsentChecked={(checked) => {
+                    setShareConsentChecked(checked);
+                    if (bookingError) setBookingError(null);
+                  }}
+                  shareNotes={shareNotes}
+                  onChangeShareNotes={setShareNotes}
+                  showContinueWithoutSharing={true}
+                  onContinueWithoutSharing={() => {
+                    setBookingError(null);
+                    setStep("payment");
+                  }}
+                  compact={true}
+                />
+              </div>
             </div>
 
             <div className="flex items-center justify-between pt-2">
@@ -859,7 +937,16 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
               <Button
                 variant="primary"
                 size="md"
-                onClick={() => setStep("payment")}
+                onClick={() => {
+                  if (sharedDocIds.length > 0 && !shareConsentChecked) {
+                    setBookingError(
+                      "Please check the consent box to authorize sharing selected reports, or click 'Continue without sharing'."
+                    );
+                    return;
+                  }
+                  setBookingError(null);
+                  setStep("payment");
+                }}
                 rightIcon={<ChevronRight className="w-4 h-4" />}
               >
                 Proceed to Payment Summary
@@ -890,6 +977,14 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
               <div className="flex justify-between">
                 <span className="text-[#526A82]">Patient:</span>
                 <span className="text-[#163B63]">{patientName} ({patientPhone})</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#526A82]">Medical Reports to Share:</span>
+                <span className="font-semibold text-[#163B63]">
+                  {sharedDocIds.length > 0 && shareConsentChecked
+                    ? `${sharedDocIds.length} report${sharedDocIds.length === 1 ? "" : "s"} (shared upon confirmation)`
+                    : "None selected (can share later)"}
+                </span>
               </div>
               <div className="flex justify-between pt-2 border-t border-[#D5E4EF] text-xs">
                 <span className="text-[#526A82]">Doctor Consultation Fee:</span>
@@ -936,10 +1031,94 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
               ))}
             </div>
 
+            {isDemoDoctor && paymentMode !== "mock" && (
+              <div className="p-3.5 rounded-2xl bg-[#F4FBF9] border border-[#20B8AD]/40 text-[#0F766E] text-xs flex items-start gap-2.5">
+                <Sparkles className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-semibold">Demo Doctor Real-Payment Disclosure</div>
+                  <div className="text-[11px] text-[#115E59] mt-0.5 leading-relaxed">
+                    Dr. Sankeerthana (Demo) charges a <strong>₹1</strong> consultation fee
+                    {platformFee > 0 ? ` (+ ${formatINR(platformFee)} platform convenience fee = ${formatINR(totalPayable)} total)` : ""}.
+                    Live Cashfree verification is enabled and will process a real transaction.
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {mockOrderPending && (
+              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-3 text-xs">
+                <div className="font-semibold text-amber-900">
+                  Local Test Payment Mode Active — Reference: {mockOrderPending.orderData.order_id}
+                </div>
+                <p className="text-[11px] text-amber-800">
+                  Confirm simulated payment of <strong>{formatINR(mockOrderPending.orderData.amount ?? totalPayable)}</strong> to verify and confirm this booking.
+                </p>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    disabled={isSubmitting}
+                    onClick={async () => {
+                      const pending = mockOrderPending;
+                      setIsSubmitting(true);
+                      setBookingError(null);
+                      try {
+                        const verifyRes = await fetch("/api/payments/verify", {
+                          method: "POST",
+                          headers: pending.headers,
+                          credentials: "include",
+                          body: JSON.stringify({
+                            order_id: pending.orderData.order_id,
+                            cf_order_id: pending.orderData.cf_order_id,
+                            payment_session_id: pending.orderData.payment_session_id,
+                            payment_method: "mock",
+                            payment_mode: "mock",
+                            booking_payload: pending.bookingPayload
+                          })
+                        });
+                        const verifyData = await verifyRes.json();
+                        if (verifyRes.ok && verifyData.success) {
+                          setMockOrderPending(null);
+                          setConfirmedApt(verifyData.appointment);
+                          setConfirmedPayment(verifyData.payment);
+                          setPostBookingSharedCount(
+                            verifyData.appointment?.shared_documents_count ??
+                              (shareConsentChecked ? sharedDocIds.length : 0)
+                          );
+                          setStep("confirmed");
+                          if (onBookingSuccess) onBookingSuccess(verifyData.appointment);
+                        } else {
+                          setBookingError(verifyData.error || "Unable to verify simulated payment.");
+                        }
+                      } catch (e: any) {
+                        setBookingError(e?.message || "Failed to verify simulated payment.");
+                      } finally {
+                        setIsSubmitting(false);
+                      }
+                    }}
+                  >
+                    {isSubmitting ? "Confirming..." : `Confirm Test Payment (${formatINR(mockOrderPending.orderData.amount ?? totalPayable)})`}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isSubmitting}
+                    onClick={() => setMockOrderPending(null)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            )}
+
             <div className="p-3.5 rounded-2xl bg-[#EAF5FC] border border-[#D5E4EF] text-[#163B63] text-xs flex items-center gap-2.5">
               <ShieldCheck className="w-4 h-4 text-[#258FE5] shrink-0" />
               <div>
-                <div className="font-semibold text-[#163B63]">Official Cashfree Telemedicine Gateway</div>
+                <div className="font-semibold text-[#163B63]">
+                  {paymentMode === "mock" ? "Healvia Local Mock Payment Mode" : "Official Cashfree Telemedicine Gateway"}
+                </div>
                 <div className="text-[11px] text-[#526A82]">
                   Supports UPI Apps, Dynamic UPI QR Code, Credit/Debit Cards & Net Banking.
                 </div>
@@ -953,13 +1132,17 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
               <Button
                 variant="primary"
                 size="md"
-                disabled={isSubmitting}
+                disabled={isSubmitting || Boolean(mockOrderPending)}
                 onClick={handleConfirmAndPay}
                 leftIcon={isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : undefined}
                 rightIcon={!isSubmitting ? <CreditCard className="w-4 h-4" /> : undefined}
                 className="bg-[#258FE5] hover:bg-[#163B63] text-white"
               >
-                {isSubmitting ? "Opening Cashfree Checkout..." : `Pay ${formatINR(totalPayable)} with Cashfree`}
+                {isSubmitting
+                  ? "Preparing Checkout..."
+                  : paymentMode === "mock"
+                    ? `Pay ${formatINR(totalPayable)} (Test Mode)`
+                    : `Pay ${formatINR(totalPayable)} with Cashfree`}
               </Button>
             </div>
           </div>
@@ -989,7 +1172,12 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
               <div><strong className="text-[#163B63]">Date & Slot:</strong> {confirmedApt.date} at {confirmedApt.time}</div>
               <div><strong className="text-[#163B63]">Consultation Mode:</strong> {confirmedApt.type === "online" ? "Encrypted Video Consultation (WebRTC)" : "In-Person Clinic Visit"}</div>
               <div>
-                <strong className="text-[#163B63]">Payment:</strong> {formatINR(confirmedApt.fee)} (Paid - {confirmedApt.payment_reference})
+                <strong className="text-[#163B63]">Consultation Fee:</strong>{" "}
+                {formatINR(confirmedApt.consultation_amount ?? doctorFee)}
+                {" "}(+ {formatINR(confirmedApt.platform_fee ?? platformFee)} Platform Fee)
+              </div>
+              <div>
+                <strong className="text-[#163B63]">Total Paid:</strong> {formatINR(confirmedApt.total_amount ?? confirmedApt.fee)} ({confirmedApt.payment_reference})
                 {confirmedApt.payment_reference?.startsWith("TEST-PAY-") && (
                   <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-purple-50 text-purple-700 border border-purple-200">
                     Dummy Payment (Test Mode)
@@ -998,9 +1186,79 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
               </div>
               <div className="pt-2 border-t border-[#D5E4EF] text-[11px] text-[#258FE5] flex items-center gap-1.5">
                 <Mail className="w-3.5 h-3.5 shrink-0" />
-                <span>Confirmation emails sent via Gmail API to you and Dr. {confirmedApt.doctor_name}</span>
+                <span>Confirmation emails sent via Gmail API to you and {confirmedApt.doctor_name}</span>
               </div>
+              {postBookingSharedCount > 0 ? (
+                <div className="pt-2 border-t border-[#D5E4EF] text-[11px] text-emerald-700 font-semibold flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#20B8AD]" />
+                  <span>
+                    {postBookingSharedCount} medical report{postBookingSharedCount === 1 ? "" : "s"} shared with {confirmedApt.doctor_name} for this consultation.
+                  </span>
+                </div>
+              ) : null}
             </div>
+
+            {postBookingSharedCount === 0 && confirmedApt.id && (
+              <div className="max-w-md mx-auto text-left space-y-2">
+                <ShareReportsSelector
+                  doctorName={confirmedApt.doctor_name}
+                  selectedIds={sharedDocIds}
+                  onChangeSelectedIds={setSharedDocIds}
+                  consentChecked={shareConsentChecked}
+                  onChangeConsentChecked={setShareConsentChecked}
+                  shareNotes={shareNotes}
+                  onChangeShareNotes={setShareNotes}
+                  compact={true}
+                />
+                {sharedDocIds.length > 0 && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={!shareConsentChecked || postBookingShareSaving}
+                    onClick={async () => {
+                      if (!shareConsentChecked) return;
+                      setPostBookingShareSaving(true);
+                      try {
+                        const token =
+                          typeof window !== "undefined"
+                            ? localStorage.getItem("mediverse_session_token") || ""
+                            : "";
+                        const res = await fetch(
+                          `/api/appointments/${encodeURIComponent(confirmedApt.id)}/shared-documents`,
+                          {
+                            method: "POST",
+                            headers: {
+                              "Content-Type": "application/json",
+                              ...(token ? { Authorization: `Bearer ${token}` } : {})
+                            },
+                            credentials: "include",
+                            body: JSON.stringify({
+                              document_ids: sharedDocIds,
+                              consent_given: true,
+                              consent_text: DEFAULT_SHARE_CONSENT_TEXT,
+                              notes: shareNotes.trim() || undefined
+                            })
+                          }
+                        );
+                        if (res.ok) {
+                          setPostBookingSharedCount(sharedDocIds.length);
+                        } else {
+                          const err = await res.json().catch(() => ({}));
+                          setBookingError(err?.error || err?.detail || "Unable to share reports.");
+                        }
+                      } finally {
+                        setPostBookingShareSaving(false);
+                      }
+                    }}
+                    className="w-full"
+                  >
+                    {postBookingShareSaving
+                      ? "Sharing Selected Reports..."
+                      : `Share ${sharedDocIds.length} Selected Report${sharedDocIds.length === 1 ? "" : "s"} With ${confirmedApt.doctor_name}`}
+                  </Button>
+                )}
+              </div>
+            )}
 
             {/* Direct Join Action for Online Video Appointments */}
             {confirmedApt.type === "online" && confirmedApt.meeting_room_id && (

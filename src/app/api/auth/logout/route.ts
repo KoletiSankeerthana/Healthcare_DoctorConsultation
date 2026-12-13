@@ -1,29 +1,35 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { invalidateSession } from "@/lib/server-auth";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { getBackendApiUrl, isLocalPythonBridgeAllowed } from "@/lib/backendUrl";
 
 export async function POST(request: NextRequest) {
   try {
-    const sessionToken = request.cookies.get("mediverse_session")?.value;
+    let sessionToken = request.cookies.get("mediverse_session")?.value;
+    if (!sessionToken) {
+      const authHeader = request.headers.get("authorization");
+      if (authHeader && authHeader.startsWith("Bearer ")) {
+        sessionToken = authHeader.substring(7).trim();
+      }
+    }
 
     if (sessionToken) {
       invalidateSession(sessionToken);
 
-      // 1. Try FastAPI backend over HTTP
+      const backendUrl = getBackendApiUrl();
       try {
-        const backendUrl = getBackendApiUrl();
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4000);
+        const timeoutId = setTimeout(() => controller.abort(), 5000);
         await fetch(`${backendUrl}/auth/logout?token=${encodeURIComponent(sessionToken)}`, {
           method: "POST",
           headers: { Authorization: `Bearer ${sessionToken}` },
           signal: controller.signal
         });
         clearTimeout(timeoutId);
-      } catch (_) {
-        // Fallback to local dbBridge
-        callDbBridge("auth_logout", [sessionToken]);
+      } catch {
+        if (isLocalPythonBridgeAllowed(backendUrl)) {
+          callDbBridge("auth_logout", [sessionToken]);
+        }
       }
     }
 

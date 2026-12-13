@@ -52,6 +52,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
+import { getClientAuthHeaders } from "@/lib/utils";
 
 interface LabResult {
   id: string;
@@ -415,7 +416,11 @@ export default function DocumentDetailPage() {
 
     const checkStatus = async () => {
       try {
-        const res = await fetch(`/api/medical-documents/${id}/status`);
+        const res = await fetch(`/api/medical-documents/${id}/status`, {
+          headers: getClientAuthHeaders(),
+          credentials: "include",
+          cache: "no-store"
+        });
         if (res.ok) {
           const data = await res.json();
           setProcessingStatus(data);
@@ -450,7 +455,11 @@ export default function DocumentDetailPage() {
   const loadDocumentDetails = async () => {
     try {
       setLoading(true);
-      const res = await fetch(`/api/medical-documents/${id}`);
+      const res = await fetch(`/api/medical-documents/${id}`, {
+        headers: getClientAuthHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         setDocument(data);
@@ -464,7 +473,11 @@ export default function DocumentDetailPage() {
 
   const loadPagesData = async () => {
     try {
-      const res = await fetch(`/api/medical-documents/${id}/pages`);
+      const res = await fetch(`/api/medical-documents/${id}/pages`, {
+        headers: getClientAuthHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         setPages(data);
@@ -476,7 +489,11 @@ export default function DocumentDetailPage() {
 
   const loadRecommendedDoctors = async () => {
     try {
-      const res = await fetch(`/api/medical-documents/${id}/recommended-doctors`);
+      const res = await fetch(`/api/medical-documents/${id}/recommended-doctors`, {
+        headers: getClientAuthHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         setDoctorRecommendation(data);
@@ -490,7 +507,11 @@ export default function DocumentDetailPage() {
     try {
       setLoadingAnalysis(true);
       setAnalysisError(null);
-      const res = await fetch(`/api/medical-documents/${id}/analysis?language=${lang}`);
+      const res = await fetch(`/api/medical-documents/${id}/analysis?language=${lang}`, {
+        headers: getClientAuthHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         setAnalysisData(data);
@@ -511,7 +532,11 @@ export default function DocumentDetailPage() {
     try {
       setIsReanalyzing(true);
       setAnalysisError(null);
-      const res = await fetch(`/api/medical-documents/${id}/analyze`, { method: "POST" });
+      const res = await fetch(`/api/medical-documents/${id}/analyze`, {
+        method: "POST",
+        headers: getClientAuthHeaders(),
+        credentials: "include"
+      });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err?.error || "Failed to re-run analysis.");
@@ -546,7 +571,8 @@ export default function DocumentDetailPage() {
       setIsSubmittingCorrection(true);
       const res = await fetch(`/api/medical-documents/${document.id}/corrections`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        credentials: "include",
         body: JSON.stringify({
           field_type: "lab_result",
           target_id: editingLab.id,
@@ -619,7 +645,11 @@ export default function DocumentDetailPage() {
     }
 
     try {
-      const res = await fetch(`/api/medical-documents/${id}/qa/sessions`);
+      const res = await fetch(`/api/medical-documents/${id}/qa/sessions`, {
+        headers: getClientAuthHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data) && data.length > 0) {
@@ -651,7 +681,8 @@ export default function DocumentDetailPage() {
     try {
       const res = await fetch(`/api/medical-documents/${id}/qa/sessions`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        credentials: "include",
         body: JSON.stringify({
           session_id: activeChatSessionId || undefined,
           title: autoTitle,
@@ -755,7 +786,8 @@ export default function DocumentDetailPage() {
 
       const res = await fetch(`/api/medical-documents/${id}/qa`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        credentials: "include",
         body: JSON.stringify({
           question: q,
           conversation_history: historyPayload

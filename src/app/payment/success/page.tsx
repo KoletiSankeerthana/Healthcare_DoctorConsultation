@@ -6,6 +6,10 @@ import { useSearchParams } from "next/navigation";
 import { BRAND } from "@/lib/brand";
 import { formatINR } from "@/lib/utils";
 import {
+  ShareReportsSelector,
+  DEFAULT_SHARE_CONSENT_TEXT
+} from "@/components/medical-records/ShareReportsSelector";
+import {
   CheckCircle2,
   Calendar,
   Clock,
@@ -32,6 +36,12 @@ function PaymentSuccessContent() {
   const [reconciling, setReconciling] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [sharedDocIds, setSharedDocIds] = useState<string[]>([]);
+  const [shareConsentChecked, setShareConsentChecked] = useState(false);
+  const [shareNotes, setShareNotes] = useState("");
+  const [alreadySharedCount, setAlreadySharedCount] = useState<number>(0);
+  const [sharingPostPay, setSharingPostPay] = useState(false);
+  const [sharePostError, setSharePostError] = useState<string | null>(null);
 
   const loadAndVerifyStatus = async () => {
     const targetId = paymentId || orderId;
@@ -290,7 +300,89 @@ function PaymentSuccessContent() {
                 <span className="text-[#163B63] font-semibold">{apt.doctor_name} ({apt.date} • {apt.time})</span>
               </div>
             )}
+            {apt && (apt.shared_documents_count > 0 || alreadySharedCount > 0) && (
+              <div className="py-2.5 flex justify-between items-center">
+                <span className="text-[#64748B]">Shared Medical Reports:</span>
+                <span className="text-[#20B8AD] font-semibold">
+                  {Math.max(apt.shared_documents_count || 0, alreadySharedCount)} report(s) shared with {apt.doctor_name}
+                </span>
+              </div>
+            )}
           </div>
+
+          {/* Optional post-confirmation medical report sharing */}
+          {apt?.id && (apt.shared_documents_count || 0) === 0 && alreadySharedCount === 0 && (
+            <div className="text-left space-y-2.5 pt-1">
+              <ShareReportsSelector
+                doctorName={apt.doctor_name}
+                selectedIds={sharedDocIds}
+                onChangeSelectedIds={(ids) => {
+                  setSharedDocIds(ids);
+                  setSharePostError(null);
+                }}
+                consentChecked={shareConsentChecked}
+                onChangeConsentChecked={setShareConsentChecked}
+                shareNotes={shareNotes}
+                onChangeShareNotes={setShareNotes}
+                compact={true}
+              />
+              {sharePostError && (
+                <p className="text-[11px] text-rose-600">{sharePostError}</p>
+              )}
+              {sharedDocIds.length > 0 && (
+                <button
+                  type="button"
+                  disabled={!shareConsentChecked || sharingPostPay}
+                  onClick={async () => {
+                    if (!shareConsentChecked) {
+                      setSharePostError("Please confirm the sharing authorization checkbox first.");
+                      return;
+                    }
+                    setSharingPostPay(true);
+                    setSharePostError(null);
+                    try {
+                      const token =
+                        typeof window !== "undefined"
+                          ? localStorage.getItem("mediverse_session_token") || ""
+                          : "";
+                      const res = await fetch(
+                        `/api/appointments/${encodeURIComponent(apt.id)}/shared-documents`,
+                        {
+                          method: "POST",
+                          headers: {
+                            "Content-Type": "application/json",
+                            ...(token ? { Authorization: `Bearer ${token}` } : {})
+                          },
+                          credentials: "include",
+                          body: JSON.stringify({
+                            document_ids: sharedDocIds,
+                            consent_given: true,
+                            consent_text: DEFAULT_SHARE_CONSENT_TEXT,
+                            notes: shareNotes.trim() || undefined
+                          })
+                        }
+                      );
+                      const json = await res.json().catch(() => ({}));
+                      if (res.ok) {
+                        setAlreadySharedCount(sharedDocIds.length);
+                      } else {
+                        setSharePostError(json?.error || json?.detail || "Unable to share selected reports.");
+                      }
+                    } catch (e: any) {
+                      setSharePostError(e?.message || "Network error while sharing reports.");
+                    } finally {
+                      setSharingPostPay(false);
+                    }
+                  }}
+                  className="w-full py-2.5 rounded-2xl bg-[#20B8AD] hover:bg-[#19998f] disabled:opacity-50 text-white font-semibold text-xs transition-all"
+                >
+                  {sharingPostPay
+                    ? "Sharing Reports..."
+                    : `Share ${sharedDocIds.length} Selected Report${sharedDocIds.length === 1 ? "" : "s"} With ${apt.doctor_name}`}
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Action CTAs */}
           <div className="space-y-2.5 pt-2">

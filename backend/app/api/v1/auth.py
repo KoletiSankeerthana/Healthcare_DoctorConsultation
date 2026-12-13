@@ -118,7 +118,10 @@ def api_login(payload: LoginRequest):
             )
         return res
     except ValueError as ve:
-        raise HTTPException(status_code=401, detail=str(ve))
+        msg = str(ve)
+        if "deactivated" in msg.lower():
+            raise HTTPException(status_code=403, detail=msg)
+        raise HTTPException(status_code=401, detail=msg)
     except HTTPException:
         raise
     except Exception as e:
@@ -183,12 +186,28 @@ def api_reset_password(payload: ResetPasswordRequest):
     return res
 
 
+try:
+    from backend.app.dependencies.auth import get_current_user
+except ImportError:
+    from app.dependencies.auth import get_current_user
+
 @router.post("/change-password")
-def api_change_password(payload: ChangePasswordRequest):
-    """Updates password for authenticated user verifying current password."""
-    ident = payload.user_id or payload.identifier
-    if not ident:
-        raise HTTPException(status_code=400, detail="User identifier is required.")
+def api_change_password(
+    payload: ChangePasswordRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user)
+):
+    """Updates password for the authenticated user after verifying current password."""
+    role = (current_user.get("role") or "").lower()
+    target_ident = (payload.user_id or payload.identifier or "").strip()
+    caller_idents = {
+        (current_user.get("id") or "").strip(),
+        (current_user.get("email") or "").strip().lower(),
+        (current_user.get("phone") or "").strip(),
+    }
+    if target_ident and role != "admin" and target_ident.lower() not in caller_idents and target_ident not in caller_idents:
+        raise HTTPException(status_code=403, detail="Forbidden: You can only change your own password.")
+
+    ident = target_ident if (target_ident and role == "admin") else current_user["id"]
     res = change_user_password(
         identifier=ident,
         current_password=payload.current_password,

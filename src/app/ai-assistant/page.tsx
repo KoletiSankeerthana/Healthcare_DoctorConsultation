@@ -35,6 +35,14 @@ import {
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { AuthGateModal } from "@/components/auth/AuthGateModal";
+import { LocationSelectorModal } from "@/components/location/LocationSelectorModal";
+import {
+  PatientLocationState,
+  detectBrowserGPS,
+  reverseGeocodeCoords,
+  fetchSavedPatientLocation,
+  persistPatientLocation
+} from "@/lib/locationClient";
 import { useAuthUser } from "@/hooks/useAuthUser";
 
 interface DoctorRecommendation {
@@ -125,11 +133,13 @@ function AIAssistantContent() {
   const [progression, setProgression] = useState<"improving" | "worsening" | "unchanged">("unchanged");
   const [startedAt, setStartedAt] = useState("Gradual onset");
 
-  // Geolocation & Locality State
-  const [patientCity, setPatientCity] = useState("Chennai");
-  const [patientLocality, setPatientLocality] = useState("Velachery");
-  const [patientLatitude, setPatientLatitude] = useState<number>(12.9815);
-  const [patientLongitude, setPatientLongitude] = useState<number>(80.2180);
+  // Geolocation & Locality State (strictly dynamic - never defaults silently to Chennai/Velachery)
+  const [patientCity, setPatientCity] = useState("");
+  const [patientLocality, setPatientLocality] = useState("");
+  const [patientLatitude, setPatientLatitude] = useState<number | null>(null);
+  const [patientLongitude, setPatientLongitude] = useState<number | null>(null);
+  const [savedLocationState, setSavedLocationState] = useState<PatientLocationState | null>(null);
+  const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
   const [gpsDetecting, setGpsDetecting] = useState(false);
   const [gpsStatusMessage, setGpsStatusMessage] = useState<string | null>(null);
 
@@ -150,8 +160,8 @@ function AIAssistantContent() {
     name: "",
     age: "",
     gender: "",
-    locality: "Velachery",
-    city: "Chennai",
+    locality: "",
+    city: "",
     allergies: [],
     conditions: [],
     medications: []
@@ -287,25 +297,46 @@ function AIAssistantContent() {
 
   const fetchProfileContext = async () => {
     try {
-      const res = await fetch("/api/patient/profile");
+      const [res, savedLoc] = await Promise.all([
+        fetch("/api/patient/profile", { cache: "no-store" }),
+        fetchSavedPatientLocation().catch(() => null)
+      ]);
       if (res.ok) {
         const data = await res.json();
         setPatientProfile({
           id: data.id,
           name: data.full_name || "Patient User",
-          age: data.age_formatted || "36 Years",
-          gender: data.gender || "Male",
-          locality: data.locality || "Velachery",
-          city: data.city || "Chennai",
-          allergies: data.allergies || ["Penicillin"],
+          age: data.age_formatted || "",
+          gender: data.gender || "",
+          locality: savedLoc?.locality || data.locality || "",
+          city: savedLoc?.city || data.city || "",
+          allergies: data.allergies || [],
           conditions: data.medical_history || [],
           medications: data.current_medications || []
         });
-        if (data.city) setPatientCity(data.city);
-        if (data.locality) setPatientLocality(data.locality);
-        if (data.home_latitude && data.home_longitude) {
-          setPatientLatitude(data.home_latitude);
-          setPatientLongitude(data.home_longitude);
+        const resolvedCity = savedLoc?.city || data.city || "";
+        const resolvedLocality = savedLoc?.locality || data.locality || "";
+        if (resolvedCity) setPatientCity(resolvedCity);
+        if (resolvedLocality) setPatientLocality(resolvedLocality);
+
+        if (savedLoc) {
+          setSavedLocationState(savedLoc);
+          setPatientLatitude(savedLoc.latitude);
+          setPatientLongitude(savedLoc.longitude);
+        } else if (data.home_latitude != null && data.home_longitude != null) {
+          setPatientLatitude(Number(data.home_latitude));
+          setPatientLongitude(Number(data.home_longitude));
+          setSavedLocationState({
+            latitude: Number(data.home_latitude),
+            longitude: Number(data.home_longitude),
+            address: data.address || "",
+            locality: data.locality || "",
+            city: data.city || "",
+            district: data.district || "",
+            state: data.state || "",
+            postal_code: data.postal_code || "",
+            location_source: data.location_source || "REGISTERED_ADDRESS"
+          });
         }
       }
     } catch (e) {
@@ -328,35 +359,65 @@ function AIAssistantContent() {
     }
   };
 
-  // Browser Geolocation Detection
-  const handleDetectGPS = () => {
-    if (!navigator.geolocation) {
-      alert("Geolocation is not supported by your browser.");
-      return;
+  const applyConfirmedLocation = async (loc: PatientLocationState) => {
+    let resolved = loc;
+    if (isAuthenticated) {
+      try {
+        resolved = await persistPatientLocation(loc);
+      } catch (err) {
+        console.warn("Could not persist patient location:", err);
+      }
     }
+    setSavedLocationState(resolved);
+    setPatientLatitude(resolved.latitude);
+    setPatientLongitude(resolved.longitude);
+    setPatientLocality(resolved.locality || resolved.area || "");
+    setPatientCity(resolved.city || resolved.district || "");
+    setGpsStatusMessage(
+      `Location set: ${[resolved.locality || resolved.area, resolved.city, resolved.state].filter(Boolean).join(", ") || "Saved"} (${resolved.latitude.toFixed(4)}, ${resolved.longitude.toFixed(4)})`
+    );
+    if (guidedStep === 4 || guidedStep === 5 || activeAssessment) {
+      fetchNearbyDoctors(resolved.latitude, resolved.longitude, activeAssessment?.recommended_specialties || []);
+    }
+  };
+
+  // Browser Geolocation Detection with reverse geocoding
+  const handleDetectGPS = async () => {
     setGpsDetecting(true);
     setGpsStatusMessage(null);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const lat = pos.coords.latitude;
-        const lng = pos.coords.longitude;
-        setPatientLatitude(lat);
-        setPatientLongitude(lng);
-        setGpsDetecting(false);
-        setGpsStatusMessage(`GPS Coordinates Detected: ${lat.toFixed(4)}, ${lng.toFixed(4)}`);
-        // Refresh nearby doctors if in Step 5
-        if (guidedStep === 5) {
-          fetchNearbyDoctors(lat, lng, activeAssessment?.recommended_specialties || []);
-        }
-      },
-      () => {
-        setGpsDetecting(false);
-        setPatientLatitude(12.9815);
-        setPatientLongitude(80.2180);
-        setGpsStatusMessage("Using locality default: Velachery, Chennai (12.9815, 80.2180)");
-      },
-      { timeout: 10000, enableHighAccuracy: true }
-    );
+    try {
+      const gps = await detectBrowserGPS();
+      let loc: PatientLocationState;
+      try {
+        const reversed = await reverseGeocodeCoords(gps.latitude, gps.longitude);
+        loc = {
+          ...reversed,
+          location_source: "GPS",
+          accuracy: gps.accuracy,
+          detected_at: gps.timestamp
+        };
+      } catch {
+        loc = {
+          latitude: gps.latitude,
+          longitude: gps.longitude,
+          address: `GPS (${gps.latitude.toFixed(4)}, ${gps.longitude.toFixed(4)})`,
+          locality: "",
+          city: "",
+          district: "",
+          state: "",
+          postal_code: "",
+          location_source: "GPS",
+          accuracy: gps.accuracy,
+          detected_at: gps.timestamp
+        };
+      }
+      await applyConfirmedLocation(loc);
+    } catch (err: any) {
+      setGpsStatusMessage(err?.message || "Unable to detect live GPS location. Please set your location manually.");
+      setIsLocationModalOpen(true);
+    } finally {
+      setGpsDetecting(false);
+    }
   };
 
   // Generate Dynamic Symptoms from User's Natural Language Description
@@ -567,7 +628,14 @@ function AIAssistantContent() {
   };
 
   // Fetch Nearby Doctors via Haversine Geospatial API
-  const fetchNearbyDoctors = async (lat: number, lng: number, specialties: string[] = []) => {
+  const fetchNearbyDoctors = async (lat: number | null, lng: number | null, specialties: string[] = []) => {
+    if (lat == null || lng == null || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      setNearbyDoctors([]);
+      setRadiusUsed(5.0);
+      setIsRadiusExpanded(false);
+      setExpansionMessage("Set your current location or manual address to discover specialists near you.");
+      return;
+    }
     setIsLoadingDoctors(true);
     try {
       const res = await fetch("/api/doctors/nearby", {
@@ -577,8 +645,7 @@ function AIAssistantContent() {
           latitude: lat,
           longitude: lng,
           specialties,
-          radius_km: 5.0,
-          city: patientCity
+          radius_km: 5.0
         })
       });
 
@@ -594,15 +661,6 @@ function AIAssistantContent() {
     } finally {
       setIsLoadingDoctors(false);
     }
-  };
-
-  // Switch locality preset for testing/demonstration
-  const handleSelectLocalityPreset = (localityName: string, lat: number, lng: number) => {
-    setPatientLocality(localityName);
-    setPatientLatitude(lat);
-    setPatientLongitude(lng);
-    setGpsStatusMessage(`Selected Locality: ${localityName} (${lat.toFixed(4)}, ${lng.toFixed(4)})`);
-    fetchNearbyDoctors(lat, lng, activeAssessment?.recommended_specialties || []);
   };
 
   // Follow-up chat question within assessment (ISOLATED CONTAINER SCROLL)
@@ -981,7 +1039,7 @@ function AIAssistantContent() {
                         <span>Clinical Profile: <strong>{patientProfile.name}</strong> ({patientProfile.age}, {patientProfile.gender})</span>
                       </div>
                       <div className="text-[#258FE5]/70 text-[11px]">
-                        Location: <strong>{patientLocality}, {patientCity}</strong> • Allergies: {patientProfile.allergies.join(", ") || "None reported"}
+                        Location: <strong>{[patientLocality, patientCity].filter(Boolean).join(", ") || "Not set yet"}</strong> • Allergies: {patientProfile.allergies.join(", ") || "None reported"}
                       </div>
                     </div>
 
@@ -1122,22 +1180,36 @@ function AIAssistantContent() {
                 </div>
 
                 {/* Locality & Geospatial Discovery Settings */}
-                <div className="p-4 rounded-2xl bg-[#F5F9FC] border border-[#20B8AD]/30 space-y-2">
+                <div className="p-4 rounded-2xl bg-[#F5F9FC] border border-[#20B8AD]/30 space-y-2.5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-semibold text-[#163B63]">
                       <MapPin className="w-4 h-4 text-[#258FE5]" />
-                      <span>Doctor Discovery Location: <strong>{patientLocality}, {patientCity}</strong></span>
+                      <span>
+                        Doctor Discovery Location:{" "}
+                        <strong>
+                          {[patientLocality, patientCity].filter(Boolean).join(", ") || "Not configured yet"}
+                        </strong>
+                      </span>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleDetectGPS}
-                      disabled={gpsDetecting}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#258FE5] text-white text-[11px] font-semibold hover:bg-[#163B63] transition-colors"
-                    >
-                      <Crosshair className={`w-3.5 h-3.5 ${gpsDetecting ? "animate-spin" : ""}`} />
-                      {gpsDetecting ? "Detecting GPS..." : "Detect Current GPS"}
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleDetectGPS}
+                        disabled={gpsDetecting}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#258FE5] text-white text-[11px] font-semibold hover:bg-[#163B63] transition-colors"
+                      >
+                        <Crosshair className={`w-3.5 h-3.5 ${gpsDetecting ? "animate-spin" : ""}`} />
+                        {gpsDetecting ? "Detecting GPS..." : "Use My Current Location"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsLocationModalOpen(true)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white text-[#163B63] border border-[#DCE6EF] text-[11px] font-semibold hover:border-[#258FE5] transition-colors"
+                      >
+                        Change / Enter Address
+                      </button>
+                    </div>
                   </div>
 
                   {gpsStatusMessage && (
@@ -1145,30 +1217,6 @@ function AIAssistantContent() {
                       {gpsStatusMessage}
                     </div>
                   )}
-
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
-                    <span className="text-[#64748B]">Quick Locality Presets:</span>
-                    {[
-                      { name: "Velachery", lat: 12.9815, lng: 80.2180 },
-                      { name: "Greams Road", lat: 13.0604, lng: 80.2505 },
-                      { name: "Adyar", lat: 13.0067, lng: 80.2570 },
-                      { name: "Alwarpet", lat: 13.0336, lng: 80.2520 },
-                      { name: "Anna Nagar", lat: 13.0850, lng: 80.2101 }
-                    ].map((loc) => (
-                      <button
-                        key={loc.name}
-                        type="button"
-                        onClick={() => handleSelectLocalityPreset(loc.name, loc.lat, loc.lng)}
-                        className={`px-2.5 py-0.5 rounded-full border transition-all ${
-                          patientLocality.toLowerCase() === loc.name.toLowerCase()
-                            ? "bg-[#258FE5] text-white border-[#258FE5]"
-                            : "bg-white text-[#163B63] border-[#20B8AD]/30 hover:bg-[#F5F9FC]"
-                        }`}
-                      >
-                        {loc.name}
-                      </button>
-                    ))}
-                  </div>
                 </div>
 
                 <div className="pt-2 flex items-center justify-between">
@@ -1541,23 +1589,39 @@ function AIAssistantContent() {
                 {/* Geospatial Distance & Expansion Badge */}
                 <div className="p-4 rounded-2xl bg-[#F5F9FC] border border-[#20B8AD]/30 space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2 text-[#258FE5] font-semibold">
+                    <div className="flex items-center gap-2 text-[#258FE5] font-semibold flex-wrap">
                       <MapPin className="w-4 h-4" />
-                      <span>Search Center: <strong>{patientLocality}, {patientCity}</strong></span>
-                      <span className="font-mono text-[10px] text-[#64748B] bg-white px-2 py-0.5 rounded border border-[#DCE6EF]">
-                        {patientLatitude.toFixed(4)}, {patientLongitude.toFixed(4)}
+                      <span>
+                        Search Center:{" "}
+                        <strong>
+                          {[patientLocality, patientCity].filter(Boolean).join(", ") || "Location not selected"}
+                        </strong>
                       </span>
+                      {patientLatitude != null && patientLongitude != null && (
+                        <span className="font-mono text-[10px] text-[#64748B] bg-white px-2 py-0.5 rounded border border-[#DCE6EF]">
+                          {patientLatitude.toFixed(4)}, {patientLongitude.toFixed(4)}
+                        </span>
+                      )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleDetectGPS}
-                      disabled={gpsDetecting}
-                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#258FE5] text-white text-[11px] font-semibold hover:bg-[#163B63] transition-colors self-start sm:self-auto"
-                    >
-                      <Crosshair className={`w-3.5 h-3.5 ${gpsDetecting ? "animate-spin" : ""}`} />
-                      {gpsDetecting ? "Detecting GPS..." : "Update Current Location"}
-                    </button>
+                    <div className="flex items-center gap-2 self-start sm:self-auto">
+                      <button
+                        type="button"
+                        onClick={handleDetectGPS}
+                        disabled={gpsDetecting}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#258FE5] text-white text-[11px] font-semibold hover:bg-[#163B63] transition-colors"
+                      >
+                        <Crosshair className={`w-3.5 h-3.5 ${gpsDetecting ? "animate-spin" : ""}`} />
+                        {gpsDetecting ? "Detecting GPS..." : "Use My Current Location"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsLocationModalOpen(true)}
+                        className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-white text-[#163B63] border border-[#DCE6EF] text-[11px] font-semibold hover:border-[#258FE5] transition-colors"
+                      >
+                        Change Location
+                      </button>
+                    </div>
                   </div>
 
                   {expansionMessage && (
@@ -1566,31 +1630,6 @@ function AIAssistantContent() {
                       <span>{expansionMessage}</span>
                     </div>
                   )}
-
-                  {/* Locality Quick Filters */}
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs">
-                    <span className="text-[#64748B] mr-1">Switch Locality:</span>
-                    {[
-                      { name: "Velachery", lat: 12.9815, lng: 80.2180 },
-                      { name: "Greams Road", lat: 13.0604, lng: 80.2505 },
-                      { name: "Adyar", lat: 13.0067, lng: 80.2570 },
-                      { name: "Alwarpet", lat: 13.0336, lng: 80.2520 },
-                      { name: "Anna Nagar", lat: 13.0850, lng: 80.2101 }
-                    ].map((loc) => (
-                      <button
-                        key={loc.name}
-                        type="button"
-                        onClick={() => handleSelectLocalityPreset(loc.name, loc.lat, loc.lng)}
-                        className={`px-3 py-1 rounded-full text-xs font-medium transition-all ${
-                          patientLocality.toLowerCase() === loc.name.toLowerCase()
-                            ? "bg-[#258FE5] text-white shadow-xs"
-                            : "bg-white text-[#163B63]/80 hover:bg-[#20B8AD]/20 border border-[#20B8AD]/30"
-                        }`}
-                      >
-                        📍 {loc.name}
-                      </button>
-                    ))}
-                  </div>
                 </div>
 
                 {/* Doctor Cards Grid */}
@@ -2107,6 +2146,14 @@ function AIAssistantContent() {
         title="Your Health Information Deserves a Secure Space"
         description="Sign in or create an account to receive personalized AI health assessments, dynamic symptom triage, and medical guidance tailored to your health profile."
         redirectPath="/ai-assistant"
+      />
+
+      <LocationSelectorModal
+        isOpen={isLocationModalOpen}
+        onClose={() => setIsLocationModalOpen(false)}
+        initialLocation={savedLocationState}
+        isAuthenticated={isAuthenticated}
+        onConfirmLocation={applyConfirmedLocation}
       />
     </div>
   );

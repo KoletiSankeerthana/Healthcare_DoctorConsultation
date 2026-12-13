@@ -26,76 +26,112 @@ export class ApiConnectionError extends Error {
  */
 export async function apiClient<T = any>(
   endpoint: string,
-  options: RequestInit & { timeoutMs?: number } = {}
+  options: RequestInit & { timeoutMs?: number; retries?: number } = {}
 ): Promise<ApiResponse<T>> {
-  const { timeoutMs = 12000, ...fetchOptions } = options;
+  const { timeoutMs = 15000, retries, ...fetchOptions } = options;
+  const method = (fetchOptions.method || "GET").toUpperCase();
+  // Safe bounded retry ONLY for idempotent GETs or explicit caller opt-in on transient gateway issues
+  const maxAttempts = retries ?? (method === "GET" ? 2 : 1);
 
-  // Resolve absolute or relative URL
   const url = endpoint.startsWith("http")
     ? endpoint
     : `${API_BASE_URL.replace(/\/$/, "")}/${endpoint.replace(/^\//, "")}`;
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
-  try {
-    const res = await fetch(url, {
-      ...fetchOptions,
-      signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        ...(fetchOptions.headers || {})
-      }
-    });
-
-    clearTimeout(timeoutId);
-
-    let data: any = null;
     try {
+      const res = await fetch(url, {
+        ...fetchOptions,
+        cache: fetchOptions.cache ?? "no-store",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          ...(fetchOptions.headers || {})
+        }
+      });
+
+      clearTimeout(timeoutId);
+
       const text = await res.text();
-      data = text ? JSON.parse(text) : null;
-    } catch {
-      data = null;
-    }
+      let data: any = null;
+      let parseFailed = false;
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          parseFailed = true;
+        }
+      }
 
-    if (!res.ok) {
-      const errorMessage =
-        (data && (data.error || data.detail || data.message)) ||
-        `Request failed with status ${res.status}`;
+      if (attempt < maxAttempts && [502, 503, 504].includes(res.status)) {
+        await new Promise((r) => setTimeout(r, 900 * attempt));
+        continue;
+      }
+
+      if (!res.ok) {
+        const errorMessage =
+          (data && (data.error || data.detail || data.message)) ||
+          (res.status === 504
+            ? "Gateway timeout waiting for backend response."
+            : res.status === 503 || res.status === 502
+            ? "Healthcare service is warming up or temporarily unavailable."
+            : `Request failed with status ${res.status}`);
+        return {
+          data: null,
+          error: typeof errorMessage === "string" ? errorMessage : JSON.stringify(errorMessage),
+          status: res.status,
+          ok: false
+        };
+      }
+
+      if (parseFailed) {
+        return {
+          data: null,
+          error: "Received an invalid response from the healthcare service.",
+          status: 502,
+          ok: false
+        };
+      }
+
       return {
-        data: null,
-        error: typeof errorMessage === "string" ? errorMessage : JSON.stringify(errorMessage),
+        data: data as T,
+        error: null,
         status: res.status,
-        ok: false
+        ok: true
       };
-    }
-
-    return {
-      data: data as T,
-      error: null,
-      status: res.status,
-      ok: true
-    };
-  } catch (err: any) {
-    clearTimeout(timeoutId);
-
-    if (err.name === "AbortError") {
+    } catch (err: any) {
+      clearTimeout(timeoutId);
+      const isTimeout = err?.name === "AbortError" || err?.name === "TimeoutError";
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 900 * attempt));
+        continue;
+      }
+      if (isTimeout) {
+        return {
+          data: null,
+          error: "Connection timed out. The healthcare service is taking longer than expected to respond.",
+          status: 504,
+          ok: false
+        };
+      }
       return {
         data: null,
-        error: "Connection timed out. The healthcare service is taking longer than expected to respond.",
-        status: 408,
+        error: "Unable to connect to the healthcare service. Please check your connection and try again.",
+        status: 503,
         ok: false
       };
     }
-
-    return {
-      data: null,
-      error: "Unable to connect to the healthcare service. Please check your connection and try again.",
-      status: 0,
-      ok: false
-    };
   }
+
+  return {
+    data: null,
+    error: "Healthcare service request failed.",
+    status: 503,
+    ok: false
+  };
 }
 
 export const api = {

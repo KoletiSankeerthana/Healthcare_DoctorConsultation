@@ -13,7 +13,7 @@ from typing import List, Dict, Any, Optional
 # Add project root to sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
 
-from backend.app.db.database import SessionLocal
+from backend.app.db.database import SessionLocal, begin_sqlite_immediate, run_sqlite_write_with_retry
 from backend.app.db.models import (
     DoctorProfile,
     DoctorVerificationApplication,
@@ -1668,10 +1668,15 @@ def get_available_slots(
 def hold_appointment_slot(payload: Dict[str, Any]) -> Dict[str, Any]:
     """
     Temporarily holds an appointment slot for a patient while they complete details/payment.
-    Prevents race conditions / double bookings.
+    Uses immediate SQLite write locking and bounded lock retry to prevent race conditions.
     """
+    return run_sqlite_write_with_retry(lambda: _hold_appointment_slot_once(payload))
+
+
+def _hold_appointment_slot_once(payload: Dict[str, Any]) -> Dict[str, Any]:
     db = SessionLocal()
     try:
+        begin_sqlite_immediate(db)
         cleanup_expired_holds(db)
         doctor_id = payload["doctor_id"]
         patient_id = payload.get("patient_id", "pt-curr-user")
@@ -1819,13 +1824,21 @@ def release_slot_hold(hold_id: str) -> bool:
 def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
     """
     Atomically books appointment with database-level concurrency protection.
+    Retries transient SQLite lock errors cleanly across fresh sessions.
     If mode is 'online', provisions unique VideoConsultation room.
     """
+    return run_sqlite_write_with_retry(lambda: _book_appointment_atomic_once(payload))
+
+
+def _book_appointment_atomic_once(payload: Dict[str, Any]) -> Dict[str, Any]:
     db = SessionLocal()
     try:
         doctor_id = payload.get("doctor_id")
         if not doctor_id:
             raise ValueError("doctor_id is required")
+
+        # Acquire SQLite RESERVED write lock BEFORE any reads to prevent snapshot upgrade deadlocks
+        begin_sqlite_immediate(db)
 
         doc = db.query(DoctorProfile).filter_by(id=doctor_id, verified=True).first()
         if not doc:
@@ -1941,13 +1954,7 @@ def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
                 if not (req_e <= ov_s or req_s >= ov_e):
                     raise ValueError(f"This time slot is blocked: {ov.reason or 'Unavailable'}.")
 
-        # 4. Acquire SQLite write lock (if SQLite) & recheck date-specific availability + concurrency
-        try:
-            from sqlalchemy import text
-            if db.bind and db.bind.dialect.name == "sqlite":
-                db.execute(text("BEGIN IMMEDIATE"))
-        except Exception:
-            pass
+        # 4. Recheck date-specific availability + concurrency under active write lock
 
         date_avails = db.query(DoctorDateAvailability).filter(
             DoctorDateAvailability.doctor_id == doctor_id,
@@ -2071,15 +2078,35 @@ def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
         room_id = f"med-room-{uuid.uuid4().hex[:12]}" if consult_type == "online" else None
         meeting_link = f"/consultation/{room_id}" if room_id else None
 
-        eff_consult = float(consultation_amt) if consultation_amt is not None else float(doc.consultation_fee or 0.0)
-        eff_platform = float(platform_fee_amt) if platform_fee_amt is not None else 10.0
-        eff_total = float(total_amt) if total_amt is not None else (float(payload.get("fee")) if payload.get("fee") is not None else round(eff_consult + eff_platform, 2))
+        try:
+            from backend.app.services.demo_doctor import (
+                get_authoritative_consultation_fee,
+                get_authoritative_doctor_name,
+                is_demo_doctor,
+            )
+        except ImportError:
+            from app.services.demo_doctor import (
+                get_authoritative_consultation_fee,
+                get_authoritative_doctor_name,
+                is_demo_doctor,
+            )
+
+        authoritative_doc_fee = get_authoritative_consultation_fee(doc)
+        authoritative_doc_name = get_authoritative_doctor_name(doc)
+        if is_demo_doctor(doc):
+            eff_consult = authoritative_doc_fee
+            eff_platform = float(platform_fee_amt) if platform_fee_amt is not None else 10.0
+            eff_total = round(eff_consult + eff_platform, 2)
+        else:
+            eff_consult = float(consultation_amt) if consultation_amt is not None else authoritative_doc_fee
+            eff_platform = float(platform_fee_amt) if platform_fee_amt is not None else 10.0
+            eff_total = float(total_amt) if total_amt is not None else (float(payload.get("fee")) if payload.get("fee") is not None else round(eff_consult + eff_platform, 2))
 
         apt = Appointment(
             id=apt_id,
             appointment_reference=ref_id,
             doctor_id=doc.id,
-            doctor_name=doc.name,
+            doctor_name=authoritative_doc_name,
             doctor_specialty=doc.specialty,
             doctor_avatar=doc.avatar,
             patient_id=patient_id,
@@ -2152,12 +2179,71 @@ def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
         )
         db.add(pat_notif)
 
-        # Find doctor user email
+        # Find doctor user email (fallback to approved verification application if unlinked, never fake domain)
         doc_user = db.query(User).filter_by(doctor_id=doc.id).first()
-        doctor_email = doc_user.email if doc_user else f"{doc.id}@mediverse.org"
+        doctor_email = doc_user.email.strip() if doc_user and doc_user.email else ""
+        if not doctor_email:
+            try:
+                dva_row = (
+                    db.query(DoctorVerificationApplication)
+                    .filter_by(doctor_id=doc.id)
+                    .order_by(DoctorVerificationApplication.created_at.desc())
+                    .first()
+                )
+                if dva_row and isinstance(dva_row.personal_info, dict):
+                    doctor_email = (dva_row.personal_info.get("email") or "").strip()
+            except Exception:
+                pass
         doctor_phone = doc_user.phone if doc_user else getattr(doc, "phone", "+91 98401 23456")
 
+        # Link explicitly selected & consented medical documents scoped to this appointment
+        raw_shared_doc_ids = payload.get("shared_document_ids") or []
+        share_consent = bool(payload.get("share_consent_given", False))
+        newly_activated_shares = []
+        if raw_shared_doc_ids and share_consent:
+            try:
+                from backend.app.dependencies.auth import resolve_patient_identifiers
+                from backend.app.services.document_sharing_service import (
+                    share_documents_for_appointment,
+                    dispatch_document_shared_notifications,
+                )
+            except ImportError:
+                from app.dependencies.auth import resolve_patient_identifiers
+                from app.services.document_sharing_service import (
+                    share_documents_for_appointment,
+                    dispatch_document_shared_notifications,
+                )
+            pat_ids = resolve_patient_identifiers(db, patient_id)
+            if payload.get("user_id"):
+                pat_ids |= resolve_patient_identifiers(db, str(payload.get("user_id")))
+            share_res = share_documents_for_appointment(
+                db,
+                appointment=apt,
+                document_ids=raw_shared_doc_ids,
+                patient_identifiers=pat_ids,
+                consent_given=True,
+                consent_text=payload.get("share_consent_text"),
+                notes=payload.get("share_notes"),
+                accessor_id=str(payload.get("user_id") or patient_id),
+                activate_if_confirmed=True,
+            )
+            newly_activated_shares = share_res.get("newly_activated") or []
+
         db.commit()
+
+        if newly_activated_shares:
+            try:
+                try:
+                    from backend.app.services.document_sharing_service import dispatch_document_shared_notifications
+                except ImportError:
+                    from app.services.document_sharing_service import dispatch_document_shared_notifications
+                dispatch_document_shared_notifications(
+                    apt,
+                    newly_activated_shares,
+                    notify_patient=False,
+                )
+            except Exception:
+                pass
 
         return {
             "success": True,
@@ -2197,6 +2283,7 @@ def book_appointment_atomic(payload: Dict[str, Any]) -> Dict[str, Any]:
                 "meeting_link": apt.meeting_link,
                 "symptoms": apt.symptoms,
                 "notes": apt.notes,
+                "shared_documents_count": len(newly_activated_shares),
                 "booking_timestamp": apt.booking_timestamp.isoformat() if apt.booking_timestamp else (apt.created_at.isoformat() if apt.created_at else None)
             }
         }
@@ -2247,6 +2334,28 @@ def _serialize_appointment_with_payment(db, a: Appointment) -> Dict[str, Any]:
     )
     pay_status = pay.payment_status if pay else (a.payment_status or "paid")
 
+    shared_documents_count = 0
+    try:
+        try:
+            from backend.app.db.models import AppointmentDocumentShare
+            from backend.app.dependencies.auth import is_appointment_confirmed_for_sharing
+        except ImportError:
+            from app.db.models import AppointmentDocumentShare
+            from app.dependencies.auth import is_appointment_confirmed_for_sharing
+        if is_appointment_confirmed_for_sharing(db, a):
+            shared_documents_count = (
+                db.query(AppointmentDocumentShare)
+                .filter(
+                    AppointmentDocumentShare.appointment_id == a.id,
+                    AppointmentDocumentShare.status == "active",
+                    AppointmentDocumentShare.consent_given == True,
+                    AppointmentDocumentShare.revoked_at.is_(None),
+                )
+                .count()
+            )
+    except Exception:
+        shared_documents_count = 0
+
     return {
         "id": a.id,
         "appointment_id": a.id,
@@ -2282,6 +2391,7 @@ def _serialize_appointment_with_payment(db, a: Appointment) -> Dict[str, Any]:
         "meeting_link": a.meeting_link or (f"/consultation/{a.meeting_room_id}" if a.meeting_room_id else None),
         "symptoms": a.symptoms,
         "notes": a.notes,
+        "shared_documents_count": shared_documents_count,
         "cancellation_reason": a.cancellation_reason,
         "booking_timestamp": a.booking_timestamp.isoformat() if a.booking_timestamp else (a.created_at.isoformat() if a.created_at else None),
         "created_at": a.created_at.isoformat() if a.created_at else None
@@ -2314,7 +2424,10 @@ def get_patient_appointments(patient_id: str = "pt-101", status_filter: str = "a
         if status_filter and status_filter != "all":
             norm = status_filter.strip().lower()
             if norm in ("confirmed", "upcoming"):
-                query = query.filter(Appointment.status.in_(["confirmed", "CONFIRMED", "upcoming", "UPCOMING"]))
+                query = query.filter(
+                    Appointment.status.in_(["confirmed", "CONFIRMED", "upcoming", "UPCOMING", "in-progress"]),
+                    Appointment.date >= get_now_kolkata().strftime("%Y-%m-%d"),
+                )
             else:
                 query = query.filter(Appointment.status.in_([status_filter, norm, norm.upper()]))
 
@@ -2334,7 +2447,10 @@ def get_doctor_appointments(doctor_id: str, status_filter: str = "all") -> List[
         if status_filter and status_filter != "all":
             norm = status_filter.strip().lower()
             if norm in ("confirmed", "upcoming"):
-                query = query.filter(Appointment.status.in_(["confirmed", "CONFIRMED", "upcoming", "UPCOMING"]))
+                query = query.filter(
+                    Appointment.status.in_(["confirmed", "CONFIRMED", "upcoming", "UPCOMING", "in-progress"]),
+                    Appointment.date >= get_now_kolkata().strftime("%Y-%m-%d"),
+                )
             else:
                 query = query.filter(Appointment.status.in_([status_filter, norm, norm.upper()]))
 
@@ -2974,9 +3090,30 @@ def log_email_dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
         if idem:
             existing = db.query(EmailNotificationLog).filter_by(idempotency_key=idem).first()
             if existing:
+                if (existing.status or "").lower() == "sent":
+                    return {
+                        "success": True,
+                        "duplicate": True,
+                        "id": existing.id,
+                        "status": existing.status,
+                        "recipient_email": existing.recipient_email
+                    }
+                existing.recipient_email = payload.get("recipient_email", existing.recipient_email)
+                existing.recipient_role = payload.get("recipient_role", existing.recipient_role)
+                existing.recipient_name = payload.get("recipient_name", existing.recipient_name)
+                existing.subject = payload.get("subject", existing.subject)
+                existing.body_html = payload.get("body_html", existing.body_html)
+                existing.body_text = payload.get("body_text", existing.body_text)
+                existing.status = payload.get("status", "sent")
+                existing.delivery_provider = payload.get("delivery_provider", existing.delivery_provider or "gmail_api")
+                if payload.get("message_id"):
+                    existing.message_id = payload.get("message_id")
+                existing.error_message = payload.get("error_message")
+                existing.retry_count = int(payload.get("retry_count", existing.retry_count or 0))
+                existing.sent_at = datetime.utcnow()
+                db.commit()
                 return {
                     "success": True,
-                    "duplicate": True,
                     "id": existing.id,
                     "status": existing.status,
                     "recipient_email": existing.recipient_email
@@ -2994,6 +3131,7 @@ def log_email_dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
             idempotency_key=idem,
             status=payload.get("status", "sent"),
             delivery_provider=payload.get("delivery_provider", "gmail_api"),
+            message_id=payload.get("message_id"),
             error_message=payload.get("error_message"),
             retry_count=int(payload.get("retry_count", 0)),
             sent_at=datetime.utcnow()
@@ -3031,6 +3169,7 @@ def get_email_logs(appointment_id: Optional[str] = None) -> List[Dict[str, Any]]
                 "subject": l.subject,
                 "status": l.status,
                 "delivery_provider": l.delivery_provider,
+                "message_id": l.message_id,
                 "idempotency_key": l.idempotency_key,
                 "retry_count": l.retry_count,
                 "error_message": l.error_message,

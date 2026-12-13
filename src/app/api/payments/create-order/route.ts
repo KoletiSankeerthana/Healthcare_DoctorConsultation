@@ -1,16 +1,34 @@
 import { NextRequest, NextResponse } from "next/server";
-import crypto from "crypto";
 import { callDbBridge } from "@/lib/dbBridge";
 import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
 import { getPaymentMode } from "@/lib/paymentConfig";
+import { getCashfreeServerConfig } from "@/lib/cashfreeServer";
 import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
-import { createCashfreeOrderDirect, isCashfreeProduction } from "@/lib/cashfreeServer";
 
 export const dynamic = "force-dynamic";
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate"
 };
+
+function validateBackendEnvironmentParity(orderData: any): string | null {
+  if (!orderData || orderData.payment_mode === "mock" || orderData.is_mock) {
+    return null;
+  }
+  const localCfg = getCashfreeServerConfig();
+  if (!localCfg.valid) {
+    return localCfg.error || "Cashfree gateway configuration is invalid on the frontend server.";
+  }
+  const expectedEnv = localCfg.environment.toLowerCase();
+  const returnedEnv = String(orderData.cashfree_environment || "").toLowerCase();
+  if (returnedEnv !== expectedEnv) {
+    return (
+      `Cashfree environment mismatch detected: Next.js is configured for '${expectedEnv}' ` +
+      `while the backend service returned '${returnedEnv || "unknown"}'. Restart the backend server so it reloads .env.`
+    );
+  }
+  return null;
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -46,7 +64,14 @@ export async function POST(request: NextRequest) {
 
       if (fastApiRes.ok) {
         const data = await fastApiRes.json();
-        console.info(`[Payment API] Order created via FastAPI: order_id=${data.order_id}, cf_order=${data.cf_order_id}`);
+        const parityError = validateBackendEnvironmentParity(data);
+        if (parityError) {
+          console.error("[Payment API]", parityError);
+          return NextResponse.json({ success: false, error: parityError }, { status: 500, headers: NO_STORE_HEADERS });
+        }
+        console.info(
+          `[Payment API] Order created via FastAPI: order_id=${data.order_id}, cf_order=${data.cf_order_id}, env=${data.cashfree_environment}, session_created=${Boolean(data.payment_session_id)}`
+        );
         return NextResponse.json(data, { status: 201, headers: NO_STORE_HEADERS });
       } else {
         const errData = await fastApiRes.json().catch(() => ({}));
@@ -71,83 +96,36 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 2. Direct Python DB bridge fallback (local dev)
+    // 2. Direct Python DB bridge fallback (local dev only)
     try {
       const result = callDbBridge("payment_create_order", [user.id], payload);
       if (result && result.success && result.payment_session_id) {
-        console.info(`[Payment API] Order created via DB Bridge: order_id=${result.order_id}, cf_order=${result.cf_order_id}`);
-        return NextResponse.json(result, { status: 201 });
+        const parityError = validateBackendEnvironmentParity(result);
+        if (parityError) {
+          console.error("[Payment API]", parityError);
+          return NextResponse.json({ success: false, error: parityError }, { status: 500, headers: NO_STORE_HEADERS });
+        }
+        console.info(
+          `[Payment API] Order created via DB Bridge: order_id=${result.order_id}, cf_order=${result.cf_order_id}, env=${result.cashfree_environment}, session_created=true`
+        );
+        return NextResponse.json(result, { status: 201, headers: NO_STORE_HEADERS });
+      }
+      if (result && result.error) {
+        return NextResponse.json(
+          { success: false, error: result.error },
+          { status: 400, headers: NO_STORE_HEADERS }
+        );
       }
     } catch (bridgeErr: any) {
       console.warn("[Payment API] DB Bridge unavailable on serverless:", bridgeErr.message);
     }
 
-    // 3. Direct Server-Side Cashfree Gateway Call (Vercel Serverless Resilient Fallback)
-    const cfOrderId = `cf_ord_${crypto.randomBytes(8).toString("hex")}`;
-    const orderId = `ord-${crypto.randomBytes(6).toString("hex")}`;
-    const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-    const orderRef = `ORD-${todayStr}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
-
-    // Pricing calculation
-    const rawFee = typeof payload.amount === "number" && payload.amount > 0 ? payload.amount : 500.0;
-    const platformFee = getPlatformFee();
-    const totalAmount = Math.max(round2(rawFee + platformFee), 1.0);
-
-    const directResult = await createCashfreeOrderDirect({
-      orderId: cfOrderId,
-      amount: totalAmount,
-      currency: "INR",
-      customerId: user.id || "cust_pat_101",
-      customerName: payload.patient_name,
-      customerEmail: payload.patient_email,
-      customerPhone: payload.patient_phone,
-      orderNote: `Healvia Consultation ${orderRef} (Fee: Rs ${rawFee} + Platform: Rs ${platformFee})`
-    });
-
-    if (directResult.success && directResult.paymentSessionId) {
-      console.info(`[Payment API] Order created directly with Cashfree PG: cf_order=${cfOrderId}, session=${directResult.paymentSessionId.slice(0, 20)}...`);
-      const cashfreeEnv = isCashfreeProduction() ? "production" : "sandbox";
-
-      return NextResponse.json(
-        {
-          success: true,
-          payment_mode: "cashfree",
-          is_mock: false,
-          order_id: orderId,
-          order_reference: orderRef,
-          cf_order_id: cfOrderId,
-          payment_session_id: directResult.paymentSessionId,
-          amount: totalAmount,
-          currency: "INR",
-          cashfree_environment: cashfreeEnv,
-          message: "Cashfree payment order initialized.",
-          breakdown: {
-            subtotal: rawFee,
-            platform_fee: platformFee,
-            tax_rate: 0.0,
-            tax_amount: 0.0,
-            discount_amount: 0.0,
-            total_amount: totalAmount
-          },
-          customer_details: {
-            customer_id: user.id,
-            customer_name: payload.patient_name,
-            customer_email: payload.patient_email,
-            customer_phone: payload.patient_phone
-          }
-        },
-        { status: 201 }
-      );
-    }
-
-    console.error("[Payment API] Direct Cashfree order creation also failed:", directResult.error, directResult.raw);
     return NextResponse.json(
       {
         success: false,
-        error: directResult.error || "Unable to initialize Cashfree payment order on gateway.",
-        details: directResult.raw
+        error: "Unable to create persisted payment order: backend payment service is unreachable."
       },
-      { status: 400 }
+      { status: 503, headers: NO_STORE_HEADERS }
     );
   } catch (err: any) {
     console.error("[Payment API] /api/payments/create-order error:", err);
@@ -156,18 +134,4 @@ export async function POST(request: NextRequest) {
       { status: 500 }
     );
   }
-}
-
-function round2(num: number): number {
-  return Math.round(num * 100) / 100;
-}
-
-function getPlatformFee(): number {
-  const envFee = process.env.HEALVIA_PLATFORM_FEE || process.env.PLATFORM_FEE;
-  if (envFee && envFee.trim()) {
-    const parsed = parseFloat(envFee.trim());
-    if (parsed === 5 || parsed === 10 || parsed === 15) return parsed;
-    if (!isNaN(parsed) && parsed >= 0) return parsed;
-  }
-  return 10.0;
 }

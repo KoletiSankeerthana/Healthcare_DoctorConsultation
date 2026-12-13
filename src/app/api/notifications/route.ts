@@ -73,6 +73,7 @@ export async function POST(request: NextRequest) {
     }
 
     const backendUrl = getBackendApiUrl();
+    const authHeader = getBackendAuthorizationHeader(request, user);
 
     // 1. Try FastAPI backend over HTTP
     try {
@@ -82,7 +83,7 @@ export async function POST(request: NextRequest) {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: request.headers.get("authorization") || ""
+          ...(authHeader ? { Authorization: authHeader } : {})
         },
         body: JSON.stringify({ notification_id: notifId, role: user.role }),
         signal: controller.signal

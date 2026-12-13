@@ -87,6 +87,8 @@ function LoginForm() {
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        cache: "no-store",
         body: JSON.stringify({
           identifier: identifier.trim(),
           password,
@@ -94,10 +96,25 @@ function LoginForm() {
         })
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = {};
+        }
+      }
 
       if (!res.ok || !data.success) {
-        setError(data.error || "Authentication failed. Please verify your credentials.");
+        if ([502, 503, 504].includes(res.status)) {
+          setError(
+            data.error ||
+              "The healthcare backend server is waking up or temporarily unavailable. Please wait a few seconds and click Sign In again."
+          );
+        } else {
+          setError(data.error || "Authentication failed. Please verify your credentials.");
+        }
         setIsLoading(false);
         return;
       }
@@ -110,23 +127,15 @@ function LoginForm() {
         data.user.role === "admin" ? "/admin/dashboard" : "/patient/dashboard"
       );
 
-      // CRITICAL: Update AuthContext immediately so all components see the new user
-      // without requiring a browser refresh. Store in localStorage as backup.
-      const userData = data.user;
-      try {
-        localStorage.setItem("mediverse_auth_user", JSON.stringify(userData));
-        if (data.session_token) {
-          localStorage.setItem("mediverse_session_token", data.session_token);
-        }
-      } catch (e) {}
+      const userData = {
+        ...data.user,
+        session_token: data.session_token || data.user?.session_token
+      };
 
-      // Update global auth context state synchronously — this rerenders Navbar/dashboards
+      // Update AuthContext + localStorage synchronously so Navbar & dashboard render immediately without browser refresh
       authLogin(userData);
-
-      // Navigate to the correct dashboard immediately
-      setTimeout(() => {
-        router.push(destination);
-      }, 350);
+      router.replace(destination);
+      router.refresh();
     } catch (err: any) {
       setError(err.message || "Network error. Please try again.");
       setIsLoading(false);

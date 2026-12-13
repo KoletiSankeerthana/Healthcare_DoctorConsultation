@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef, ReactNode } from "react";
 
 export interface UserSessionData {
   id: string;
@@ -35,6 +35,7 @@ const AuthContext = createContext<AuthContextType>({
 });
 
 const USER_STORAGE_KEY = "mediverse_auth_user";
+const TOKEN_STORAGE_KEY = "mediverse_session_token";
 
 /**
  * Normalises a raw user object from the server.
@@ -60,46 +61,82 @@ function normaliseUser(user: UserSessionData): UserSessionData {
   return normalised;
 }
 
+function isSameAuthUser(a: UserSessionData | null, b: UserSessionData | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.email === b.email &&
+    a.full_name === b.full_name &&
+    a.role === b.role &&
+    (a.doctor_id || "") === (b.doctor_id || "") &&
+    (a.patient_id || "") === (b.patient_id || "") &&
+    (a.session_token || "") === (b.session_token || "")
+  );
+}
+
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<UserSessionData | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const refreshInFlightRef = useRef<Promise<void> | null>(null);
 
-  // Validate session against the server and update local state
+  // Validate session against the server and update local state (deduplicated)
   const refreshAuth = useCallback(async () => {
-    try {
-      const res = await fetch("/api/auth/me", {
-        credentials: "include",
-        headers: { "Cache-Control": "no-cache" }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.authenticated && data.user) {
-          const normUser = normaliseUser(data.user);
-          setUser(normUser);
-          setIsAuthenticated(true);
+    if (refreshInFlightRef.current) {
+      return refreshInFlightRef.current;
+    }
+    const run = (async () => {
+      try {
+        let token: string | null = null;
+        try {
+          token = localStorage.getItem(TOKEN_STORAGE_KEY);
+        } catch {}
+        const headers: Record<string, string> = { "Cache-Control": "no-cache" };
+        if (token) {
+          headers["Authorization"] = `Bearer ${token}`;
+        }
+        const res = await fetch("/api/auth/me", {
+          credentials: "include",
+          cache: "no-store",
+          headers
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.authenticated && data.user) {
+            const normUser = normaliseUser(data.user);
+            setUser((prev) => (isSameAuthUser(prev, normUser) ? prev : normUser));
+            setIsAuthenticated(true);
+            try {
+              localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normUser));
+              if (normUser.session_token) {
+                localStorage.setItem(TOKEN_STORAGE_KEY, normUser.session_token);
+              }
+            } catch (e) {}
+            return;
+          }
+        } else if (res.status === 401) {
+          // Session expired or invalid — clear everything including session token
+          setUser(null);
+          setIsAuthenticated(false);
           try {
-            localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normUser));
+            localStorage.removeItem(USER_STORAGE_KEY);
+            localStorage.removeItem(TOKEN_STORAGE_KEY);
+            document.cookie = "mediverse_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT;";
+            document.cookie = "mediverse_role=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT;";
+            document.cookie = "mediverse_auth=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT;";
           } catch (e) {}
           return;
         }
-      } else if (res.status === 401) {
-        // Session expired or invalid — clear everything
-        setUser(null);
-        setIsAuthenticated(false);
-        try {
-          localStorage.removeItem(USER_STORAGE_KEY);
-          document.cookie = "mediverse_session=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT;";
-          document.cookie = "mediverse_role=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT;";
-          document.cookie = "mediverse_auth=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT;";
-        } catch (e) {}
-        return;
+      } catch (e) {
+        console.warn("Auth sync check failed; falling back to cached session state:", e);
+      } finally {
+        setIsLoading(false);
+        refreshInFlightRef.current = null;
       }
-    } catch (e) {
-      console.warn("Auth sync check failed; falling back to cached session state:", e);
-    } finally {
-      setIsLoading(false);
-    }
+    })();
+    refreshInFlightRef.current = run;
+    return run;
   }, []);
 
   useEffect(() => {
@@ -128,17 +165,20 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const login = useCallback((userData: UserSessionData, redirectUrl?: string) => {
     const normUser = normaliseUser(userData);
 
+    try {
+      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normUser));
+      if (normUser.session_token) {
+        localStorage.setItem(TOKEN_STORAGE_KEY, normUser.session_token);
+      } else {
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+      }
+    } catch (e) {}
+
     // Synchronously update state — components subscribed via useAuth() re-render immediately
     setUser(normUser);
     setIsAuthenticated(true);
     setIsLoading(false);
 
-    try {
-      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normUser));
-    } catch (e) {}
-
-    // Only navigate via window.location if an explicit redirect was supplied
-    // (login/page.tsx uses router.push instead, so we skip this)
     if (redirectUrl) {
       window.location.href = redirectUrl;
     }
@@ -160,8 +200,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setIsLoading(false);
     try {
       localStorage.removeItem(USER_STORAGE_KEY);
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
       sessionStorage.removeItem("mediverse_pending_booking");
-      // Also clear any role-specific caches that dashboards may have written
       sessionStorage.clear();
     } catch (e) {}
 
@@ -178,18 +218,21 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     window.location.href = "/login";
   }, []);
 
+  const contextValue = useMemo(
+    () => ({
+      user,
+      isAuthenticated,
+      isLoading,
+      userRole: user?.role || null,
+      login,
+      logout,
+      refreshAuth
+    }),
+    [user, isAuthenticated, isLoading, login, logout, refreshAuth]
+  );
+
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        isAuthenticated,
-        isLoading,
-        userRole: user?.role || null,
-        login,
-        logout,
-        refreshAuth
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

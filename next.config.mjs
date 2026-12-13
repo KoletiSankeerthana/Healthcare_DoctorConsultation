@@ -1,6 +1,13 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  webpack: (config, { dev }) => {
+    // Use memory cache in dev on Windows/OneDrive to prevent corrupted PackFileCache snapshots and missing server chunks
+    if (dev) {
+      config.cache = { type: 'memory' };
+    }
+    return config;
+  },
   images: {
     remotePatterns: [
       {

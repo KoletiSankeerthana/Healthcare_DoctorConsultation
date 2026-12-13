@@ -123,6 +123,10 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
   onDataUpdated
 }) => {
   const calendarRef = useRef<any>(null);
+  const onDataUpdatedRef = useRef(onDataUpdated);
+  useEffect(() => {
+    onDataUpdatedRef.current = onDataUpdated;
+  }, [onDataUpdated]);
   const todayIso = toIsoDate(new Date());
 
   const [loading, setLoading] = useState(true);
@@ -177,7 +181,7 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
   // Modal: View Appointment
   const [activeAppointment, setActiveAppointment] = useState<CalendarAppointmentItem | null>(null);
 
-  const loadCalendar = useCallback(async () => {
+  const loadCalendar = useCallback(async (notifyParent: boolean = false) => {
     if (!doctorId) return;
     setLoading(true);
     try {
@@ -194,7 +198,9 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
         setAvailabilities(avs);
         setBlockedPeriods(blks);
         setAppointments(apts);
-        onDataUpdated?.({ availabilities: avs, blocked_periods: blks, appointments: apts });
+        if (notifyParent) {
+          onDataUpdatedRef.current?.({ availabilities: avs, blocked_periods: blks, appointments: apts });
+        }
       } else {
         const errData = await res.json().catch(() => ({}));
         setFeedback({
@@ -211,14 +217,14 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [doctorId, onDataUpdated]);
+  }, [doctorId]);
 
   useEffect(() => {
     setAvailabilities([]);
     setBlockedPeriods([]);
     setAppointments([]);
     setFeedback(null);
-    loadCalendar();
+    loadCalendar(false);
   }, [loadCalendar]);
 
   // Convert all items to FullCalendar event format
@@ -403,7 +409,7 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
         type: "success",
         text: `Availability rescheduled to ${newDate} (${formatTime12h(formatTime24h(newStart))} – ${formatTime12h(formatTime24h(newEnd))}).`
       });
-      await loadCalendar();
+      await loadCalendar(true);
     } catch (err: any) {
       setFeedback({ type: "error", text: err.message || "Failed to update availability position." });
       dropInfo.revert();
@@ -444,7 +450,7 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
         type: "success",
         text: `Availability duration updated (${formatTime12h(formatTime24h(newStart))} – ${formatTime12h(formatTime24h(newEnd))}).`
       });
-      await loadCalendar();
+      await loadCalendar(true);
     } catch (err: any) {
       setFeedback({ type: "error", text: err.message || "Failed to resize availability." });
       resizeInfo.revert();
@@ -510,7 +516,7 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
           : `Added availability for ${formDate} (${formatTime12h(formStartTime)} – ${formatTime12h(formEndTime)}).`
       });
       setIsModalOpen(false);
-      await loadCalendar();
+      await loadCalendar(true);
     } catch (err: any) {
       setFeedback({ type: "error", text: err.message || "Error saving availability." });
     } finally {
@@ -544,7 +550,7 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
         text: `Availability deleted for ${editingItem.availability_date}.`
       });
       setIsModalOpen(false);
-      await loadCalendar();
+      await loadCalendar(true);
     } catch (err: any) {
       setFeedback({ type: "error", text: err.message || "Failed to delete availability." });
     } finally {
@@ -592,7 +598,7 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
         text: `Marked ${blockDate} as unavailable (${blockAllDay ? "All Day" : `${formatTime12h(blockStartTime)}–${formatTime12h(blockEndTime)}`}).`
       });
       setIsBlockModalOpen(false);
-      await loadCalendar();
+      await loadCalendar(true);
     } catch (err: any) {
       setFeedback({ type: "error", text: err.message || "Error blocking date." });
     } finally {
@@ -612,7 +618,7 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
       );
       if (res.ok) {
         setFeedback({ type: "success", text: "Unavailable block removed." });
-        await loadCalendar();
+        await loadCalendar(true);
       }
     } catch (err: any) {
       setFeedback({ type: "error", text: err.message || "Failed to unblock." });
@@ -655,7 +661,7 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
         text: `Saved ${data.created_count || 0} availability period(s) across ${weekdayWeeksAhead} weeks in database.${data.skipped_count ? ` (${data.skipped_count} existing overlapping range(s) kept intact.)` : ""}`
       });
       setIsWeekdayModalOpen(false);
-      await loadCalendar();
+      await loadCalendar(true);
     } catch (err: any) {
       setFeedback({ type: "error", text: err.message || "Error saving weekday schedule." });
     } finally {
@@ -809,7 +815,6 @@ export const DoctorCalendar: React.FC<DoctorCalendarProps> = ({
               right: "dayGridMonth,timeGridWeek,timeGridDay"
             }}
             initialDate={todayIso}
-            datesSet={loadCalendar}
             slotMinTime="06:00:00"
             slotMaxTime="23:00:00"
             slotDuration="00:30:00"

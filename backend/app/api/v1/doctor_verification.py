@@ -4,10 +4,27 @@ import uuid
 import shutil
 import random
 from datetime import datetime
-from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, status
+from typing import Dict, Any, List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Header, UploadFile, File, Form, Query, status
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
+
+try:
+    from backend.app.dependencies.auth import (
+        create_registration_upload_token,
+        get_current_user,
+        get_optional_current_user,
+        require_admin,
+        verify_registration_upload_token,
+    )
+except ImportError:
+    from app.dependencies.auth import (
+        create_registration_upload_token,
+        get_current_user,
+        get_optional_current_user,
+        require_admin,
+        verify_registration_upload_token,
+    )
 
 from backend.app.db.database import get_db
 from backend.app.db.models import (
@@ -32,13 +49,39 @@ from backend.app.schemas.doctor_verification import (
     DoctorNotificationSchema
 )
 
+try:
+    from backend.app.config import settings as _app_settings, _ensure_subdir_safely
+except ImportError:
+    from app.config import settings as _app_settings, _ensure_subdir_safely
+
 router = APIRouter()
 
-STORAGE_BASE = os.path.join(os.getcwd(), "uploads", "doctor_credentials")
-os.makedirs(STORAGE_BASE, exist_ok=True)
+STORAGE_BASE = str(_app_settings.DOCTOR_CREDENTIALS_DIR)
+_ensure_subdir_safely(_app_settings.DOCTOR_CREDENTIALS_DIR)
 
 ALLOWED_EXTENSIONS = {"pdf", "jpg", "jpeg", "png", "webp", "doc", "docx"}
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024 # 10MB
+
+def _authorize_doctor_or_admin(doctor_id: str, current_user: Dict[str, Any]) -> None:
+    role = (current_user.get("role") or "").lower()
+    if role == "admin":
+        return
+    if role == "doctor" and (current_user.get("doctor_id") or "").strip() == doctor_id:
+        return
+    raise HTTPException(status_code=403, detail="Forbidden: You can only access your own doctor workspace.")
+
+
+def _authorize_application_upload_or_submit(
+    application: DoctorVerificationApplication,
+    current_user: Optional[Dict[str, Any]],
+    registration_token: Optional[str],
+) -> None:
+    if registration_token and verify_registration_upload_token(registration_token, application.id):
+        return
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    _authorize_doctor_or_admin(application.doctor_id, current_user)
+
 
 def generate_reference_id() -> str:
     year = datetime.utcnow().year
@@ -63,26 +106,73 @@ def register_doctor(
     doctor_id = f"doc-{uuid.uuid4().hex[:8]}"
     spec_slug = request.professional_info.specialty.lower().replace(" ", "-")
 
+    # Practice location MUST NEVER copy residential_address; geocode explicit clinic/hospital location
+    prof = request.professional_info
+    practice_name = (prof.current_hospital or "Private Practice Clinic").strip()
+    practice_addr = (prof.clinic_address or "").strip()
+    practice_loc = (prof.clinic_locality or "").strip()
+    practice_city = (prof.clinic_city or "").strip()
+    practice_dist = (prof.clinic_district or "").strip()
+    practice_state = (prof.clinic_state or "").strip()
+    practice_country = (prof.clinic_country or "").strip()
+    practice_pin = (prof.clinic_pincode or "").strip()
+    p_lat = prof.practice_latitude
+    p_lng = prof.practice_longitude
+
+    if (p_lat is None or p_lng is None) and (practice_addr or practice_loc or practice_city or practice_pin):
+        try:
+            try:
+                from backend.app.services.location_service import forward_geocode
+            except ImportError:
+                from app.services.location_service import forward_geocode
+            geo = forward_geocode(
+                query=practice_addr or practice_name,
+                locality=practice_loc,
+                city=practice_city,
+                district=practice_dist,
+                state=practice_state,
+                postal_code=practice_pin,
+                country=practice_country or "India",
+            )
+            if geo.get("success"):
+                p_lat = geo.get("latitude")
+                p_lng = geo.get("longitude")
+                practice_loc = practice_loc or (geo.get("locality") or "")
+                practice_city = practice_city or (geo.get("city") or "")
+                practice_dist = practice_dist or (geo.get("district") or "")
+                practice_state = practice_state or (geo.get("state") or "")
+                practice_country = practice_country or (geo.get("country") or "")
+                practice_pin = practice_pin or (geo.get("postal_code") or "")
+        except Exception:
+            pass
+
     # Create unverified DoctorProfile
     doctor = DoctorProfile(
         id=doctor_id,
         name=request.personal_info.full_name,
         title=f"Dr. {request.personal_info.full_name}",
-        specialty=request.professional_info.specialty,
+        specialty=prof.specialty,
         specialty_slug=spec_slug,
-        qualifications=[request.professional_info.highest_qualification],
-        experience_years=request.professional_info.experience_years,
+        qualifications=[prof.highest_qualification],
+        experience_years=prof.experience_years,
         rating=5.0,
         review_count=0,
-        consultation_fee=request.professional_info.consultation_fee,
-        consultation_types=request.professional_info.consultation_modes,
-        languages=request.professional_info.languages,
-        clinic_name=request.professional_info.current_hospital or "Private Consultation Clinic",
-        clinic_address=request.personal_info.residential_address or "Healthcare Medical Complex",
-        clinic_city="Bangalore",
+        consultation_fee=prof.consultation_fee,
+        consultation_types=prof.consultation_modes,
+        languages=prof.languages,
+        clinic_name=practice_name,
+        clinic_address=practice_addr or practice_name,
+        clinic_locality=practice_loc or None,
+        clinic_city=practice_city or None,
+        clinic_district=practice_dist or None,
+        clinic_state=practice_state or None,
+        clinic_country=practice_country or None,
+        clinic_pincode=practice_pin or None,
+        latitude=p_lat,
+        longitude=p_lng,
         registration_number=request.registration_info.registration_number,
-        about=request.professional_info.biography or "Experienced clinical practitioner committed to patient-centered healthcare.",
-        expertise=[request.professional_info.specialty],
+        about=prof.biography or "Experienced clinical practitioner committed to patient-centered healthcare.",
+        expertise=[prof.specialty],
         verified=False, # STRICT REQUIREMENT: Unverified upon registration
         featured=False,
         avatar=request.personal_info.photo_url or "https://images.unsplash.com/photo-1559839734-2b71ea197ec2?auto=format&fit=crop&w=600&q=80",
@@ -90,6 +180,29 @@ def register_doctor(
     )
     db.add(doctor)
     db.flush()
+
+    if p_lat is not None and p_lng is not None:
+        try:
+            from backend.app.db.models import DoctorLocation
+        except ImportError:
+            from app.db.models import DoctorLocation
+        db.add(DoctorLocation(
+            id=f"dloc-{uuid.uuid4().hex[:12]}",
+            doctor_id=doctor_id,
+            clinic_name=practice_name,
+            clinic_address=practice_addr or practice_name,
+            locality=practice_loc or None,
+            district=practice_dist or None,
+            city=practice_city or "Unknown",
+            state=practice_state or "India",
+            country=practice_country or None,
+            postal_code=practice_pin or None,
+            latitude=float(p_lat),
+            longitude=float(p_lng),
+            is_primary=True,
+            is_active=True,
+        ))
+        db.flush()
 
     # Generate unique application reference
     ref_id = generate_reference_id()
@@ -170,7 +283,9 @@ def register_doctor(
     db.commit()
     db.refresh(application)
 
-    return application
+    detail = DoctorVerificationApplicationDetailSchema.model_validate(application)
+    detail.upload_token = create_registration_upload_token(application.id, doctor_id)
+    return detail
 
 
 @router.post("/{application_id}/documents", response_model=DoctorCredentialDocumentSchema)
@@ -180,14 +295,18 @@ async def upload_credential_document(
     document_type: str = Form(...),
     document_name: str = Form(...),
     is_mandatory: bool = Form(False),
+    x_registration_token: Optional[str] = Header(None, alias="x-registration-token"),
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    Securely uploads a professional credential document (PDF, JPG, PNG, DOCX) for an application.
+    Securely uploads a professional credential document for an owned doctor application
+    or active new registration session token.
     """
     app = db.query(DoctorVerificationApplication).filter_by(id=application_id).first()
     if not app:
         raise HTTPException(status_code=404, detail="Doctor verification application not found.")
+    _authorize_application_upload_or_submit(app, current_user, x_registration_token)
 
     ext = file.filename.split(".")[-1].lower() if file.filename else ""
     if ext not in ALLOWED_EXTENSIONS:
@@ -240,21 +359,31 @@ async def upload_credential_document(
 
 
 @router.get("/{application_id}", response_model=DoctorVerificationApplicationDetailSchema)
-def get_application_details(application_id: str, db: Session = Depends(get_db)):
+def get_application_details(
+    application_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     """
-    Retrieves full details of a doctor's verification application.
+    Retrieves full details of a doctor's verification application (owner doctor or admin only).
     """
     app = db.query(DoctorVerificationApplication).filter_by(id=application_id).first()
     if not app:
         raise HTTPException(status_code=404, detail="Application not found.")
+    _authorize_doctor_or_admin(app.doctor_id, current_user)
     return app
 
 
 @router.get("/doctor/{doctor_id}", response_model=DoctorVerificationApplicationDetailSchema)
-def get_application_by_doctor(doctor_id: str, db: Session = Depends(get_db)):
+def get_application_by_doctor(
+    doctor_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     """
-    Retrieves the most recent verification application for a specific doctor.
+    Retrieves the most recent verification application for the authenticated doctor or admin.
     """
+    _authorize_doctor_or_admin(doctor_id, current_user)
     app = (
         db.query(DoctorVerificationApplication)
         .filter_by(doctor_id=doctor_id)
@@ -267,13 +396,19 @@ def get_application_by_doctor(doctor_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/{application_id}/submit")
-def submit_application(application_id: str, db: Session = Depends(get_db)):
+def submit_application(
+    application_id: str,
+    x_registration_token: Optional[str] = Header(None, alias="x-registration-token"),
+    current_user: Optional[Dict[str, Any]] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db)
+):
     """
     Validates and formally submits an application for administrative review.
     """
     app = db.query(DoctorVerificationApplication).filter_by(id=application_id).first()
     if not app:
         raise HTTPException(status_code=404, detail="Application not found.")
+    _authorize_application_upload_or_submit(app, current_user, x_registration_token)
 
     prev_status = app.status
     app.status = "pending_review"
@@ -309,6 +444,7 @@ def submit_application(application_id: str, db: Session = Depends(get_db)):
 def list_admin_applications(
     status_filter: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -379,7 +515,10 @@ def list_admin_applications(
 
 
 @router.get("/admin/stats", response_model=DoctorVerificationStatsSchema)
-def get_admin_verification_stats(db: Session = Depends(get_db)):
+def get_admin_verification_stats(
+    current_user: Dict[str, Any] = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
     """
     Returns actual database counts for each doctor verification status.
     """
@@ -408,12 +547,13 @@ def get_admin_verification_stats(db: Session = Depends(get_db)):
 def review_credential_document(
     document_id: str,
     request: DoctorDocumentReviewRequest,
-    admin_id: str = Query("admin-gov-1"),
+    current_user: Dict[str, Any] = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     """
     Admin marks an individual credential document as verified, invalid, replacement_requested, or flagged.
     """
+    admin_id = current_user["id"]
     doc = db.query(DoctorCredentialDocument).filter_by(id=document_id).first()
     if not doc:
         raise HTTPException(status_code=404, detail="Credential document not found.")
@@ -440,12 +580,14 @@ def review_credential_document(
 def make_application_decision(
     application_id: str,
     request: DoctorDecisionRequest,
+    current_user: Dict[str, Any] = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     """
     Processes final Administrative decision: Approve, Reject, or Request Additional Documents.
-    Strictly requires justification on rejection.
+    Strictly requires admin role and justification on rejection.
     """
+    request.admin_id = current_user["id"]
     app = db.query(DoctorVerificationApplication).filter_by(id=application_id).first()
     if not app:
         raise HTTPException(status_code=404, detail="Application not found.")
@@ -618,10 +760,15 @@ def make_application_decision(
 
 
 @router.get("/doctor/{doctor_id}/notifications", response_model=List[DoctorNotificationSchema])
-def get_doctor_notifications(doctor_id: str, db: Session = Depends(get_db)):
+def get_doctor_notifications(
+    doctor_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     """
-    Retrieves in-app notifications for the doctor.
+    Retrieves in-app notifications for the authenticated doctor (or admin).
     """
+    _authorize_doctor_or_admin(doctor_id, current_user)
     return (
         db.query(DoctorNotification)
         .filter_by(doctor_id=doctor_id)
@@ -632,11 +779,14 @@ def get_doctor_notifications(doctor_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/doctor/{doctor_id}/profile")
-def get_doctor_verification_workspace_profile(doctor_id: str):
+def get_doctor_verification_workspace_profile(
+    doctor_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
     """
-    Returns workspace profile for doctor verification portal.
-    Accessible to the practitioner even when status is pending or under review.
+    Returns workspace profile for doctor verification portal (authenticated doctor or admin only).
     """
+    _authorize_doctor_or_admin(doctor_id, current_user)
     try:
         from backend.app.services.db_bridge import get_doctor_workspace_profile
     except ImportError:

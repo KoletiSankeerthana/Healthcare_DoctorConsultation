@@ -22,6 +22,12 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 
 from backend.app.db.database import SessionLocal
 from backend.app.db.models import PatientProfile, User, DoctorProfile, DoctorLocation
+from backend.app.services.location_service import (
+    forward_geocode,
+    haversine_km,
+    reverse_geocode,
+    validate_coordinates,
+)
 
 # =============================================================================
 # CURATED INDIAN METROPOLITAN LOCALITY GEO-DICTIONARY
@@ -141,48 +147,34 @@ def calculate_age_from_dob(dob_str: Optional[str]) -> Tuple[Optional[int], Optio
 
 def geocode_locality_or_address(
     locality: Optional[str],
-    city: Optional[str] = "Chennai",
-    address: Optional[str] = None
-) -> Tuple[float, float, str]:
+    city: Optional[str] = None,
+    address: Optional[str] = None,
+    district: Optional[str] = None,
+    state: Optional[str] = None,
+    postal_code: Optional[str] = None,
+    country: Optional[str] = None,
+) -> Tuple[Optional[float], Optional[float], str]:
     """
-    Resolves geographic latitude and longitude using:
-    1. Fast curated local cache (Velachery, Greams Road, Adyar, etc.)
-    2. Fallback to city center
+    Resolves geographic latitude and longitude using external geocoding + verified gazetteer.
+    Never silently assigns a hardcoded default city like Chennai to unknown queries.
     """
-    search_terms = []
-    if locality:
-        search_terms.append(locality.strip().lower())
-        search_terms.append(re.sub(r"[^a-z0-9\s]", "", locality.strip().lower()))
-    if address:
-        search_terms.append(address.strip().lower())
-
-    for term in search_terms:
-        for loc_key, val in LOCALITY_GEO_CACHE.items():
-            if loc_key in term or term in loc_key:
-                return val[0], val[1], val[2]
-
-    # City fallback
-    city_norm = (city or "chennai").strip().lower()
-    for loc_key, val in LOCALITY_GEO_CACHE.items():
-        if loc_key == city_norm:
-            return val[0], val[1], val[2]
-
-    # Default to Chennai Central coordinates
-    return (13.0827, 80.2707, f"{locality or city or 'Chennai'}, Tamil Nadu, India")
+    res = forward_geocode(
+        query=address,
+        locality=locality,
+        city=city,
+        district=district,
+        state=state,
+        postal_code=postal_code,
+        country=country,
+    )
+    if res.get("success") and res.get("latitude") is not None and res.get("longitude") is not None:
+        return float(res["latitude"]), float(res["longitude"]), res.get("formatted_address") or ""
+    return None, None, ""
 
 
 def calculate_haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """
-    Great-circle distance between two points on Earth in kilometers.
-    """
-    r = 6371.0  # Earth radius in km
-    phi1, phi2 = math.radians(lat1), math.radians(lat2)
-    delta_phi = math.radians(lat2 - lat1)
-    delta_lambda = math.radians(lon2 - lon1)
-
-    a = math.sin(delta_phi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * (math.sin(delta_lambda / 2.0) ** 2)
-    c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
-    return round(r * c, 1)
+    """Great-circle distance between two points on Earth in kilometers."""
+    return haversine_km(lat1, lon1, lat2, lon2)
 
 
 def calculate_profile_completion(prof: PatientProfile) -> int:
@@ -224,15 +216,12 @@ def get_patient_profile(patient_id_or_user_id: str) -> Dict[str, Any]:
             ).first()
 
             if user:
-                # Pre-populate profile from user record
                 prof = PatientProfile(
                     id=f"pat-{uuid.uuid4().hex[:12]}",
                     user_id=user.id,
-                    full_name=f"{user.first_name} {user.last_name}".strip() if (user.first_name or user.last_name) else (user.email.split("@")[0].capitalize()),
+                    full_name=getattr(user, "full_name", None) or user.email.split("@")[0].capitalize(),
                     email=user.email,
                     phone=user.phone or "",
-                    city="Chennai",
-                    state="Tamil Nadu",
                     country="India",
                     preferred_language="English",
                     blood_group="O+",
@@ -244,115 +233,122 @@ def get_patient_profile(patient_id_or_user_id: str) -> Dict[str, Any]:
                 db.refresh(prof)
 
         if not prof:
-            # Standalone fallback profile for testing/development
-            return {
-                "id": "pat-101",
-                "user_id": "usr-default",
-                "full_name": "Patient User",
-                "email": "patient@mediverse.com",
-                "phone": "+91 98401 23456",
-                "date_of_birth": "1992-05-15",
-                "age": 34,
-                "age_formatted": "34 Years",
-                "gender": "Female",
-                "preferred_language": "English",
-                "country": "India",
-                "state": "Tamil Nadu",
-                "city": "Chennai",
-                "locality": "Velachery",
-                "street_address": "45 Gandhi Road",
-                "house_flat": "Flat 3B, Sunshine Apts",
-                "landmark": "Near Phoenix Marketcity",
-                "postal_code": "600042",
-                "address": "Flat 3B, Sunshine Apts, 45 Gandhi Road, Velachery, Chennai, Tamil Nadu 600042",
-                "home_latitude": 12.9815,
-                "home_longitude": 80.2180,
-                "preferred_location_latitude": 12.9815,
-                "preferred_location_longitude": 80.2180,
-                "preferred_location_address": "Velachery, Chennai",
-                "blood_group": "O+",
-                "allergies": ["Penicillin"],
-                "medical_history": ["Mild Asthma"],
-                "current_medications": [],
-                "previous_surgeries": [],
-                "emergency_contact": "Ramesh Kumar (+91 98401 99999)",
-                "emergency_contact_name": "Ramesh Kumar",
-                "emergency_contact_phone": "+91 98401 99999",
-                "doctor_notes": "",
-                "profile_completed": True,
-                "completion_percentage": 90
-            }
+            return {}
 
         age_years, age_formatted = calculate_age_from_dob(prof.date_of_birth)
         completion_pct = calculate_profile_completion(prof)
 
-        return {
-            "id": prof.id,
-            "user_id": prof.user_id,
-            "full_name": prof.full_name,
-            "email": prof.email,
-            "phone": prof.phone or "",
-            "date_of_birth": prof.date_of_birth or "",
-            "age": age_years,
-            "age_formatted": age_formatted,
-            "gender": prof.gender or "Other",
-            "preferred_language": prof.preferred_language or "English",
-            "country": prof.country or "India",
-            "state": prof.state or "Tamil Nadu",
-            "city": prof.city or "Chennai",
-            "locality": prof.locality or "",
-            "street_address": prof.street_address or "",
-            "house_flat": prof.house_flat or "",
-            "landmark": prof.landmark or "",
-            "postal_code": prof.postal_code or "",
-            "address": prof.address or "",
-            "home_latitude": prof.home_latitude,
-            "home_longitude": prof.home_longitude,
-            "preferred_location_latitude": prof.preferred_location_latitude or prof.home_latitude,
-            "preferred_location_longitude": prof.preferred_location_longitude or prof.home_longitude,
-            "preferred_location_address": prof.preferred_location_address or (f"{prof.locality}, {prof.city}" if prof.locality else prof.city),
-
-            # Strictly Separated Location Domains
-            "registered_address": getattr(prof, "registered_address", None) or prof.address,
-            "registered_locality": getattr(prof, "registered_locality", None) or prof.locality,
-            "registered_city": getattr(prof, "registered_city", None) or prof.city,
-            "registered_state": getattr(prof, "registered_state", None) or prof.state,
-            "registered_postal_code": getattr(prof, "registered_postal_code", None) or prof.postal_code,
-            "registered_latitude": getattr(prof, "registered_latitude", None) or prof.home_latitude,
-            "registered_longitude": getattr(prof, "registered_longitude", None) or prof.home_longitude,
-
-            "current_latitude": getattr(prof, "current_latitude", None) or prof.home_latitude,
-            "current_longitude": getattr(prof, "current_longitude", None) or prof.home_longitude,
-            "current_accuracy": getattr(prof, "current_accuracy", None),
-            "current_locality": getattr(prof, "current_locality", None) or prof.locality,
-            "current_city": getattr(prof, "current_city", None) or prof.city,
-            "current_state": getattr(prof, "current_state", None) or prof.state,
-            "current_postal_code": getattr(prof, "current_postal_code", None) or prof.postal_code,
-            "current_address": getattr(prof, "current_address", None) or prof.address,
-            "current_detected_at": getattr(prof, "current_detected_at", None),
-
-            "search_latitude": getattr(prof, "search_latitude", None) or prof.home_latitude or 12.9260,
-            "search_longitude": getattr(prof, "search_longitude", None) or prof.home_longitude or 77.6762,
-            "search_address": getattr(prof, "search_address", None) or (f"{prof.locality}, {prof.city}" if prof.locality else prof.city),
-            "search_city": getattr(prof, "search_city", None) or prof.city or "Bengaluru",
-            "search_radius_km": getattr(prof, "search_radius_km", None) or 10,
-            "location_source": getattr(prof, "location_source", None) or "GPS",
-            "blood_group": prof.blood_group or "O+",
-            "allergies": prof.allergies or [],
-            "medical_history": prof.medical_history or [],
-            "current_medications": prof.current_medications or [],
-            "previous_surgeries": prof.previous_surgeries or [],
-            "emergency_contact": prof.emergency_contact or "",
-            "emergency_contact_name": prof.emergency_contact_name or "",
-            "emergency_contact_phone": prof.emergency_contact_phone or "",
-            "doctor_notes": prof.doctor_notes or "",
-            "profile_completed": bool(prof.profile_completed),
-            "completion_percentage": completion_pct,
-            "created_at": prof.created_at.isoformat() if prof.created_at else None,
-            "updated_at": prof.updated_at.isoformat() if prof.updated_at else None
-        }
+        return _serialize_patient_profile(prof, age_years, age_formatted, completion_pct)
     finally:
         db.close()
+
+
+def _serialize_patient_profile(
+    prof: PatientProfile,
+    age_years: Optional[int] = None,
+    age_formatted: Optional[str] = None,
+    completion_pct: Optional[int] = None,
+) -> Dict[str, Any]:
+    if age_years is None and age_formatted is None:
+        age_years, age_formatted = calculate_age_from_dob(prof.date_of_birth)
+    if completion_pct is None:
+        completion_pct = calculate_profile_completion(prof)
+
+    # Saved profile coordinates ALWAYS take default priority over temporary/current GPS coordinates
+    saved_active_lat = (
+        prof.registered_latitude
+        if getattr(prof, "registered_latitude", None) is not None
+        else prof.home_latitude
+    )
+    saved_active_lng = (
+        prof.registered_longitude
+        if getattr(prof, "registered_longitude", None) is not None
+        else prof.home_longitude
+    )
+    active_lat = (
+        saved_active_lat
+        if saved_active_lat is not None
+        else (
+            prof.current_latitude
+            if prof.current_latitude is not None
+            else prof.search_latitude
+        )
+    )
+    active_lng = (
+        saved_active_lng
+        if saved_active_lng is not None
+        else (
+            prof.current_longitude
+            if prof.current_longitude is not None
+            else prof.search_longitude
+        )
+    )
+
+    return {
+        "id": prof.id,
+        "user_id": prof.user_id,
+        "full_name": prof.full_name,
+        "email": prof.email,
+        "phone": prof.phone or "",
+        "date_of_birth": prof.date_of_birth or "",
+        "age": age_years,
+        "age_formatted": age_formatted,
+        "gender": prof.gender or "Other",
+        "preferred_language": prof.preferred_language or "English",
+        "country": prof.country or "",
+        "state": prof.state or "",
+        "district": getattr(prof, "district", None) or "",
+        "city": prof.city or "",
+        "locality": prof.locality or "",
+        "street_address": prof.street_address or "",
+        "house_flat": prof.house_flat or "",
+        "landmark": prof.landmark or "",
+        "postal_code": prof.postal_code or "",
+        "address": prof.address or "",
+        "home_latitude": prof.home_latitude,
+        "home_longitude": prof.home_longitude,
+        "preferred_location_latitude": prof.preferred_location_latitude if prof.preferred_location_latitude is not None else prof.home_latitude,
+        "preferred_location_longitude": prof.preferred_location_longitude if prof.preferred_location_longitude is not None else prof.home_longitude,
+        "preferred_location_address": prof.preferred_location_address or prof.address or "",
+        "registered_address": getattr(prof, "registered_address", None) or prof.address or "",
+        "registered_locality": getattr(prof, "registered_locality", None) or prof.locality or "",
+        "registered_district": getattr(prof, "registered_district", None) or getattr(prof, "district", None) or "",
+        "registered_city": getattr(prof, "registered_city", None) or prof.city or "",
+        "registered_state": getattr(prof, "registered_state", None) or prof.state or "",
+        "registered_postal_code": getattr(prof, "registered_postal_code", None) or prof.postal_code or "",
+        "registered_latitude": getattr(prof, "registered_latitude", None) if getattr(prof, "registered_latitude", None) is not None else prof.home_latitude,
+        "registered_longitude": getattr(prof, "registered_longitude", None) if getattr(prof, "registered_longitude", None) is not None else prof.home_longitude,
+        "current_latitude": getattr(prof, "current_latitude", None),
+        "current_longitude": getattr(prof, "current_longitude", None),
+        "current_accuracy": getattr(prof, "current_accuracy", None),
+        "current_locality": getattr(prof, "current_locality", None) or "",
+        "current_district": getattr(prof, "current_district", None) or "",
+        "current_city": getattr(prof, "current_city", None) or "",
+        "current_state": getattr(prof, "current_state", None) or "",
+        "current_postal_code": getattr(prof, "current_postal_code", None) or "",
+        "current_address": getattr(prof, "current_address", None) or "",
+        "current_detected_at": prof.current_detected_at.isoformat() if getattr(prof, "current_detected_at", None) else None,
+        "search_latitude": active_lat,
+        "search_longitude": active_lng,
+        "search_address": getattr(prof, "search_address", None) or prof.preferred_location_address or prof.address or "",
+        "search_city": getattr(prof, "search_city", None) or prof.city or "",
+        "search_radius_km": getattr(prof, "search_radius_km", None) or 5.0,
+        "location_source": getattr(prof, "location_source", None) or "",
+        "location_updated_at": prof.location_updated_at.isoformat() if getattr(prof, "location_updated_at", None) else None,
+        "blood_group": prof.blood_group or "O+",
+        "allergies": prof.allergies or [],
+        "medical_history": prof.medical_history or [],
+        "current_medications": prof.current_medications or [],
+        "previous_surgeries": prof.previous_surgeries or [],
+        "emergency_contact": prof.emergency_contact or "",
+        "emergency_contact_name": prof.emergency_contact_name or "",
+        "emergency_contact_phone": prof.emergency_contact_phone or "",
+        "doctor_notes": prof.doctor_notes or "",
+        "profile_completed": bool(prof.profile_completed),
+        "completion_percentage": completion_pct,
+        "created_at": prof.created_at.isoformat() if prof.created_at else None,
+        "updated_at": prof.updated_at.isoformat() if prof.updated_at else None
+    }
 
 
 def save_patient_profile(patient_id_or_user_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -396,66 +392,229 @@ def save_patient_profile(patient_id_or_user_id: str, data: Dict[str, Any]) -> Di
         if "preferred_language" in data:
             prof.preferred_language = data["preferred_language"]
 
-        # Update address
-        if "country" in data:
-            prof.country = data["country"] or "India"
-        if "state" in data:
-            prof.state = data["state"] or "Tamil Nadu"
-        if "city" in data:
-            prof.city = data["city"] or "Chennai"
-        if "locality" in data:
-            prof.locality = data["locality"]
-        if "street_address" in data:
-            prof.street_address = data["street_address"]
-        if "house_flat" in data:
-            prof.house_flat = data["house_flat"]
-        if "landmark" in data:
-            prof.landmark = data["landmark"]
-        if "postal_code" in data:
-            prof.postal_code = data["postal_code"]
+        # Snapshot previous residential address fields to detect edits cleanly
+        prev_addr_tuple = (
+            (prof.country or "").strip().lower(),
+            (prof.locality or "").strip().lower(),
+            (prof.city or "").strip().lower(),
+            (getattr(prof, "district", None) or "").strip().lower(),
+            (prof.state or "").strip().lower(),
+            (prof.postal_code or "").strip().lower(),
+            (prof.street_address or "").strip().lower(),
+            (prof.house_flat or "").strip().lower(),
+        )
+        prev_home_lat, prev_home_lng = prof.home_latitude, prof.home_longitude
+        prev_curr_lat, prev_curr_lng = prof.current_latitude, prof.current_longitude
 
-        # Formulate composite address if not explicitly passed
+        # Update address
+        location_fields_touched = any(
+            k in data for k in (
+                "country", "state", "district", "city", "locality", "street_address",
+                "house_flat", "landmark", "postal_code", "address", "home_latitude",
+                "home_longitude", "latitude", "longitude", "current_latitude", "current_longitude",
+                "location_source", "search_radius_km"
+            )
+        )
+        address_text_sent = any(
+            k in data for k in (
+                "country", "state", "district", "city", "locality", "street_address",
+                "house_flat", "landmark", "postal_code", "address"
+            )
+        )
+        explicit_location_mode = "latitude" in data and "longitude" in data and "full_name" not in data
+
+        # Only mutate permanent profile address fields when explicitly editing profile or saving location to profile
+        source_hint = (data.get("location_source") or "").strip().upper()
+        save_to_profile = bool(data.get("save_to_profile") or data.get("persist_to_profile"))
+        is_gps_only_update = (
+            source_hint == "GPS"
+            and not save_to_profile
+            and "full_name" not in data
+            and "blood_group" not in data
+        )
+
+        if not is_gps_only_update:
+            old_city_norm = (prof.city or "").strip().lower()
+            old_state_norm = (prof.state or "").strip().lower()
+            if "country" in data:
+                prof.country = (data["country"] or "").strip() or None
+            if "state" in data:
+                prof.state = (data["state"] or "").strip()
+            if "district" in data:
+                prof.district = (data["district"] or "").strip()
+            elif (
+                ("city" in data and (data.get("city") or "").strip().lower() != old_city_norm)
+                or ("state" in data and (data.get("state") or "").strip().lower() != old_state_norm)
+            ):
+                # Clear stale district from previous city so geocoding never anchors to old district
+                prof.district = ""
+            if "city" in data:
+                prof.city = (data["city"] or "").strip()
+            if "locality" in data:
+                prof.locality = (data["locality"] or "").strip()
+            if "street_address" in data:
+                prof.street_address = (data["street_address"] or "").strip()
+            if "house_flat" in data:
+                prof.house_flat = (data["house_flat"] or "").strip()
+            if "landmark" in data:
+                prof.landmark = (data["landmark"] or "").strip()
+            if "postal_code" in data:
+                prof.postal_code = (data["postal_code"] or "").strip()
+
+        new_addr_tuple = (
+            (prof.country or "").strip().lower(),
+            (prof.locality or "").strip().lower(),
+            (prof.city or "").strip().lower(),
+            (getattr(prof, "district", None) or "").strip().lower(),
+            (prof.state or "").strip().lower(),
+            (prof.postal_code or "").strip().lower(),
+            (prof.street_address or "").strip().lower(),
+            (prof.house_flat or "").strip().lower(),
+        )
+        address_edited = new_addr_tuple != prev_addr_tuple
+
+        # Formulate composite address from current structured fields
         composite_parts = [
             prof.house_flat,
             prof.street_address,
             prof.landmark,
             prof.locality,
             prof.city,
+            prof.district,
             prof.state,
             prof.postal_code
         ]
         composite_address = ", ".join([p.strip() for p in composite_parts if p and p.strip()])
-        prof.address = data.get("address") or composite_address
+        if not is_gps_only_update:
+            if address_edited and composite_address:
+                # Recompute address whenever structured profile address changed so stale Bengaluru/old text never sticks
+                prof.address = composite_address
+            elif "address" in data or composite_address:
+                prof.address = (data.get("address") or composite_address or "").strip()
 
-        # Coordinates handling
-        lat = data.get("home_latitude") or data.get("latitude")
-        lng = data.get("home_longitude") or data.get("longitude")
+        # Coordinates & Geolocation Source handling
+        now_utc = datetime.utcnow()
+        if "latitude" in data or "longitude" in data:
+            raw_lat = data.get("latitude")
+            raw_lng = data.get("longitude")
+        elif "home_latitude" in data or "home_longitude" in data:
+            raw_lat = data.get("home_latitude")
+            raw_lng = data.get("home_longitude")
+        else:
+            raw_lat = data.get("current_latitude")
+            raw_lng = data.get("current_longitude")
+        source = source_hint
 
-        if lat is not None and lng is not None:
+        # If patient edited their residential profile address text manually without choosing a new GPS reading,
+        # invalidate stale previous coordinates so the new address gets freshly geocoded.
+        if address_edited and source != "GPS" and not explicit_location_mode:
             try:
-                prof.home_latitude = float(lat)
-                prof.home_longitude = float(lng)
-            except (ValueError, TypeError):
+                if raw_lat is not None and raw_lng is not None:
+                    f_lat, f_lng = float(raw_lat), float(raw_lng)
+                    matches_old_home = prev_home_lat is not None and abs(f_lat - prev_home_lat) < 1e-4 and abs(f_lng - (prev_home_lng or 0.0)) < 1e-4
+                    matches_old_curr = prev_curr_lat is not None and abs(f_lat - prev_curr_lat) < 1e-4 and abs(f_lng - (prev_curr_lng or 0.0)) < 1e-4
+                    if matches_old_home or matches_old_curr:
+                        raw_lat = None
+                        raw_lng = None
+            except (TypeError, ValueError):
+                raw_lat = None
+                raw_lng = None
+
+        if raw_lat is not None and raw_lng is not None:
+            valid_lat, valid_lng = validate_coordinates(raw_lat, raw_lng)
+            if source == "GPS" and not save_to_profile:
+                prof.current_latitude = valid_lat
+                prof.current_longitude = valid_lng
+                if data.get("accuracy") is not None or data.get("current_accuracy") is not None:
+                    try:
+                        prof.current_accuracy = float(data.get("accuracy") if data.get("accuracy") is not None else data.get("current_accuracy"))
+                    except (TypeError, ValueError):
+                        pass
+                prof.current_locality = (data.get("locality") or data.get("area") or "").strip() or None
+                prof.current_district = (data.get("district") or "").strip() or None
+                prof.current_city = (data.get("city") or "").strip() or None
+                prof.current_state = (data.get("state") or "").strip() or None
+                prof.current_postal_code = (data.get("postal_code") or "").strip() or None
+                prof.current_address = (data.get("address") or ", ".join(p for p in [prof.current_locality, prof.current_city, prof.current_district, prof.current_state, prof.current_postal_code] if p)).strip() or None
+                prof.current_detected_at = now_utc
+                # Only use GPS as active search/source when patient has NOT saved a profile location
+                if prof.home_latitude is None or prof.home_longitude is None:
+                    prof.search_latitude = valid_lat
+                    prof.search_longitude = valid_lng
+                    prof.search_address = prof.current_address or ""
+                    prof.search_city = prof.current_city or ""
+                    prof.preferred_location_latitude = valid_lat
+                    prof.preferred_location_longitude = valid_lng
+                    prof.preferred_location_address = prof.search_address
+                    prof.location_source = "GPS"
+                    prof.location_updated_at = now_utc
+            else:
+                prof.home_latitude = valid_lat
+                prof.home_longitude = valid_lng
+                prof.registered_latitude = valid_lat
+                prof.registered_longitude = valid_lng
+                prof.registered_locality = prof.locality or ""
+                prof.registered_district = getattr(prof, "district", None) or ""
+                prof.registered_city = prof.city or ""
+                prof.registered_state = prof.state or ""
+                prof.registered_postal_code = prof.postal_code or ""
+                prof.registered_address = prof.address or composite_address
+                source = "REGISTERED_ADDRESS" if source in ("", "GPS", "MANUAL") and save_to_profile else (source or "MANUAL")
+                prof.search_latitude = valid_lat
+                prof.search_longitude = valid_lng
+                prof.search_address = prof.address or ", ".join(p for p in [prof.locality, prof.city, prof.state] if p)
+                prof.search_city = prof.city or ""
+                prof.preferred_location_latitude = valid_lat
+                prof.preferred_location_longitude = valid_lng
+                prof.preferred_location_address = prof.search_address
+                prof.location_source = source
+                prof.location_updated_at = now_utc
+        elif not address_edited and prev_home_lat is not None and prev_home_lng is not None:
+            # Address unchanged and coordinates already saved -> avoid redundant geocoding API calls
+            pass
+        elif location_fields_touched and (prof.locality or prof.city or prof.postal_code or prof.address):
+            geo_lat, geo_lng, geo_fmt = geocode_locality_or_address(
+                prof.locality,
+                prof.city,
+                prof.address,
+                district=getattr(prof, "district", None),
+                state=prof.state,
+                postal_code=prof.postal_code,
+                country=prof.country,
+            )
+            if geo_lat is not None and geo_lng is not None:
+                prof.home_latitude = geo_lat
+                prof.home_longitude = geo_lng
+                prof.registered_latitude = geo_lat
+                prof.registered_longitude = geo_lng
+                prof.registered_address = prof.address or geo_fmt
+                prof.registered_locality = prof.locality or ""
+                prof.registered_district = getattr(prof, "district", None) or ""
+                prof.registered_city = prof.city or ""
+                prof.registered_state = prof.state or ""
+                prof.registered_postal_code = prof.postal_code or ""
+                prof.preferred_location_latitude = geo_lat
+                prof.preferred_location_longitude = geo_lng
+                prof.preferred_location_address = prof.address or geo_fmt
+                prof.search_latitude = geo_lat
+                prof.search_longitude = geo_lng
+                prof.search_address = prof.address or geo_fmt
+                prof.search_city = prof.city or ""
+                prof.location_source = "MANUAL" if address_edited else (source or "MANUAL")
+                prof.location_updated_at = now_utc
+            elif address_edited or address_text_sent:
+                db.rollback()
+                return {
+                    "success": False,
+                    "error_code": "GEOCODING_FAILED",
+                    "error": "Could not verify coordinates for the entered address. Please check the country, state, city, locality, and postal code.",
+                }
+
+        if data.get("search_radius_km") is not None:
+            try:
+                prof.search_radius_km = max(1.0, min(100.0, float(data["search_radius_km"])))
+            except (TypeError, ValueError):
                 pass
-        else:
-            # Geocode from locality and city
-            geo_lat, geo_lng, _ = geocode_locality_or_address(prof.locality, prof.city, prof.address)
-            prof.home_latitude = geo_lat
-            prof.home_longitude = geo_lng
-
-        # Preferred location
-        pref_lat = data.get("preferred_location_latitude")
-        pref_lng = data.get("preferred_location_longitude")
-        if pref_lat is not None and pref_lng is not None:
-            prof.preferred_location_latitude = float(pref_lat)
-            prof.preferred_location_longitude = float(pref_lng)
-        else:
-            prof.preferred_location_latitude = prof.home_latitude
-            prof.preferred_location_longitude = prof.home_longitude
-
-        prof.preferred_location_address = data.get("preferred_location_address") or (
-            f"{prof.locality}, {prof.city}" if prof.locality else prof.city
-        )
 
         # Clinical info
         if "blood_group" in data:
@@ -493,48 +652,180 @@ def save_patient_profile(patient_id_or_user_id: str, data: Dict[str, Any]) -> Di
         db.commit()
         db.refresh(prof)
 
-        age_years, age_formatted = calculate_age_from_dob(prof.date_of_birth)
-        completion_pct = calculate_profile_completion(prof)
-
         return {
             "success": True,
-            "profile": {
-                "id": prof.id,
-                "user_id": prof.user_id,
-                "full_name": prof.full_name,
-                "email": prof.email,
-                "phone": prof.phone,
-                "date_of_birth": prof.date_of_birth,
-                "age": age_years,
-                "age_formatted": age_formatted,
-                "gender": prof.gender,
-                "preferred_language": prof.preferred_language,
-                "country": prof.country,
-                "state": prof.state,
-                "city": prof.city,
-                "locality": prof.locality,
-                "street_address": prof.street_address,
-                "house_flat": prof.house_flat,
-                "landmark": prof.landmark,
-                "postal_code": prof.postal_code,
-                "address": prof.address,
-                "home_latitude": prof.home_latitude,
-                "home_longitude": prof.home_longitude,
-                "preferred_location_latitude": prof.preferred_location_latitude,
-                "preferred_location_longitude": prof.preferred_location_longitude,
-                "preferred_location_address": prof.preferred_location_address,
-                "blood_group": prof.blood_group,
-                "allergies": prof.allergies or [],
-                "medical_history": prof.medical_history or [],
-                "current_medications": prof.current_medications or [],
-                "previous_surgeries": prof.previous_surgeries or [],
-                "emergency_contact": prof.emergency_contact,
-                "emergency_contact_name": prof.emergency_contact_name,
-                "emergency_contact_phone": prof.emergency_contact_phone,
-                "doctor_notes": prof.doctor_notes,
-                "profile_completed": prof.profile_completed,
-                "completion_percentage": completion_pct
-            }
+            "profile": _serialize_patient_profile(prof),
         }
     finally:
         db.close()
+
+
+def get_patient_location(patient_id_or_user_id: str) -> Dict[str, Any]:
+    """
+    Returns the authenticated patient's saved profile location by default.
+    Falls back to stored GPS location only when no saved profile location exists yet.
+    """
+    prof = get_patient_profile(patient_id_or_user_id)
+    if not prof:
+        return {"has_location": False}
+
+    raw_source = (prof.get("location_source") or "").strip().upper()
+    saved_lat = prof.get("registered_latitude") if prof.get("registered_latitude") is not None else prof.get("home_latitude")
+    saved_lng = prof.get("registered_longitude") if prof.get("registered_longitude") is not None else prof.get("home_longitude")
+
+    if saved_lat is not None and saved_lng is not None:
+        lat = saved_lat
+        lng = saved_lng
+        locality = prof.get("locality") or prof.get("registered_locality") or ""
+        city = prof.get("city") or prof.get("registered_city") or ""
+        district = prof.get("district") or prof.get("registered_district") or ""
+        state = prof.get("state") or prof.get("registered_state") or ""
+        postal_code = prof.get("postal_code") or prof.get("registered_postal_code") or ""
+        address = prof.get("registered_address") or prof.get("address") or prof.get("search_address") or ""
+        effective_source = raw_source if raw_source in ("MANUAL", "REGISTERED_ADDRESS", "PROFILE") else "REGISTERED_ADDRESS"
+        is_saved_profile = True
+    elif raw_source == "GPS" and prof.get("current_latitude") is not None and prof.get("current_longitude") is not None:
+        lat = prof.get("current_latitude")
+        lng = prof.get("current_longitude")
+        locality = prof.get("current_locality") or prof.get("locality") or ""
+        city = prof.get("current_city") or prof.get("search_city") or prof.get("city") or ""
+        district = prof.get("current_district") or prof.get("district") or ""
+        state = prof.get("current_state") or prof.get("state") or ""
+        postal_code = prof.get("current_postal_code") or prof.get("postal_code") or ""
+        address = prof.get("current_address") or prof.get("search_address") or prof.get("address") or ""
+        effective_source = "GPS"
+        is_saved_profile = False
+    else:
+        lat = prof.get("search_latitude")
+        lng = prof.get("search_longitude")
+        locality = prof.get("locality") or prof.get("registered_locality") or ""
+        city = prof.get("city") or prof.get("registered_city") or ""
+        district = prof.get("district") or prof.get("registered_district") or ""
+        state = prof.get("state") or prof.get("registered_state") or ""
+        postal_code = prof.get("postal_code") or prof.get("registered_postal_code") or ""
+        address = prof.get("search_address") or prof.get("address") or ""
+        effective_source = raw_source or "REGISTERED_ADDRESS"
+        is_saved_profile = False
+
+    gps_location = None
+    if prof.get("current_latitude") is not None and prof.get("current_longitude") is not None:
+        gps_location = {
+            "latitude": prof.get("current_latitude"),
+            "longitude": prof.get("current_longitude"),
+            "locality": prof.get("current_locality") or "",
+            "city": prof.get("current_city") or "",
+            "district": prof.get("current_district") or "",
+            "state": prof.get("current_state") or "",
+            "postal_code": prof.get("current_postal_code") or "",
+            "address": prof.get("current_address") or "",
+            "accuracy": prof.get("current_accuracy"),
+            "detected_at": prof.get("current_detected_at"),
+        }
+
+    saved_profile_location = None
+    if saved_lat is not None and saved_lng is not None:
+        saved_profile_location = {
+            "latitude": saved_lat,
+            "longitude": saved_lng,
+            "address": prof.get("registered_address") or prof.get("address") or "",
+            "street_address": prof.get("street_address") or "",
+            "house_flat": prof.get("house_flat") or "",
+            "locality": prof.get("locality") or prof.get("registered_locality") or "",
+            "city": prof.get("city") or prof.get("registered_city") or "",
+            "district": prof.get("district") or prof.get("registered_district") or "",
+            "state": prof.get("state") or prof.get("registered_state") or "",
+            "postal_code": prof.get("postal_code") or prof.get("registered_postal_code") or "",
+            "country": prof.get("country") or "",
+        }
+
+    return {
+        "has_location": lat is not None and lng is not None,
+        "is_saved_profile": is_saved_profile,
+        "patient_id": prof["id"],
+        "latitude": lat,
+        "longitude": lng,
+        "address": address,
+        "street_address": prof.get("street_address") or "",
+        "house_flat": prof.get("house_flat") or "",
+        "locality": locality,
+        "area": locality,
+        "city": city,
+        "district": district,
+        "state": state,
+        "postal_code": postal_code,
+        "country": prof.get("country") or "",
+        "location_source": effective_source,
+        "location_updated_at": prof.get("location_updated_at"),
+        "current_accuracy": prof.get("current_accuracy"),
+        "current_detected_at": prof.get("current_detected_at"),
+        "search_radius_km": prof.get("search_radius_km") or 5.0,
+        "saved_profile_location": saved_profile_location,
+        "gps_location": gps_location,
+    }
+
+
+def save_patient_location(patient_id_or_user_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Updates strictly the authenticated patient's saved or GPS location.
+    If GPS coordinates are provided without address fields, performs reverse geocoding.
+    If manual address fields are provided without coordinates, performs forward geocoding.
+    Never silently invents fake coordinates.
+    """
+    payload = dict(data or {})
+    source = (payload.get("location_source") or "MANUAL").strip().upper()
+    payload["location_source"] = source
+    if source != "GPS" and "save_to_profile" not in payload and "persist_to_profile" not in payload:
+        payload["save_to_profile"] = True
+
+    raw_lat = payload.get("latitude")
+    raw_lng = payload.get("longitude")
+
+    if raw_lat is not None and raw_lng is not None:
+        vlat, vlng = validate_coordinates(raw_lat, raw_lng)
+        payload["latitude"] = vlat
+        payload["longitude"] = vlng
+        if source == "GPS" and not (payload.get("city") or payload.get("locality") or payload.get("state")):
+            rev = reverse_geocode(vlat, vlng)
+            if rev.get("success"):
+                payload.setdefault("locality", rev.get("locality") or rev.get("area") or "")
+                payload.setdefault("city", rev.get("city") or "")
+                payload.setdefault("district", rev.get("district") or "")
+                payload.setdefault("state", rev.get("state") or "")
+                payload.setdefault("postal_code", rev.get("postal_code") or "")
+                payload.setdefault("country", rev.get("country") or "")
+                payload.setdefault("address", rev.get("formatted_address") or "")
+    else:
+        geo = forward_geocode(
+            query=payload.get("query") or payload.get("address"),
+            street_address=payload.get("street_address"),
+            locality=payload.get("locality") or payload.get("area"),
+            city=payload.get("city"),
+            district=payload.get("district"),
+            state=payload.get("state"),
+            postal_code=payload.get("postal_code"),
+            country=payload.get("country") or "India",
+        )
+        if not geo.get("success"):
+            return {
+                "success": False,
+                "error_code": "GEOCODING_FAILED",
+                "error": geo.get("error") or "Could not determine coordinates for the entered address. Select a suggested locality or refine your address.",
+            }
+        payload["latitude"] = geo["latitude"]
+        payload["longitude"] = geo["longitude"]
+        payload["locality"] = payload.get("locality") or geo.get("locality") or ""
+        payload["city"] = payload.get("city") or geo.get("city") or ""
+        payload["district"] = payload.get("district") or geo.get("district") or ""
+        payload["state"] = payload.get("state") or geo.get("state") or ""
+        payload["postal_code"] = payload.get("postal_code") or geo.get("postal_code") or ""
+        payload["country"] = payload.get("country") or geo.get("country") or ""
+        payload["address"] = payload.get("address") or geo.get("formatted_address") or ""
+
+    res = save_patient_profile(patient_id_or_user_id, payload)
+    if not res.get("success"):
+        return res
+    return {
+        "success": True,
+        "location": get_patient_location(patient_id_or_user_id),
+        "profile": res["profile"],
+    }

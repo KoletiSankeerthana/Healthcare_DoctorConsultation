@@ -137,8 +137,8 @@ export const Navbar: React.FC = () => {
     doctor: [
       // Minimal navigation for doctors (core links only)
       { label: "Doctor Dashboard", href: "/doctor/dashboard", protected: true },
-      { label: "My Availability Calendar", href: "/doctor/availability", protected: true },
-      { label: "My Appointments", href: "/doctor/appointments", protected: true },
+      { label: "My Availability Calendar", href: "/doctor/dashboard?tab=calendar", protected: true },
+      { label: "My Appointments", href: "/doctor/dashboard?tab=appointments", protected: true },
       { label: "Contact Support", href: "/contact", protected: false },
     ],
     admin: [
@@ -245,10 +245,12 @@ export const Navbar: React.FC = () => {
           {/* Desktop Navigation Links - ALWAYS VISIBLE ON DESKTOP */}
           <nav className="hidden xl:flex items-center gap-0.5 xl:gap-1 text-xs xl:text-[13px] font-medium text-[#EAF5FC]/90 shrink-0">
             {currentNavLinks.map((link) => {
+              const linkPath = link.href.split("?")[0];
+              const hasTabQuery = link.href.includes("?tab=");
               const isActive =
-                link.href === "/"
+                linkPath === "/"
                   ? pathname === "/"
-                  : pathname === link.href || (pathname.startsWith(link.href) && link.href !== "/");
+                  : !hasTabQuery && (pathname === linkPath || (pathname.startsWith(linkPath) && linkPath !== "/"));
 
               return (
                 <Link

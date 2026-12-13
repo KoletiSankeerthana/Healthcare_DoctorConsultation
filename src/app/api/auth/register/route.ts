@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { sendDoctorRegistrationNotification } from "@/lib/emailService";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import {
+  backendErrorResponse,
+  fetchBackendWithRetry,
+  getBackendApiUrl,
+  isLocalPythonBridgeAllowed
+} from "@/lib/backendUrl";
 import { createSignedSessionToken } from "@/lib/server-auth";
 
 export async function POST(request: NextRequest) {
@@ -22,15 +27,12 @@ export async function POST(request: NextRequest) {
 
     // 1. Try FastAPI backend over HTTP (Render or Localhost)
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
-      const apiRes = await fetch(`${backendUrl}/auth/register`, {
+      const apiRes = await fetchBackendWithRetry(`${backendUrl}/auth/register`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-        signal: controller.signal
+        timeoutMs: 15000
       });
-      clearTimeout(timeoutId);
 
       if (apiRes.ok) {
         result = await apiRes.json();
@@ -42,11 +44,14 @@ export async function POST(request: NextRequest) {
         );
       }
     } catch (netErr: any) {
-      console.warn("[Register] FastAPI call timed out or unreachable, using local bridge fallback:", netErr.message);
+      console.warn("[Register] FastAPI call failed:", netErr?.message);
+      if (!isLocalPythonBridgeAllowed(backendUrl)) {
+        return backendErrorResponse(netErr, "Registration service");
+      }
     }
 
-    // 2. Direct Python DB bridge fallback
-    if (!result) {
+    // 2. Direct Python DB bridge fallback (local development only)
+    if (!result && isLocalPythonBridgeAllowed(backendUrl)) {
       result = callDbBridge("auth_register", [], body);
     }
 
@@ -70,11 +75,13 @@ export async function POST(request: NextRequest) {
       message: "Account created successfully."
     });
 
-    // Set authenticated session cookies
+    // Set authenticated session cookies (Secure strictly matches HTTPS transport)
+    const forwardedProto = (request.headers.get("x-forwarded-proto") || "").split(",")[0].trim().toLowerCase();
+    const isHttpsRequest = request.nextUrl.protocol === "https:" || forwardedProto === "https";
     if (result.session_token) {
       response.cookies.set("mediverse_session", result.session_token, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
+        secure: isHttpsRequest,
         sameSite: "lax",
         path: "/",
         maxAge: 7 * 24 * 60 * 60 // 7 days
@@ -84,7 +91,7 @@ export async function POST(request: NextRequest) {
       const signedAuth = createSignedSessionToken(userWithToken, result.session_token);
       response.cookies.set("mediverse_auth", signedAuth, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
+        secure: isHttpsRequest,
         sameSite: "lax",
         path: "/",
         maxAge: 7 * 24 * 60 * 60
@@ -93,7 +100,7 @@ export async function POST(request: NextRequest) {
       // Also set client-readable role hint
       response.cookies.set("mediverse_role", result.user.role, {
         httpOnly: false,
-        secure: process.env.NODE_ENV === "production",
+        secure: isHttpsRequest,
         sameSite: "lax",
         path: "/",
         maxAge: 7 * 24 * 60 * 60

@@ -7,8 +7,8 @@ import {
   sendDoctorApprovalNotification,
   sendDoctorRejectionNotification
 } from "@/lib/emailService";
-import { requireAuth } from "@/lib/server-auth";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
+import { getBackendApiUrl, isLocalPythonBridgeAllowed } from "@/lib/backendUrl";
 
 const PERSISTENT_STORE_FILE = path.join(
   process.cwd(),
@@ -53,19 +53,26 @@ export async function GET(
 ) {
   const { path: routePath } = await params;
   const subpath = routePath.join("/");
+  const isAdminPath = subpath.startsWith("admin/");
+  const { user, error } = await requireAuth(request, isAdminPath ? ["admin"] : ["doctor", "admin"]);
+  if (error) return error;
+
+  if (subpath.startsWith("doctor/") && user.role !== "admin") {
+    const requestedDocId = routePath[1];
+    if (requestedDocId && user.doctor_id && requestedDocId !== user.doctor_id) {
+      return NextResponse.json({ error: "Forbidden: You can only view your own verification workspace." }, { status: 403 });
+    }
+  }
+
   const backendUrl = getBackendApiUrl();
+  const authHeader = getBackendAuthorizationHeader(request, user);
 
   try {
     const queryString = request.nextUrl.search;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
-    const authHeader = request.headers.get("authorization") || "";
-    const cookieHeader = request.headers.get("cookie") || "";
     const apiRes = await fetch(`${backendUrl}/doctor-verification/${subpath}${queryString}`, {
-      headers: {
-        ...(authHeader ? { Authorization: authHeader } : {}),
-        ...(cookieHeader ? { Cookie: cookieHeader } : {})
-      },
+      headers: authHeader ? { Authorization: authHeader } : {},
       signal: controller.signal
     });
     clearTimeout(timeoutId);
@@ -74,8 +81,15 @@ export async function GET(
       const data = await apiRes.json();
       return NextResponse.json(data);
     }
+    if (!isLocalPythonBridgeAllowed(backendUrl) || apiRes.status >= 400) {
+      const errData = await apiRes.json().catch(() => ({}));
+      return NextResponse.json(errData, { status: apiRes.status });
+    }
   } catch (netErr: any) {
-    console.warn(`[Doctor Verification GET] HTTP to backend failed, using local fallback: ${netErr.message}`);
+    console.warn(`[Doctor Verification GET] HTTP to backend failed: ${netErr.message}`);
+    if (!isLocalPythonBridgeAllowed(backendUrl)) {
+      return NextResponse.json({ error: "Doctor verification backend unreachable." }, { status: 503 });
+    }
   }
 
   const apps = getStoredApplications();
@@ -150,22 +164,30 @@ export async function GET(
 
   if (subpath.startsWith("doctor/")) {
     const docId = routePath[1];
-    const app = apps.find((a) => a.doctor_id === docId) || apps[0];
-    return NextResponse.json(app || null);
+    const app = apps.find((a) => a.doctor_id === docId);
+    if (!app) {
+      return NextResponse.json({ error: "Application not found" }, { status: 404 });
+    }
+    return NextResponse.json(app);
   }
 
   // Get application details by application ID or reference
   const appId = routePath[0];
-  let app = apps.find((a) => a.id === appId || a.application_reference === appId);
+  const app = apps.find((a) => a.id === appId || a.application_reference === appId);
   if (!app) {
-    // Try detail via db_bridge
-    const bridgeDetail = callDbBridge("detail", [appId]);
+    const bridgeDetail = callDbBridge<any>("detail", [appId]);
     if (bridgeDetail) {
+      if (user.role !== "admin" && user.doctor_id && bridgeDetail.doctor_id !== user.doctor_id) {
+        return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+      }
       return NextResponse.json(bridgeDetail);
     }
-    app = apps[0];
+    return NextResponse.json({ error: "Application not found" }, { status: 404 });
   }
-  return NextResponse.json(app || null);
+  if (user.role !== "admin" && user.doctor_id && app.doctor_id !== user.doctor_id) {
+    return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+  }
+  return NextResponse.json(app);
 }
 
 export async function POST(
@@ -177,9 +199,20 @@ export async function POST(
   const contentType = request.headers.get("content-type") || "";
   const backendUrl = getBackendApiUrl();
 
+  const isPublicRegister = subpath === "register";
+  const isAdminPost = subpath.startsWith("admin/") || subpath.includes("/decision") || subpath.includes("/review");
+  const regToken = request.headers.get("x-registration-token") || "";
+  const canUseRegToken = (subpath.endsWith("/documents") || subpath.endsWith("/submit")) && Boolean(regToken);
+
+  let authUser: any = null;
+  if (!isPublicRegister && !canUseRegToken) {
+    const authRes = await requireAuth(request, isAdminPost ? ["admin"] : ["doctor", "admin"]);
+    if (authRes.error) return authRes.error;
+    authUser = authRes.user;
+  }
+
   try {
-    const authHeader = request.headers.get("authorization") || "";
-    const cookieHeader = request.headers.get("cookie") || "";
+    const authHeader = authUser ? getBackendAuthorizationHeader(request, authUser) : (request.headers.get("authorization") || "");
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
 
@@ -187,7 +220,7 @@ export async function POST(
       method: "POST",
       headers: {
         ...(authHeader ? { Authorization: authHeader } : {}),
-        ...(cookieHeader ? { Cookie: cookieHeader } : {})
+        ...(regToken ? { "x-registration-token": regToken } : {})
       },
       signal: controller.signal
     };
@@ -211,8 +244,15 @@ export async function POST(
       const data = await apiRes.json();
       return NextResponse.json(data);
     }
+    if (!isLocalPythonBridgeAllowed(backendUrl) || apiRes.status >= 400) {
+      const errData = await apiRes.json().catch(() => ({}));
+      return NextResponse.json(errData, { status: apiRes.status });
+    }
   } catch (netErr: any) {
-    console.warn(`[Doctor Verification POST] HTTP to backend failed, using local fallback: ${netErr.message}`);
+    console.warn(`[Doctor Verification POST] HTTP to backend failed: ${netErr.message}`);
+    if (!isLocalPythonBridgeAllowed(backendUrl)) {
+      return NextResponse.json({ error: "Doctor verification backend unreachable." }, { status: 503 });
+    }
   }
 
   // 1. Handle Document Upload: /api/doctor-verification/{app_id}/documents
@@ -404,10 +444,9 @@ export async function POST(
   if (subpath.includes("/decision")) {
     const appId = routePath[routePath.length - 2];
 
-    // Verify admin privileges
-    const { user: authUser, error: authError } = await requireAuth(request, ["admin"]);
-    const roleCookie = request.cookies.get("mediverse_role")?.value;
-    if (authError && roleCookie !== "admin" && !bodyPayload.admin_id?.startsWith("admin")) {
+    // Verify admin privileges strictly (never trust client cookies or body admin_id!)
+    const { user: verifiedAdmin, error: authError } = await requireAuth(request, ["admin"]);
+    if (authError) {
       return authError;
     }
 
@@ -419,7 +458,7 @@ export async function POST(
       );
     }
 
-    const adminId = authUser?.id || bodyPayload.admin_id || "admin-gov-1";
+    const adminId = verifiedAdmin.id;
 
     const bridgeResult = callDbBridge("decision", [], {
       application_id: appId,
@@ -564,7 +603,7 @@ export async function POST(
       document_id: docId,
       review_status: bodyPayload.review_status,
       reviewer_comments: bodyPayload.reviewer_comments,
-      admin_id: bodyPayload.admin_id || "admin-gov-1"
+      admin_id: authUser.id
     });
 
     if (bridgeResult) {

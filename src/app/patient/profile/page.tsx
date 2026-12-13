@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { ChangePasswordForm } from "@/components/auth/ChangePasswordForm";
+import { detectBrowserGPS, forwardGeocodeAddress, getAuthHeaders, reverseGeocodeCoords } from "@/lib/locationClient";
 
 interface PatientProfileData {
   id?: string;
@@ -39,6 +40,7 @@ interface PatientProfileData {
   preferred_language: string;
   country: string;
   state: string;
+  district?: string;
   city: string;
   locality: string;
   street_address: string;
@@ -48,6 +50,8 @@ interface PatientProfileData {
   address: string;
   home_latitude?: number | null;
   home_longitude?: number | null;
+  location_source?: string;
+  current_accuracy?: number | null;
   blood_group: string;
   allergies: string[];
   medical_history: string[];
@@ -92,6 +96,7 @@ function PatientProfileContent() {
 
   const [gpsDetecting, setGpsDetecting] = useState<boolean>(false);
   const [gpsSuccess, setGpsSuccess] = useState<string | null>(null);
+  const [gpsError, setGpsError] = useState<string | null>(null);
 
   const [localityQuery, setLocalityQuery] = useState<string>("");
   const [localitySuggestions, setLocalitySuggestions] = useState<any[]>([]);
@@ -111,16 +116,18 @@ function PatientProfileContent() {
     gender: "Male",
     preferred_language: "English",
     country: "India",
-    state: "Tamil Nadu",
-    city: "Chennai",
-    locality: "Velachery",
+    state: "",
+    district: "",
+    city: "",
+    locality: "",
     street_address: "",
     house_flat: "",
     landmark: "",
-    postal_code: "600042",
+    postal_code: "",
     address: "",
-    home_latitude: 12.9815,
-    home_longitude: 80.2180,
+    home_latitude: null,
+    home_longitude: null,
+    location_source: "",
     blood_group: "O+",
     allergies: [],
     medical_history: [],
@@ -163,7 +170,11 @@ function PatientProfileContent() {
   const fetchProfile = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch("/api/patient/profile");
+      const res = await fetch("/api/patient/profile", {
+        cache: "no-store",
+        credentials: "include",
+        headers: getAuthHeaders()
+      });
       if (res.ok) {
         const data = await res.json();
         setProfile((prev) => ({
@@ -185,13 +196,21 @@ function PatientProfileContent() {
     }
   };
 
-  // Autocomplete locality search
+  // Autocomplete locality search (clears stale coordinates until user confirms a new suggestion or GPS)
   const handleLocalityChange = async (val: string) => {
     setLocalityQuery(val);
-    setProfile((p) => ({ ...p, locality: val }));
+    setProfile((p) => ({
+      ...p,
+      locality: val,
+      address: "",
+      home_latitude: null,
+      home_longitude: null,
+      location_source: "MANUAL"
+    }));
     if (val.length >= 2) {
       try {
-        const res = await fetch(`/api/location/geocode?q=${encodeURIComponent(val)}&city=${encodeURIComponent(profile.city || "Chennai")}`);
+        const cityHint = profile.city?.trim() ? `&city=${encodeURIComponent(profile.city.trim())}` : "";
+        const res = await fetch(`/api/location/geocode?q=${encodeURIComponent(val)}${cityHint}`);
         if (res.ok) {
           const data = await res.json();
           setLocalitySuggestions(data.results || []);
@@ -207,50 +226,156 @@ function PatientProfileContent() {
   const selectLocality = (item: any) => {
     setProfile((p) => ({
       ...p,
-      locality: item.name,
-      city: item.city,
-      state: item.state,
+      locality: item.locality || item.name || "",
+      city: item.city || "",
+      district: item.district || p.district || "",
+      state: item.state || "",
+      postal_code: item.postal_code || p.postal_code || "",
+      address: item.formatted_address || item.formatted || "",
       home_latitude: item.lat,
-      home_longitude: item.lng
+      home_longitude: item.lng,
+      location_source: "MANUAL"
     }));
-    setLocalityQuery(item.name);
+    setLocalityQuery(item.locality || item.name || "");
     setShowSuggestions(false);
-    setGpsSuccess(`Selected: ${item.formatted} (${item.lat.toFixed(4)}, ${item.lng.toFixed(4)})`);
+    setGpsError(null);
+    setGpsSuccess(`Selected: ${item.formatted_address || item.formatted} (${Number(item.lat).toFixed(4)}, ${Number(item.lng).toFixed(4)})`);
   };
 
-  // Browser Geolocation Detection
-  const handleDetectGPS = () => {
-    if (!navigator.geolocation) {
-      alert("Geolocation is not supported by your browser.");
+  // Browser Geolocation Detection (reverse-geocoded, never falls back silently to fake locations)
+  const handleDetectGPS = async () => {
+    setGpsDetecting(true);
+    setGpsSuccess(null);
+    setGpsError(null);
+    try {
+      const gps = await detectBrowserGPS();
+      let rev: any = null;
+      try {
+        rev = await reverseGeocodeCoords(gps.latitude, gps.longitude);
+      } catch (revErr: any) {
+        setGpsError(revErr.message || "Reverse geocoding unavailable. Coordinates captured — please enter area & city manually.");
+      }
+
+      setProfile((p) => ({
+        ...p,
+        locality: rev?.locality || rev?.area || p.locality,
+        city: rev?.city || p.city,
+        district: rev?.district || p.district || "",
+        state: rev?.state || p.state,
+        postal_code: rev?.postal_code || p.postal_code,
+        address: rev?.address || p.address,
+        home_latitude: gps.latitude,
+        home_longitude: gps.longitude,
+        location_source: "GPS",
+        current_accuracy: gps.accuracy
+      }));
+      if (rev?.locality || rev?.area) {
+        setLocalityQuery(rev.locality || rev.area);
+      }
+      const label = [rev?.locality || rev?.area, rev?.city, rev?.district, rev?.state, rev?.postal_code].filter(Boolean).join(", ");
+      const tsStr = gps.timestamp ? new Date(gps.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+      setGpsSuccess(
+        `GPS Detected${label ? `: ${label}` : " (Coordinates captured — add area/city below if needed)"} • ${gps.latitude.toFixed(5)}, ${gps.longitude.toFixed(5)}${gps.accuracy != null ? ` • Accuracy: ±${gps.accuracy}m` : ""}${tsStr ? ` • ${tsStr}` : ""}`
+      );
+    } catch (err: any) {
+      setGpsError(err.message || "Location detection failed. Enter your area and city manually below.");
+    } finally {
+      setGpsDetecting(false);
+    }
+  };
+
+  const handleVerifyAddress = async () => {
+    setGpsError(null);
+    setGpsSuccess(null);
+    const hasFields = [
+      profile.street_address,
+      profile.locality,
+      profile.city,
+      profile.state,
+      profile.postal_code
+    ].some((v) => (v || "").trim().length > 0);
+    if (!hasFields) {
+      setGpsError("Enter a locality, city, state, or postal code to verify coordinates.");
       return;
     }
     setGpsDetecting(true);
-    setGpsSuccess(null);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const lat = pos.coords.latitude;
-        const lng = pos.coords.longitude;
-        setProfile((p) => ({
-          ...p,
-          home_latitude: lat,
-          home_longitude: lng
-        }));
-        setGpsDetecting(false);
-        setGpsSuccess(`GPS Location Acquired: ${lat.toFixed(4)}, ${lng.toFixed(4)}`);
-      },
-      (err) => {
-        setGpsDetecting(false);
-        // Fallback gracefully to default coordinates
-        setProfile((p) => ({
-          ...p,
-          home_latitude: 12.9815,
-          home_longitude: 80.2180,
-          locality: p.locality || "Velachery"
-        }));
-        setGpsSuccess("Using locality coordinates: Velachery, Chennai (12.9815, 80.2180)");
-      },
-      { timeout: 10000, enableHighAccuracy: true }
-    );
+    try {
+      const geo = await forwardGeocodeAddress({
+        street_address: [profile.house_flat, profile.street_address].filter(Boolean).join(", ") || undefined,
+        locality: profile.locality || undefined,
+        city: profile.city || undefined,
+        district: profile.district || undefined,
+        state: profile.state || undefined,
+        postal_code: profile.postal_code || undefined,
+        country: profile.country || "India"
+      });
+      setProfile((p) => ({
+        ...p,
+        locality: p.locality || geo.locality,
+        city: p.city || geo.city,
+        district: p.district || geo.district,
+        state: p.state || geo.state,
+        country: p.country || geo.country || "India",
+        postal_code: p.postal_code || geo.postal_code,
+        address: geo.address || p.address,
+        home_latitude: geo.latitude,
+        home_longitude: geo.longitude,
+        location_source: "MANUAL"
+      }));
+      setGpsSuccess(
+        `Verified address: ${geo.address || `${geo.locality}, ${geo.state}`} (${geo.latitude.toFixed(5)}, ${geo.longitude.toFixed(5)})`
+      );
+    } catch (err: any) {
+      setGpsError(err?.message || "Could not verify coordinates for this address. Check spelling and try again.");
+    } finally {
+      setGpsDetecting(false);
+    }
+  };
+
+  const handleConfirmLocationNow = async () => {
+    if (profile.home_latitude == null || profile.home_longitude == null) {
+      setGpsError("Please verify your address, select an area suggestion, or detect GPS before confirming.");
+      return;
+    }
+    setGpsError(null);
+    setErrorMessage("");
+    try {
+      const res = await fetch("/api/patient/location", {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+        body: JSON.stringify({
+          latitude: profile.home_latitude,
+          longitude: profile.home_longitude,
+          address:
+            [profile.house_flat, profile.street_address, profile.landmark, profile.locality, profile.city, profile.district, profile.state, profile.postal_code, profile.country]
+              .map((v) => (v || "").trim())
+              .filter(Boolean)
+              .join(", ") || profile.address,
+          house_flat: profile.house_flat,
+          street_address: profile.street_address,
+          landmark: profile.landmark,
+          locality: profile.locality,
+          city: profile.city,
+          district: profile.district,
+          state: profile.state,
+          country: profile.country,
+          postal_code: profile.postal_code,
+          location_source: profile.location_source || "MANUAL",
+          save_to_profile: true,
+          accuracy: profile.current_accuracy ?? undefined
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail?.message || data.detail || data.error || "Failed to save location.");
+      }
+      setGpsSuccess(
+        `Location saved & confirmed (${profile.home_latitude.toFixed(5)}, ${profile.home_longitude.toFixed(5)}). Nearby doctor discovery will now use this exact location.`
+      );
+    } catch (err: any) {
+      setGpsError(err?.message || "Failed to persist location to profile.");
+    }
   };
 
   // Tag Helpers
@@ -289,7 +414,8 @@ function PatientProfileContent() {
     try {
       const res = await fetch("/api/patient/profile", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        headers: { "Content-Type": "application/json", ...getAuthHeaders() },
         body: JSON.stringify(profile)
       });
       if (res.ok) {
@@ -298,8 +424,8 @@ function PatientProfileContent() {
           router.push("/patient/dashboard");
         }, 1500);
       } else {
-        const data = await res.json();
-        setErrorMessage(data.error || "Failed to save profile. Please check the fields.");
+        const data = await res.json().catch(() => ({}));
+        setErrorMessage(data.detail?.message || data.detail || data.error || "Failed to save profile. Please check the fields.");
       }
     } catch (err: any) {
       setErrorMessage(err.message || "Network error saving profile.");
@@ -525,9 +651,29 @@ function PatientProfileContent() {
                   </div>
 
                   {gpsSuccess && (
-                    <div className="p-3 rounded-xl bg-[#EAF5FC] border border-[#D5E4EF] text-xs text-[#163B63] flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-[#20B8AD] shrink-0" />
-                      <span>{gpsSuccess}</span>
+                    <div className="p-3 rounded-xl bg-[#EAF5FC] border border-[#D5E4EF] text-xs text-[#163B63] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-[#20B8AD] shrink-0" />
+                        <span>{gpsSuccess}</span>
+                      </div>
+                      {profile.home_latitude != null && profile.home_longitude != null && (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          onClick={handleConfirmLocationNow}
+                          className="text-xs shrink-0 bg-[#258FE5] hover:bg-[#163B63] text-white"
+                        >
+                          Confirm &amp; Save Location
+                        </Button>
+                      )}
+                    </div>
+                  )}
+
+                  {gpsError && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>{gpsError}</span>
                     </div>
                   )}
 
@@ -571,7 +717,7 @@ function PatientProfileContent() {
                       <input
                         type="text"
                         value={profile.house_flat}
-                        onChange={(e) => setProfile({ ...profile, house_flat: e.target.value })}
+                        onChange={(e) => setProfile({ ...profile, house_flat: e.target.value, address: "" })}
                         placeholder="e.g. Flat 302, Green Meadows"
                         className="w-full px-4 py-2.5 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#258FE5]"
                       />
@@ -582,7 +728,7 @@ function PatientProfileContent() {
                       <input
                         type="text"
                         value={profile.street_address}
-                        onChange={(e) => setProfile({ ...profile, street_address: e.target.value })}
+                        onChange={(e) => setProfile({ ...profile, street_address: e.target.value, address: "", home_latitude: null, home_longitude: null, location_source: "MANUAL" })}
                         placeholder="e.g. 45 Bypass Road"
                         className="w-full px-4 py-2.5 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#258FE5]"
                       />
@@ -593,19 +739,30 @@ function PatientProfileContent() {
                       <input
                         type="text"
                         value={profile.landmark}
-                        onChange={(e) => setProfile({ ...profile, landmark: e.target.value })}
+                        onChange={(e) => setProfile({ ...profile, landmark: e.target.value, address: "" })}
                         placeholder="e.g. Opposite Phoenix Marketcity"
                         className="w-full px-4 py-2.5 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#258FE5]"
                       />
                     </div>
 
                     <div>
-                      <label className="block text-xs font-medium text-[#163B63] mb-1.5">City *</label>
+                      <label className="block text-xs font-medium text-[#163B63] mb-1.5">City / Town *</label>
                       <input
                         type="text"
                         value={profile.city}
-                        onChange={(e) => setProfile({ ...profile, city: e.target.value })}
-                        placeholder="Chennai"
+                        onChange={(e) => setProfile({ ...profile, city: e.target.value, address: "", home_latitude: null, home_longitude: null, location_source: "MANUAL" })}
+                        placeholder="e.g. Mahabalipuram"
+                        className="w-full px-4 py-2.5 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#258FE5]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-[#163B63] mb-1.5">District</label>
+                      <input
+                        type="text"
+                        value={profile.district || ""}
+                        onChange={(e) => setProfile({ ...profile, district: e.target.value, address: "", home_latitude: null, home_longitude: null, location_source: "MANUAL" })}
+                        placeholder="e.g. Chengalpattu"
                         className="w-full px-4 py-2.5 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#258FE5]"
                       />
                     </div>
@@ -615,8 +772,19 @@ function PatientProfileContent() {
                       <input
                         type="text"
                         value={profile.state}
-                        onChange={(e) => setProfile({ ...profile, state: e.target.value })}
+                        onChange={(e) => setProfile({ ...profile, state: e.target.value, address: "", home_latitude: null, home_longitude: null, location_source: "MANUAL" })}
                         placeholder="Tamil Nadu"
+                        className="w-full px-4 py-2.5 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#258FE5]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-[#163B63] mb-1.5">Country *</label>
+                      <input
+                        type="text"
+                        value={profile.country}
+                        onChange={(e) => setProfile({ ...profile, country: e.target.value, address: "", home_latitude: null, home_longitude: null, location_source: "MANUAL" })}
+                        placeholder="India"
                         className="w-full px-4 py-2.5 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#258FE5]"
                       />
                     </div>
@@ -626,21 +794,35 @@ function PatientProfileContent() {
                       <input
                         type="text"
                         value={profile.postal_code}
-                        onChange={(e) => setProfile({ ...profile, postal_code: e.target.value })}
-                        placeholder="600042"
+                        onChange={(e) => setProfile({ ...profile, postal_code: e.target.value, address: "", home_latitude: null, home_longitude: null, location_source: "MANUAL" })}
+                        placeholder="603104"
                         className="w-full px-4 py-2.5 rounded-xl border border-[#CBD5E1] text-sm focus:outline-none focus:ring-2 focus:ring-[#258FE5]"
                       />
                     </div>
 
                     {/* Coordinates Readout */}
-                    <div className="sm:col-span-2 p-4 rounded-2xl bg-[#F5F9FC] border border-[#D5E4EF] flex items-center justify-between text-xs">
+                    <div className="sm:col-span-2 p-4 rounded-2xl bg-[#F5F9FC] border border-[#D5E4EF] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2 text-[#258FE5] font-medium">
-                        <MapPin className="w-4 h-4" />
-                        <span>Active Search Center: <strong>{profile.locality || profile.city}</strong></span>
+                        <MapPin className="w-4 h-4 shrink-0" />
+                        <span>Active Profile Location: <strong>{[profile.locality, profile.city, profile.state, profile.country].filter(Boolean).join(", ") || "Not set yet"}</strong></span>
                       </div>
-                      <span className="text-[#526A82] font-mono text-[11px]">
-                        Lat: {profile.home_latitude?.toFixed(4) || "12.9815"} • Lng: {profile.home_longitude?.toFixed(4) || "80.2180"}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[#526A82] font-mono text-[11px]">
+                          {profile.home_latitude != null && profile.home_longitude != null
+                            ? `Lat: ${profile.home_latitude.toFixed(4)} • Lng: ${profile.home_longitude.toFixed(4)}`
+                            : "Not pinned yet"}
+                        </span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={handleVerifyAddress}
+                          disabled={gpsDetecting}
+                          className="text-xs shrink-0"
+                        >
+                          Verify Address
+                        </Button>
+                      </div>
                     </div>
                   </div>
 
@@ -895,12 +1077,16 @@ function PatientProfileContent() {
                       <div className="flex items-center gap-2 text-xs font-semibold text-[#258FE5]">
                         <MapPin className="w-4 h-4" /> Locality & Geocoded Coordinates
                       </div>
-                      <div className="text-sm font-semibold text-[#163B63]">{profile.locality || profile.city}, {profile.state}</div>
+                      <div className="text-sm font-semibold text-[#163B63]">
+                        {[profile.locality, profile.city, profile.state].filter(Boolean).join(", ") || "Location not set yet"}
+                      </div>
                       <div className="text-xs text-[#526A82] space-y-1">
-                        <div>Address: {[profile.house_flat, profile.street_address, profile.landmark].filter(Boolean).join(", ") || "Standard locality address"}</div>
-                        <div>PIN: {profile.postal_code || "600042"}</div>
+                        <div>Address: {[profile.house_flat, profile.street_address, profile.landmark].filter(Boolean).join(", ") || "Not specified"}</div>
+                        <div>PIN: {profile.postal_code || "Not provided"}</div>
                         <div className="font-mono text-[11px] text-[#258FE5] bg-white p-1.5 rounded-lg border border-[#D5E4EF] inline-block">
-                          GPS: {profile.home_latitude?.toFixed(4) || "12.9815"}, {profile.home_longitude?.toFixed(4) || "80.2180"}
+                          {profile.home_latitude != null && profile.home_longitude != null
+                            ? `GPS: ${profile.home_latitude.toFixed(4)}, ${profile.home_longitude.toFixed(4)}`
+                            : "GPS coordinates not set"}
                         </div>
                       </div>
                     </div>

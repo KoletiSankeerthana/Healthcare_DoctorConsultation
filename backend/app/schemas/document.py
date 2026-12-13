@@ -142,7 +142,11 @@ class DocumentSummarySchema(BaseModel):
     page_count: int = 1
     file_size_bytes: int
     mime_type: str
+    file_type: Optional[str] = None
     status: str
+    has_analysis: bool = False
+    ai_summary: Optional[str] = None
+    shared_appointments_count: int = 0
     error_message: Optional[str] = None
     created_at: datetime
     updated_at: datetime

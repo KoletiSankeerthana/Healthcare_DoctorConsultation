@@ -1,15 +1,18 @@
 "use client";
 
-import React, { useState, useEffect, Suspense, useCallback } from "react";
+import React, { useState, useEffect, Suspense, useCallback, useRef } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useSearchParams, useRouter } from "next/navigation";
 import { BRAND } from "@/lib/brand";
-import { formatINR } from "@/lib/utils";
+import { formatINR, isUpcomingConsultation, isPastOrCompletedConsultation } from "@/lib/utils";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { DoctorCalendar } from "@/components/doctor/DoctorCalendar";
+import { PracticeLocationPanel } from "@/components/doctor/PracticeLocationPanel";
+import { ClinicalReportPreviewModal } from "@/components/medical-records/ClinicalReportPreviewModal";
+import { SharedAppointmentDocument } from "@/types";
 import {
   Stethoscope,
   Calendar,
@@ -37,7 +40,9 @@ import {
   User,
   Phone,
   RefreshCw,
-  KeyRound
+  KeyRound,
+  Eye,
+  Download
 } from "lucide-react";
 
 interface DoctorData {
@@ -90,13 +95,20 @@ function DoctorDashboardContent() {
 
   // Selected doctor ID strictly derived from authenticated doctor or admin param
   const paramDoctorId = searchParams.get("doctor_id") || searchParams.get("id") || "";
+  const paramTab = (searchParams.get("tab") || "").toLowerCase();
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [currentDoctorId, setCurrentDoctorId] = useState<string>("");
   const [currentDoctor, setCurrentDoctor] = useState<DoctorData | null>(null);
 
   const [selectedPatientApt, setSelectedPatientApt] = useState<any | null>(null);
-  const [activeDashboardTab, setActiveDashboardTab] = useState<"calendar" | "appointments">("calendar");
+  const [aptSharedDocs, setAptSharedDocs] = useState<SharedAppointmentDocument[]>([]);
+  const [loadingSharedDocs, setLoadingSharedDocs] = useState(false);
+  const [sharedDocsError, setSharedDocsError] = useState<string | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<SharedAppointmentDocument | null>(null);
+  const [activeDashboardTab, setActiveDashboardTab] = useState<"calendar" | "appointments" | "location">(
+    paramTab === "appointments" ? "appointments" : paramTab === "location" ? "location" : "calendar"
+  );
   const [appointmentStatusTab, setAppointmentStatusTab] = useState<"all" | "today" | "upcoming" | "completed" | "cancelled">("all");
   const [liveDoctorAppointments, setLiveDoctorAppointments] = useState<any[]>([]);
   const [appointmentsError, setAppointmentsError] = useState<string | null>(null);
@@ -105,110 +117,153 @@ function DoctorDashboardContent() {
   const [doctorNotifications, setDoctorNotifications] = useState<any[]>([]);
   const [showDoctorNotifications, setShowDoctorNotifications] = useState(false);
 
-  const fetchDoctorNotifications = useCallback(async (docId: string) => {
+  // Explicit verification state machine (no synthetic 'approved' fallback before response arrives)
+  const [verificationState, setVerificationState] = useState<"idle" | "loading" | "verified" | "pending" | "rejected" | "error">("idle");
+  const [verificationError, setVerificationError] = useState<string | null>(null);
+  const [verificationApp, setVerificationApp] = useState<any | null>(null);
+  const [retryNonce, setRetryNonce] = useState<number>(0);
+
+  const authUserRef = useRef<any>(null);
+  const redirectedRef = useRef<boolean>(false);
+  const workspaceReqSeqRef = useRef<number>(0);
+  const loadedDoctorIdRef = useRef<string>("");
+
+  useEffect(() => {
+    if (paramTab === "appointments") {
+      setActiveDashboardTab("appointments");
+    } else if (paramTab === "location") {
+      setActiveDashboardTab("location");
+    } else if (paramTab === "calendar") {
+      setActiveDashboardTab("calendar");
+    }
+  }, [paramTab]);
+
+  const fetchDoctorNotifications = useCallback(async (docId: string, signal?: AbortSignal) => {
     try {
       const res = await fetch(`/api/notifications?doctor_id=${encodeURIComponent(docId)}`, {
         headers: getDoctorRequestHeaders(),
         credentials: "include",
-        cache: "no-store"
+        cache: "no-store",
+        signal
       });
+      if (signal?.aborted) return;
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
           setDoctorNotifications(data);
         }
       }
-    } catch (e) {}
+    } catch (e: any) {
+      if (e?.name !== "AbortError") {
+        // Ignore transient notification errors
+      }
+    }
   }, []);
-
-  // Doctor Verification Application State
-  const [verificationApp, setVerificationApp] = useState<any>({
-    id: "dva-seed-001",
-    application_reference: "DOC-VER-2026-8492",
-    status: "approved",
-    registration_number: "TSMC-2015-88991",
-    issuing_council: "State Medical Council",
-    requested_documents: null,
-    rejection_reason: null
-  });
 
   const [isUploadDocModalOpen, setIsUploadDocModalOpen] = useState(false);
   const [docUploadType, setDocUploadType] = useState("council_registration");
   const [selectedFileName, setSelectedFileName] = useState("");
   const [uploadSuccessFeedback, setUploadSuccessFeedback] = useState<string | null>(null);
 
-  // 1. Resolve logged in user from AuthContext with strict role-based isolation
+  // 1. Resolve logged in user from AuthContext using stable primitive dependencies
+  const authUserId = authUser?.id || "";
+  const authUserRole = (authUser?.role || "").toLowerCase();
+  const authUserDoctorId = authUser?.doctor_id || "";
+
   useEffect(() => {
+    authUserRef.current = authUser;
     if (authLoading) return;
     setAuthError(null);
 
-    if (!isAuthenticated || !authUser) {
+    if (!isAuthenticated || !authUserId) {
       setCurrentUser(null);
       setCurrentDoctorId("");
       setCurrentDoctor(null);
+      setVerificationApp(null);
+      setVerificationState("idle");
       setLiveDoctorAppointments([]);
       setDoctorNotifications([]);
-      router.replace("/login?role=doctor&redirect=/doctor/dashboard");
+      if (!redirectedRef.current) {
+        redirectedRef.current = true;
+        router.replace("/login?role=doctor&redirect=/doctor/dashboard");
+      }
       return;
     }
 
-    const role = (authUser.role || "").toLowerCase();
-    if (role === "patient") {
-      router.replace("/patient/dashboard");
+    if (authUserRole === "patient") {
+      if (!redirectedRef.current) {
+        redirectedRef.current = true;
+        router.replace("/patient/dashboard");
+      }
       return;
     }
 
-    setCurrentUser(authUser);
+    redirectedRef.current = false;
+    setCurrentUser((prev: any) =>
+      prev?.id === authUserId && prev?.role === authUser?.role && prev?.doctor_id === authUserDoctorId
+        ? prev
+        : authUser
+    );
 
-    if (role === "doctor") {
-      if (!authUser.doctor_id) {
+    if (authUserRole === "doctor") {
+      if (!authUserDoctorId) {
         setAuthError("Your practitioner account is not linked to a verified doctor profile. Please contact administrator.");
         setCurrentDoctorId("");
         return;
       }
-      setCurrentDoctorId(authUser.doctor_id);
-    } else if (role === "admin") {
-      const resolvedId = paramDoctorId || authUser.doctor_id || "doc-sankeerthana";
-      setCurrentDoctorId(resolvedId);
-    } else {
+      setCurrentDoctorId((prev) => (prev === authUserDoctorId ? prev : authUserDoctorId));
+    } else if (authUserRole === "admin") {
+      const resolvedId = paramDoctorId || authUserDoctorId || "doc-sankeerthana";
+      setCurrentDoctorId((prev) => (prev === resolvedId ? prev : resolvedId));
+    } else if (!redirectedRef.current) {
+      redirectedRef.current = true;
       router.replace("/login?role=doctor&redirect=/doctor/dashboard");
     }
-  }, [authLoading, isAuthenticated, authUser, paramDoctorId, router]);
+  }, [authLoading, isAuthenticated, authUser, authUserId, authUserRole, authUserDoctorId, paramDoctorId, router]);
 
-  // 2. Fetch Doctor Details
-  const fetchDoctorProfile = useCallback(async (docId: string) => {
+  // 2. Fetch Doctor Profile (independent of currentUser / registrationNumber so callbacks remain completely stable)
+  const fetchDoctorProfile = useCallback(async (
+    docId: string,
+    signal?: AbortSignal
+  ): Promise<{ doctor: DoctorData | null; status: number; error: string | null }> => {
     try {
-      setLoadingDoctor(true);
       const res = await fetch(`/api/doctors/${encodeURIComponent(docId)}?workspace=true`, {
         headers: getDoctorRequestHeaders(),
         credentials: "include",
-        cache: "no-store"
+        cache: "no-store",
+        signal
       });
       if (res.ok) {
         const data = await res.json();
         if (data && data.id) {
-          setCurrentDoctor(data);
-          return;
+          if (!signal?.aborted) setCurrentDoctor(data);
+          return { doctor: data, status: res.status, error: null };
         }
+      }
+      if (res.status === 401 || res.status === 403) {
+        const errBody = await res.json().catch(() => ({}));
+        return { doctor: null, status: res.status, error: errBody.error || errBody.detail || "Authentication required." };
       }
 
       const stdRes = await fetch(`/api/doctors/${encodeURIComponent(docId)}`, {
         headers: getDoctorRequestHeaders(),
         credentials: "include",
-        cache: "no-store"
+        cache: "no-store",
+        signal
       });
       if (stdRes.ok) {
         const data = await stdRes.json();
         if (data && data.id) {
-          setCurrentDoctor(data);
-          return;
+          if (!signal?.aborted) setCurrentDoctor(data);
+          return { doctor: data, status: stdRes.status, error: null };
         }
       }
 
       const verRes = await fetch(`/api/doctor-verification/doctor/${encodeURIComponent(docId)}`, {
         headers: getDoctorRequestHeaders(),
         credentials: "include",
-        cache: "no-store"
+        cache: "no-store",
+        signal
       });
       if (verRes.ok) {
         const appData = await verRes.json();
@@ -216,9 +271,9 @@ function DoctorDashboardContent() {
           const pInfo = typeof appData.personal_info === "string" ? JSON.parse(appData.personal_info || "{}") : (appData.personal_info || {});
           const profInfo = typeof appData.professional_info === "string" ? JSON.parse(appData.professional_info || "{}") : (appData.professional_info || {});
           const regInfo = typeof appData.registration_info === "string" ? JSON.parse(appData.registration_info || "{}") : (appData.registration_info || {});
-          setCurrentDoctor({
+          const mappedDoc: DoctorData = {
             id: docId,
-            name: pInfo.full_name || currentUser?.name || "Dr. Medical Practitioner",
+            name: pInfo.full_name || authUserRef.current?.full_name || "Dr. Medical Practitioner",
             title: `Dr. ${pInfo.full_name || "Practitioner"}`,
             specialty: profInfo.specialty || "General Medicine",
             specialtySlug: (profInfo.specialty || "general-medicine").toLowerCase().replace(/ /g, "-"),
@@ -226,14 +281,14 @@ function DoctorDashboardContent() {
             experienceYears: profInfo.experience_years || 1,
             rating: 5.0,
             reviewCount: 0,
-            consultationFee: profInfo.consultation_fee || 800,
+            consultationFee: profInfo.consultation_fee ?? 800,
             consultationTypes: profInfo.consultation_modes || ["online", "in-person"],
             languages: profInfo.languages || ["English"],
             clinic: {
               name: profInfo.current_hospital || "Medical Sanctuary",
-              address: pInfo.residential_address || "Clinical Suites",
-              city: "Bangalore",
-              pincode: "560001"
+              address: profInfo.clinic_address || "",
+              city: profInfo.clinic_city || "",
+              pincode: profInfo.clinic_pincode || ""
             },
             registrationNumber: regInfo.registration_number || appData.application_reference || "Pending Verification",
             about: profInfo.biography || "Practitioner undergoing council verification.",
@@ -241,19 +296,29 @@ function DoctorDashboardContent() {
             verified: appData.status === "approved",
             featured: false,
             avatar: pInfo.photo_url || "https://images.unsplash.com/photo-1559839734-2b71ea197ec2?auto=format&fit=crop&w=600&q=80"
-          });
-          return;
+          };
+          if (!signal?.aborted) setCurrentDoctor(mappedDoc);
+          return { doctor: mappedDoc, status: verRes.status, error: null };
         }
       }
-    } catch (err) {
+
+      const fallbackErr = await verRes.json().catch(() => ({}));
+      return {
+        doctor: null,
+        status: verRes.status || stdRes.status || res.status,
+        error: fallbackErr.error || fallbackErr.detail || `Failed to load doctor profile (HTTP ${verRes.status || stdRes.status || res.status}).`
+      };
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        return { doctor: null, status: 0, error: null };
+      }
       console.error("Failed to load doctor profile:", err);
-    } finally {
-      setLoadingDoctor(false);
+      return { doctor: null, status: 503, error: err?.message || "Network error loading doctor profile." };
     }
-  }, [currentUser]);
+  }, []);
 
   // 3. Fetch Doctor Appointments
-  const fetchDoctorAppointments = useCallback(async (docId: string) => {
+  const fetchDoctorAppointments = useCallback(async (docId: string, signal?: AbortSignal) => {
     if (!docId) return;
     try {
       setLoadingAppointments(true);
@@ -261,8 +326,10 @@ function DoctorDashboardContent() {
       const res = await fetch(`/api/appointments?role=doctor&doctor_id=${encodeURIComponent(docId)}&status=all`, {
         headers: getDoctorRequestHeaders(),
         credentials: "include",
-        cache: "no-store"
+        cache: "no-store",
+        signal
       });
+      if (signal?.aborted) return;
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) {
@@ -282,7 +349,8 @@ function DoctorDashboardContent() {
             fee: item.total_amount ?? item.fee ?? 0,
             payment_status: (item.payment_status || "paid").toUpperCase(),
             meeting_room_id: item.meeting_room_id || `ROOM-${item.id}`,
-            appointment_reference: item.reference || item.appointment_reference
+            appointment_reference: item.reference || item.appointment_reference,
+            shared_documents_count: Number(item.shared_documents_count || 0)
           }));
           setLiveDoctorAppointments(mapped);
         }
@@ -291,47 +359,191 @@ function DoctorDashboardContent() {
         setAppointmentsError(errBody.error || errBody.detail || `Failed to load appointments (HTTP ${res.status}).`);
       }
     } catch (err: any) {
+      if (err?.name === "AbortError") return;
       console.error("Failed to fetch doctor appointments:", err);
       setAppointmentsError(err?.message || "Network error while loading scheduled consultations.");
     } finally {
-      setLoadingAppointments(false);
+      if (!signal?.aborted) setLoadingAppointments(false);
     }
   }, []);
 
-  // 4. Fetch Doctor Verification Application
-  const fetchDoctorVerification = useCallback(async (docId: string) => {
+  // 4. Fetch Doctor Verification Application (authenticated & abort-safe)
+  const fetchDoctorVerification = useCallback(async (
+    docId: string,
+    signal?: AbortSignal
+  ): Promise<{ app: any | null; status: number; error: string | null }> => {
     try {
-      const res = await fetch(`/api/doctor-verification/doctor/${docId}`);
+      const res = await fetch(`/api/doctor-verification/doctor/${encodeURIComponent(docId)}`, {
+        headers: getDoctorRequestHeaders(),
+        credentials: "include",
+        cache: "no-store",
+        signal
+      });
       if (res.ok) {
         const data = await res.json();
-        if (data && data.id) {
-          setVerificationApp(data);
-        } else {
-          setVerificationApp({
-            id: `dva-${docId}`,
-            application_reference: `DOC-VER-${docId.toUpperCase()}`,
-            status: "approved",
-            registration_number: currentDoctor?.registrationNumber || "TSMC-2015-88991",
-            issuing_council: "State Medical Council"
-          });
-        }
+        return { app: data && data.id ? data : null, status: res.status, error: null };
       }
-    } catch (err) {
+      if (res.status === 404) {
+        return { app: null, status: 404, error: null };
+      }
+      const errBody = await res.json().catch(() => ({}));
+      return {
+        app: null,
+        status: res.status,
+        error: errBody.error || errBody.detail || `Verification check failed (HTTP ${res.status}).`
+      };
+    } catch (err: any) {
+      if (err?.name === "AbortError") {
+        return { app: null, status: 0, error: null };
+      }
       console.error("Failed to load doctor verification", err);
+      return { app: null, status: 503, error: err?.message || "Network error checking practitioner verification." };
     }
-  }, [currentDoctor?.registrationNumber]);
+  }, []);
 
+  // 5. Run coordinated profile + verification check ONCE per doctor session (Strict-Mode & cancellation safe)
   useEffect(() => {
-    if (currentDoctorId) {
+    if (!currentDoctorId) return;
+
+    const controller = new AbortController();
+    const reqId = ++workspaceReqSeqRef.current;
+
+    if (loadedDoctorIdRef.current !== currentDoctorId) {
       setCurrentDoctor(null);
+      setVerificationApp(null);
       setLiveDoctorAppointments([]);
       setDoctorNotifications([]);
-      fetchDoctorProfile(currentDoctorId);
-      fetchDoctorAppointments(currentDoctorId);
-      fetchDoctorVerification(currentDoctorId);
-      fetchDoctorNotifications(currentDoctorId);
     }
-  }, [currentDoctorId, fetchDoctorProfile, fetchDoctorAppointments, fetchDoctorVerification, fetchDoctorNotifications]);
+
+    setLoadingDoctor(true);
+    setVerificationState("loading");
+    setVerificationError(null);
+
+    async function loadWorkspace() {
+      const [profResult, verResult] = await Promise.all([
+        fetchDoctorProfile(currentDoctorId, controller.signal),
+        fetchDoctorVerification(currentDoctorId, controller.signal),
+        fetchDoctorAppointments(currentDoctorId, controller.signal),
+        fetchDoctorNotifications(currentDoctorId, controller.signal)
+      ]);
+
+      if (controller.signal.aborted || reqId !== workspaceReqSeqRef.current) {
+        return;
+      }
+
+      loadedDoctorIdRef.current = currentDoctorId;
+      setLoadingDoctor(false);
+
+      const verData = verResult.app;
+      const docData = profResult.doctor;
+
+      if (verData) {
+        setVerificationApp(verData);
+        const st = String(verData.status || "").toLowerCase();
+        if (st === "rejected" || st === "suspended") {
+          setVerificationState("rejected");
+        } else if (st === "approved") {
+          setVerificationState("verified");
+        } else {
+          setVerificationState("pending");
+        }
+        return;
+      }
+
+      // No application row returned (404) or verification endpoint failed
+      if (verResult.status === 404 && docData) {
+        const inferredStatus = docData.verified ? "approved" : "pending_review";
+        setVerificationApp({
+          id: `dva-${currentDoctorId}`,
+          application_reference: `DOC-VER-${currentDoctorId.toUpperCase()}`,
+          status: inferredStatus,
+          registration_number: docData.registrationNumber || "Pending Verification",
+          issuing_council: "State Medical Council"
+        });
+        setVerificationState(docData.verified ? "verified" : "pending");
+        return;
+      }
+
+      if (verResult.error || profResult.error) {
+        setVerificationState("error");
+        setVerificationError(verResult.error || profResult.error || "Unable to verify practitioner credentials.");
+        return;
+      }
+
+      setVerificationState("error");
+      setVerificationError("Practitioner credentials record could not be loaded.");
+    }
+
+    loadWorkspace();
+
+    return () => {
+      controller.abort();
+    };
+  }, [
+    currentDoctorId,
+    retryNonce,
+    fetchDoctorProfile,
+    fetchDoctorVerification,
+    fetchDoctorAppointments,
+    fetchDoctorNotifications
+  ]);
+
+  const handleCalendarDataUpdated = useCallback(() => {
+    if (currentDoctorId) {
+      fetchDoctorAppointments(currentDoctorId);
+    }
+  }, [currentDoctorId, fetchDoctorAppointments]);
+
+  const handlePracticeLocationSaved = useCallback(() => {
+    if (currentDoctorId) {
+      fetchDoctorProfile(currentDoctorId);
+    }
+  }, [currentDoctorId, fetchDoctorProfile]);
+
+  useEffect(() => {
+    let active = true;
+    async function loadSharedDocsForSelectedApt() {
+      if (!selectedPatientApt?.id) {
+        setAptSharedDocs([]);
+        setSharedDocsError(null);
+        return;
+      }
+      setLoadingSharedDocs(true);
+      setSharedDocsError(null);
+      setAptSharedDocs([]);
+      try {
+        const res = await fetch(
+          `/api/appointments/${encodeURIComponent(selectedPatientApt.id)}/shared-documents`,
+          {
+            headers: getDoctorRequestHeaders(),
+            credentials: "include",
+            cache: "no-store"
+          }
+        );
+        const json = await res.json().catch(() => ({}));
+        if (!active) return;
+        if (res.ok) {
+          setAptSharedDocs(Array.isArray(json.shared_documents) ? json.shared_documents : []);
+        } else {
+          setSharedDocsError(
+            json?.error ||
+              json?.detail ||
+              "Medical reports are only accessible for confirmed consultations with patient sharing consent."
+          );
+        }
+      } catch (err: any) {
+        if (active) {
+          setSharedDocsError(err?.message || "Unable to load shared patient medical reports.");
+        }
+      } finally {
+        if (active) setLoadingSharedDocs(false);
+      }
+    }
+    loadSharedDocsForSelectedApt();
+    return () => {
+      active = false;
+    };
+  }, [selectedPatientApt]);
 
   const handleSwitchDoctor = (docId: string) => {
     if (currentUser?.role !== "admin") return;
@@ -340,12 +552,16 @@ function DoctorDashboardContent() {
   };
 
   const handleResubmitApplication = async () => {
+    if (!verificationApp?.id) return;
     try {
       const res = await fetch(`/api/doctor-verification/${verificationApp.id}/submit`, {
-        method: "POST"
+        method: "POST",
+        headers: getDoctorRequestHeaders(),
+        credentials: "include"
       });
       if (res.ok) {
         setVerificationApp((prev: any) => ({ ...prev, status: "pending_review" }));
+        setVerificationState("pending");
         setUploadSuccessFeedback("Your application has been resubmitted for administrative review.");
         setTimeout(() => setUploadSuccessFeedback(null), 4000);
       }
@@ -363,6 +579,58 @@ function DoctorDashboardContent() {
     setTimeout(() => setUploadSuccessFeedback(null), 4000);
   };
 
+  const uploadCredentialModal = isUploadDocModalOpen ? (
+    <Modal
+      isOpen={isUploadDocModalOpen}
+      onClose={() => setIsUploadDocModalOpen(false)}
+      title="Upload Additional Professional Credential"
+      description="Submit supporting registration certificates, fellowship degrees, or hospital employment evidence."
+      size="md"
+      className="bg-white"
+    >
+      <form onSubmit={handleDocUploadSubmit} className="space-y-4 pt-2 text-left text-xs">
+        <div className="space-y-1">
+          <label className="font-semibold text-[#18372B]">Document Category *</label>
+          <select
+            value={docUploadType}
+            onChange={(e) => setDocUploadType(e.target.value)}
+            className="w-full px-3.5 py-2.5 rounded-xl border border-[#D5E4EF] bg-[#F5F9FC] focus:bg-white focus:outline-none focus:border-[#258FE5]"
+          >
+            <option value="council_registration">Medical Registration Certificate / Renewal Evidence</option>
+            <option value="specialization_degree">Postgraduate / Specialization Degree</option>
+            <option value="experience_certificate">Hospital / Clinical Experience Certificate</option>
+            <option value="cme_certificate">CME Credit Certificate</option>
+            <option value="other">Other Statutory Credential</option>
+          </select>
+        </div>
+
+        <div className="space-y-1">
+          <label className="font-semibold text-[#18372B]">Select File (PDF, JPG, PNG, DOCX - Max 10MB) *</label>
+          <input
+            type="file"
+            required
+            onChange={(e) => {
+              if (e.target.files && e.target.files[0]) {
+                setSelectedFileName(e.target.files[0].name);
+              }
+            }}
+            accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
+            className="w-full px-3.5 py-2.5 rounded-xl border border-[#D5E4EF] bg-[#F5F9FC] focus:bg-white focus:outline-none"
+          />
+        </div>
+
+        <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#D5E4EF]">
+          <Button variant="outline" size="sm" type="button" onClick={() => setIsUploadDocModalOpen(false)}>
+            Cancel
+          </Button>
+          <Button variant="primary" size="sm" type="submit" className="bg-[#244C3B] hover:bg-[#18372B]">
+            Upload &amp; Attach
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  ) : null;
+
   if (authError) {
     return (
       <div className="min-h-screen bg-[#EDF5FA] py-20 px-4 flex flex-col items-center justify-center font-serif text-[#163B63] text-center space-y-4">
@@ -376,7 +644,7 @@ function DoctorDashboardContent() {
     );
   }
 
-  if (authLoading || !currentDoctorId || (!currentDoctor && loadingDoctor)) {
+  if (authLoading || !currentDoctorId || verificationState === "idle" || verificationState === "loading") {
     return (
       <div className="min-h-screen bg-[#EDF5FA] py-20 flex flex-col items-center justify-center font-serif text-[#163B63]">
         <div className="w-12 h-12 border-3 border-[#258FE5] border-t-transparent rounded-full animate-spin mb-4" />
@@ -386,7 +654,150 @@ function DoctorDashboardContent() {
     );
   }
 
-  // Active doctor resolution (fallback to authenticated user profile if doctor record is still loading)
+  if (verificationState === "error") {
+    return (
+      <div className="min-h-screen bg-[#EDF5FA] py-20 px-4 flex flex-col items-center justify-center font-serif text-[#163B63] text-center space-y-4">
+        <AlertCircle className="w-10 h-10 text-rose-600" />
+        <h2 className="text-xl font-medium">Unable to Verify Practitioner Credentials</h2>
+        <p className="text-xs text-[#526A82] max-w-md">
+          {verificationError || "A temporary error occurred while contacting the clinical verification service."}
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => setRetryNonce((n) => n + 1)}
+            leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+          >
+            Retry Verification
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => router.push("/login?role=doctor")}>
+            Return to Doctor Login
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (verificationState === "rejected") {
+    return (
+      <div className="min-h-screen bg-[#EDF5FA] py-16 px-4 flex flex-col items-center justify-center font-serif text-[#163B63]">
+        <div className="max-w-lg w-full rounded-[32px] bg-white border border-rose-200 p-8 shadow-editorial space-y-5 text-center">
+          <div className="w-14 h-14 rounded-full bg-rose-50 text-rose-600 border border-rose-200 flex items-center justify-center mx-auto">
+            <AlertTriangle className="w-7 h-7" />
+          </div>
+          <div className="space-y-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-rose-700">
+              Credential Verification Declined
+            </span>
+            <h2 className="text-2xl font-normal text-[#163B63]">
+              {currentDoctor?.name || currentUser?.full_name || "Practitioner Application"}
+            </h2>
+            {verificationApp?.application_reference && (
+              <p className="text-xs font-mono text-[#526A82]">
+                Reference: {verificationApp.application_reference}
+              </p>
+            )}
+          </div>
+          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-left text-xs text-rose-900 space-y-1">
+            <div className="font-semibold">Reason Provided by Clinical Verification Board:</div>
+            <p className="leading-relaxed">
+              {verificationApp?.rejection_reason ||
+                verificationApp?.reviews?.find((r: any) => r?.action === "reject")?.justification ||
+                verificationApp?.history?.find((h: any) => h?.new_status === "rejected" && h?.reason)?.reason ||
+                "Your practitioner registration or supporting medical council documentation could not be verified."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setIsUploadDocModalOpen(true)}
+              leftIcon={<Upload className="w-3.5 h-3.5" />}
+            >
+              Upload Supporting Document
+            </Button>
+            {verificationApp?.id && (
+              <Button variant="outline" size="sm" onClick={handleResubmitApplication}>
+                Resubmit Application
+              </Button>
+            )}
+          </div>
+        </div>
+        {uploadCredentialModal}
+      </div>
+    );
+  }
+
+  if (verificationState === "pending") {
+    const reqDocs = Array.isArray(verificationApp?.requested_documents)
+      ? verificationApp.requested_documents
+      : [];
+    return (
+      <div className="min-h-screen bg-[#EDF5FA] py-16 px-4 flex flex-col items-center justify-center font-serif text-[#163B63]">
+        <div className="max-w-lg w-full rounded-[32px] bg-white border border-amber-200 p-8 shadow-editorial space-y-5 text-center">
+          <div className="w-14 h-14 rounded-full bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center mx-auto">
+            <Clock className="w-7 h-7" />
+          </div>
+          <div className="space-y-1.5">
+            <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-amber-700">
+              Verification Pending Administrative Review
+            </span>
+            <h2 className="text-2xl font-normal text-[#163B63]">
+              {currentDoctor?.name || currentUser?.full_name || "Practitioner Workspace"}
+            </h2>
+            {verificationApp?.application_reference && (
+              <p className="text-xs font-mono text-[#526A82]">
+                Reference: {verificationApp.application_reference} • Status:{" "}
+                {String(verificationApp?.status || "pending_review").replace(/_/g, " ")}
+              </p>
+            )}
+          </div>
+          <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-left text-xs text-amber-900 space-y-2">
+            <p className="leading-relaxed">
+              Your practitioner credentials and medical council registration are currently being verified by the Healvia administration team. You will receive access to schedule and consult patients once approved.
+            </p>
+            {reqDocs.length > 0 && (
+              <div>
+                <div className="font-semibold mb-1">Additional Documents Requested:</div>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  {reqDocs.map((d: any, idx: number) => (
+                    <li key={idx}>{typeof d === "string" ? d : d?.label || d?.document_type || JSON.stringify(d)}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+          {uploadSuccessFeedback && (
+            <div className="p-3 rounded-xl bg-[#EFF4ED] border border-[#9CAF96]/40 text-xs text-[#244C3B]">
+              {uploadSuccessFeedback}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setIsUploadDocModalOpen(true)}
+              leftIcon={<Upload className="w-3.5 h-3.5" />}
+            >
+              Upload Supporting Credential
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              leftIcon={<RefreshCw className="w-3.5 h-3.5" />}
+            >
+              Refresh Status
+            </Button>
+          </div>
+        </div>
+        {uploadCredentialModal}
+      </div>
+    );
+  }
+
+  // Active doctor resolution
   const activeDoctor: DoctorData = currentDoctor || {
     id: currentDoctorId || "doc-pending",
     name: currentUser?.name || currentUser?.full_name || "Dr. Medical Practitioner",
@@ -403,18 +814,18 @@ function DoctorDashboardContent() {
     clinic: {
       name: "Medical Sanctuary",
       address: "Healthcare Complex",
-      city: "Bangalore",
-      pincode: "560001",
+      city: "Chennai",
+      pincode: "600001",
     },
-    registrationNumber: verificationApp?.registration_number || "Pending Council Review",
-    about: "Clinical practitioner profile undergoing credentials verification.",
+    registrationNumber: verificationApp?.registration_number || "Verified",
+    about: "Verified Healvia clinical practitioner.",
     expertise: ["General Medicine"],
-    verified: verificationApp?.status === "approved",
+    verified: verificationState === "verified",
     featured: false,
     avatar: "https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&w=600&q=80"
   };
 
-  const isApproved = verificationApp.status === "approved" || activeDoctor.verified;
+  const isApproved = verificationState === "verified" || verificationApp?.status === "approved" || activeDoctor.verified;
 
   return (
     <div className="min-h-screen bg-[#EDF5FA] py-10 lg:py-14 text-left font-serif">
@@ -645,6 +1056,17 @@ function DoctorDashboardContent() {
             <CalendarRange className="w-4 h-4 shrink-0" />
             <span className="whitespace-nowrap">Booked Visits Roster ({liveDoctorAppointments.length})</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveDashboardTab("location")}
+            className={`px-4 py-2.5 rounded-xl text-xs font-semibold transition-all flex items-center gap-2 whitespace-nowrap shrink-0 ${activeDashboardTab === "location"
+              ? "bg-[#163B63] text-white shadow-xs"
+              : "bg-white text-[#526A82] hover:text-[#163B63] border border-[#D5E4EF]"
+              }`}
+          >
+            <Building2 className="w-4 h-4 shrink-0" />
+            <span className="whitespace-nowrap">Practice Location</span>
+          </button>
         </div>
 
         {activeDashboardTab === "calendar" ? (
@@ -652,9 +1074,14 @@ function DoctorDashboardContent() {
             key={activeDoctor.id}
             doctorId={activeDoctor.id}
             doctorName={activeDoctor.name}
-            onDataUpdated={() => {
-              if (currentDoctorId) fetchDoctorAppointments(currentDoctorId);
-            }}
+            onDataUpdated={handleCalendarDataUpdated}
+          />
+        ) : activeDashboardTab === "location" ? (
+          <PracticeLocationPanel
+            doctorId={activeDoctor.id}
+            initialClinic={activeDoctor.clinic}
+            initialConsultationTypes={activeDoctor.consultationTypes}
+            onSaved={handlePracticeLocationSaved}
           />
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -682,8 +1109,8 @@ function DoctorDashboardContent() {
                 {(() => {
                   const todayIst = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
                   const todayCount = liveDoctorAppointments.filter((a) => a.date === todayIst && a.status !== "cancelled").length;
-                  const upcomingCount = liveDoctorAppointments.filter((a) => ["confirmed", "upcoming", "in-progress"].includes(a.status)).length;
-                  const completedCount = liveDoctorAppointments.filter((a) => a.status === "completed").length;
+                  const upcomingCount = liveDoctorAppointments.filter((a) => isUpcomingConsultation(a)).length;
+                  const completedCount = liveDoctorAppointments.filter((a) => isPastOrCompletedConsultation(a)).length;
                   const cancelledCount = liveDoctorAppointments.filter((a) => a.status === "cancelled").length;
                   const tabs = [
                     { id: "all", label: `All (${liveDoctorAppointments.length})` },
@@ -694,8 +1121,8 @@ function DoctorDashboardContent() {
                   ] as const;
                   const filteredRoster = liveDoctorAppointments.filter((a) => {
                     if (appointmentStatusTab === "today") return a.date === todayIst && a.status !== "cancelled";
-                    if (appointmentStatusTab === "upcoming") return ["confirmed", "upcoming", "in-progress"].includes(a.status);
-                    if (appointmentStatusTab === "completed") return a.status === "completed";
+                    if (appointmentStatusTab === "upcoming") return isUpcomingConsultation(a);
+                    if (appointmentStatusTab === "completed") return isPastOrCompletedConsultation(a);
                     if (appointmentStatusTab === "cancelled") return a.status === "cancelled";
                     return true;
                   });
@@ -759,6 +1186,12 @@ function DoctorDashboardContent() {
                                 }`}>
                                 {item.status}
                               </span>
+                              {(item.shared_documents_count || 0) > 0 && (
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#EAF5FC] text-[#258FE5] border border-[#D5E4EF] flex items-center gap-1">
+                                  <FileText className="w-3 h-3" />
+                                  {item.shared_documents_count} Shared Report{item.shared_documents_count === 1 ? "" : "s"}
+                                </span>
+                              )}
                             </div>
 
                             <p className="text-xs text-[#526A82] font-light">
@@ -900,6 +1333,190 @@ function DoctorDashboardContent() {
                 )}
               </div>
 
+              {/* Patient Medical Records Shared Specifically For This Confirmed Appointment */}
+              <div className="p-4 rounded-2xl bg-white border border-[#D5E4EF] space-y-3">
+                <div className="flex items-center justify-between border-b border-[#D5E4EF] pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-[#20B8AD]" />
+                    <span className="font-semibold text-[#163B63] text-sm">
+                      Patient Medical Records
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-[#526A82]">
+                    Shared strictly for {selectedPatientApt.appointment_reference || selectedPatientApt.id}
+                  </span>
+                </div>
+
+                {loadingSharedDocs ? (
+                  <div className="py-5 text-center text-[#526A82] flex items-center justify-center gap-2">
+                    <RefreshCw className="w-4 h-4 animate-spin text-[#258FE5]" />
+                    <span>Verifying consent and loading shared records...</span>
+                  </div>
+                ) : sharedDocsError ? (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 flex items-center gap-2">
+                    <Lock className="w-4 h-4 shrink-0 text-amber-700" />
+                    <span>{sharedDocsError}</span>
+                  </div>
+                ) : aptSharedDocs.length === 0 ? (
+                  <div className="p-4 rounded-xl bg-[#F5F9FC] border border-dashed border-[#D5E4EF] text-center text-[#526A82]">
+                    No medical reports have been shared by the patient for this appointment.
+                  </div>
+                ) : (
+                  <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
+                    {aptSharedDocs.map((doc) => {
+                      const extLabs = doc.extracted_information?.laboratory_results || [];
+                      const abnormalLabs = doc.extracted_information?.abnormal_results || [];
+                      const extRx = doc.extracted_information?.prescriptions || [];
+
+                      return (
+                        <div
+                          key={doc.share_id || doc.document_id}
+                          className="p-3.5 rounded-2xl bg-[#F8FBFE] border border-[#D5E4EF] space-y-3"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <FileText className="w-4 h-4 text-[#258FE5] shrink-0" />
+                                <span className="font-bold text-[#163B63] text-xs truncate">
+                                  {doc.title || doc.original_filename}
+                                </span>
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-[#D5E4EF] text-[#526A82]">
+                                  {doc.file_type}
+                                </span>
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                                  Patient Consented
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-[#526A82] flex flex-wrap items-center gap-2">
+                                <span>Category: <strong>{doc.document_category}</strong></span>
+                                <span>•</span>
+                                <span>
+                                  Uploaded: {doc.upload_date ? new Date(doc.upload_date).toLocaleDateString("en-IN") : "N/A"}
+                                </span>
+                                {doc.shared_at && (
+                                  <>
+                                    <span>•</span>
+                                    <span>
+                                      Shared: {new Date(doc.shared_at).toLocaleDateString("en-IN")}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                              {doc.patient_description && (
+                                <p className="text-[11px] text-[#163B63] bg-white px-2.5 py-1.5 rounded-lg border border-[#D5E4EF]">
+                                  <strong>Patient Note:</strong> {doc.patient_description}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                leftIcon={<Eye className="w-3.5 h-3.5" />}
+                                onClick={() => setPreviewDoc(doc)}
+                                className="h-8 text-[11px]"
+                              >
+                                View Report
+                              </Button>
+                              <a href={doc.download_url} download={doc.original_filename || "medical_report"}>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  leftIcon={<Download className="w-3.5 h-3.5" />}
+                                  className="h-8 text-[11px]"
+                                >
+                                  Download Report
+                                </Button>
+                              </a>
+                            </div>
+                          </div>
+
+                          {/* Extracted Parameters vs AI Analysis Summary (clearly distinguished) */}
+                          {(extLabs.length > 0 || extRx.length > 0) && (
+                            <div className="p-3 rounded-xl bg-white border border-[#D5E4EF] space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[11px] font-bold text-[#163B63]">
+                                  Extracted Document Values
+                                </span>
+                                {abnormalLabs.length > 0 && (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
+                                    {abnormalLabs.length} Abnormal Flag{abnormalLabs.length === 1 ? "" : "s"}
+                                  </span>
+                                )}
+                              </div>
+                              {extLabs.length > 0 && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  {extLabs.slice(0, 6).map((lab) => {
+                                    const isAbnormal = ["high", "low", "abnormal", "critical"].includes(
+                                      (lab.flag || "").toLowerCase()
+                                    );
+                                    return (
+                                      <div
+                                        key={lab.id}
+                                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center justify-between ${
+                                          isAbnormal
+                                            ? "bg-rose-50 border-rose-200 text-rose-900"
+                                            : "bg-[#F8FBFE] border-[#D5E4EF] text-[#163B63]"
+                                        }`}
+                                      >
+                                        <span className="truncate font-medium">{lab.parameter_name}</span>
+                                        <span className="font-mono font-bold ml-2 shrink-0">
+                                          {lab.result_value} {lab.unit || ""}{" "}
+                                          {isAbnormal ? `(${lab.flag.toUpperCase()})` : ""}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                              {extRx.length > 0 && (
+                                <div className="space-y-1">
+                                  {extRx.slice(0, 4).map((rx) => (
+                                    <div key={rx.id} className="text-[11px] text-[#526A82]">
+                                      • <strong className="text-[#163B63]">{rx.medication_name}</strong>{" "}
+                                      {[rx.dosage, rx.frequency, rx.duration].filter(Boolean).join(" • ")}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {doc.has_analysis && doc.ai_analysis_summary ? (
+                            <div className="p-3 rounded-xl bg-[#EAF5FC]/70 border border-[#D5E4EF] space-y-1.5">
+                              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#163B63]">
+                                <Sparkles className="w-3.5 h-3.5 text-[#258FE5]" />
+                                <span>Existing AI Analysis Summary (Supportive Only)</span>
+                              </div>
+                              <p className="text-[11px] text-[#163B63] leading-relaxed">
+                                {doc.ai_analysis_summary.simple_summary}
+                              </p>
+                              {doc.ai_analysis_summary.important_findings?.length > 0 && (
+                                <ul className="list-disc pl-4 text-[11px] text-[#526A82] space-y-0.5">
+                                  {doc.ai_analysis_summary.important_findings.slice(0, 4).map((f, i) => (
+                                    <li key={i}>{f}</li>
+                                  ))}
+                                </ul>
+                              )}
+                              {doc.ai_analysis_summary.emergency_warning && (
+                                <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-semibold">
+                                  Red Flag Note: {doc.ai_analysis_summary.emergency_warning}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-[#526A82] italic">
+                              No pre-generated AI summary available — review original uploaded document above.
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#D5E4EF]">
                 {selectedPatientApt.type === "online" && (
                   <Link
@@ -928,58 +1545,12 @@ function DoctorDashboardContent() {
           </Modal>
         )}
 
-        {/* Modal: Upload Additional Credential Document */}
-        {isUploadDocModalOpen && (
-          <Modal
-            isOpen={isUploadDocModalOpen}
-            onClose={() => setIsUploadDocModalOpen(false)}
-            title="Upload Additional Professional Credential"
-            description="Submit supporting registration certificates, fellowship degrees, or hospital employment evidence."
-            size="md"
-            className="bg-white"
-          >
-            <form onSubmit={handleDocUploadSubmit} className="space-y-4 pt-2 text-left text-xs">
-              <div className="space-y-1">
-                <label className="font-semibold text-[#18372B]">Document Category *</label>
-                <select
-                  value={docUploadType}
-                  onChange={(e) => setDocUploadType(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#D5E4EF] bg-[#F5F9FC] focus:bg-white focus:outline-none focus:border-[#258FE5]"
-                >
-                  <option value="council_registration">Medical Registration Certificate / Renewal Evidence</option>
-                  <option value="specialization_degree">Postgraduate / Specialization Degree</option>
-                  <option value="experience_certificate">Hospital / Clinical Experience Certificate</option>
-                  <option value="cme_certificate">CME Credit Certificate</option>
-                  <option value="other">Other Statutory Credential</option>
-                </select>
-              </div>
+        <ClinicalReportPreviewModal
+          doc={previewDoc}
+          onClose={() => setPreviewDoc(null)}
+        />
 
-              <div className="space-y-1">
-                <label className="font-semibold text-[#18372B]">Select File (PDF, JPG, PNG, DOCX - Max 10MB) *</label>
-                <input
-                  type="file"
-                  required
-                  onChange={(e) => {
-                    if (e.target.files && e.target.files[0]) {
-                      setSelectedFileName(e.target.files[0].name);
-                    }
-                  }}
-                  accept=".pdf,.jpg,.jpeg,.png,.webp,.doc,.docx"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#D5E4EF] bg-[#F5F9FC] focus:bg-white focus:outline-none"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#D5E4EF]">
-                <Button variant="outline" size="sm" type="button" onClick={() => setIsUploadDocModalOpen(false)}>
-                  Cancel
-                </Button>
-                <Button variant="primary" size="sm" type="submit" className="bg-[#244C3B] hover:bg-[#18372B]">
-                  Upload & Attach
-                </Button>
-              </div>
-            </form>
-          </Modal>
-        )}
+        {uploadCredentialModal}
 
       </div>
     </div>

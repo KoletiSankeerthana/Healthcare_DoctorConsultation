@@ -18,6 +18,7 @@ import {
   AlertCircle
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { getClientAuthHeaders } from "@/lib/utils";
 
 interface ParameterDataPoint {
   date: string;
@@ -65,7 +66,8 @@ function CompareContent() {
       const docIds = idsQuery.split(",").filter(Boolean);
       const res = await fetch("/api/medical-documents/compare", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getClientAuthHeaders() },
+        credentials: "include",
         body: JSON.stringify({ document_ids: docIds })
       });
       if (res.ok) {

@@ -1573,159 +1573,40 @@ def find_nearby_doctors(
     specialties: Optional[List[str]] = None,
     initial_radius_km: float = 5.0,
     min_results: int = 2,
-    city: Optional[str] = "Chennai"
+    city: Optional[str] = None,
+    consultation_type: str = "all",
+    sort_by: str = "relevance",
+    search: str = "",
+    min_exp: Optional[int] = None,
+    max_fee: Optional[float] = None,
+    min_rating: Optional[float] = None,
+    page: int = 1,
+    limit: int = 20,
+    allow_beyond_max_radius: bool = False,
 ) -> Dict[str, Any]:
     """
-    Discovers verified doctors near coordinates using Great-Circle Haversine distance,
-    with progressive radius expansion (5 km -> 10 km -> 20 km -> regional).
-    Integrates real-time availability slots and location details.
+    Delegates to the unified geospatial discovery engine so symptom triage and
+    doctor directory share identical Haversine ranking and radius expansion logic.
     """
-    from backend.app.services.patient_service import calculate_haversine_distance, LOCALITY_GEO_CACHE
-
-    db = SessionLocal()
     try:
-        query = db.query(DoctorProfile).filter(DoctorProfile.verified == True)
-        all_verified_docs = query.all()
+        from backend.app.services.discovery_service import discover_nearby_doctors
+    except ImportError:
+        from app.services.discovery_service import discover_nearby_doctors
 
-        spec_set = set([s.lower().strip() for s in (specialties or []) if s.strip()])
-
-        # Pre-process all doctors with distances
-        candidate_doctors = []
-        for doc in all_verified_docs:
-            doc_lat = doc.latitude
-            doc_lng = doc.longitude
-
-            # If doctor has no lat/lng, attempt to lookup from locality or city
-            if doc_lat is None or doc_lng is None:
-                loc_key = (doc.clinic_locality or doc.clinic_city or "Chennai").lower()
-                matched_geo = None
-                for k, v in LOCALITY_GEO_CACHE.items():
-                    if k in loc_key or loc_key in k:
-                        matched_geo = v
-                        break
-                if matched_geo:
-                    doc_lat, doc_lng = matched_geo[0], matched_geo[1]
-                else:
-                    doc_lat, doc_lng = 13.0827, 80.2707
-
-            dist_km = calculate_haversine_distance(latitude, longitude, doc_lat, doc_lng)
-
-            # Specialty match score
-            doc_spec = (doc.specialty or "").lower()
-            is_specialty_match = False
-            if not spec_set:
-                is_specialty_match = True
-            else:
-                for s in spec_set:
-                    if s in doc_spec or doc_spec in s:
-                        is_specialty_match = True
-                        break
-
-            candidate_doctors.append({
-                "doc": doc,
-                "distance_km": dist_km,
-                "is_specialty_match": is_specialty_match,
-                "lat": doc_lat,
-                "lng": doc_lng
-            })
-
-        # Separate candidates into specialty matched and general fallback
-        matched_candidates = [c for c in candidate_doctors if c["is_specialty_match"]]
-        fallback_candidates = [c for c in candidate_doctors if not c["is_specialty_match"] and "general" in (c["doc"].specialty or "").lower()]
-
-        # Radius expansion sequence: 5 km -> 10 km -> 20 km -> 50 km
-        expansion_radii = [initial_radius_km, 10.0, 20.0, 50.0]
-        selected_radius = expansion_radii[0]
-        selected_list = []
-        is_expanded = False
-
-        for radius in expansion_radii:
-            in_radius = [c for c in matched_candidates if c["distance_km"] <= radius]
-            if len(in_radius) >= min_results:
-                selected_radius = radius
-                selected_list = in_radius
-                if radius > initial_radius_km:
-                    is_expanded = True
-                break
-        
-        # If still fewer than min_results, take all available matched candidates sorted by distance
-        if len(selected_list) < min_results:
-            is_expanded = True
-            matched_candidates.sort(key=lambda x: (x["distance_km"], -x["doc"].rating))
-            selected_list = matched_candidates[:8]
-            selected_radius = max([c["distance_km"] for c in selected_list], default=25.0)
-
-        # If still empty, add general physicians nearby
-        if len(selected_list) < min_results:
-            fallback_candidates.sort(key=lambda x: x["distance_km"])
-            for c in fallback_candidates:
-                if c not in selected_list:
-                    selected_list.append(c)
-                if len(selected_list) >= 4:
-                    break
-
-        # Sort final selection by distance ascending, then rating descending
-        selected_list.sort(key=lambda x: (x["distance_km"], -x["doc"].rating))
-
-        # Format output payload
-        expansion_message = (
-            f"Expanded search to {int(selected_radius)} km to connect you with top-rated verified specialists."
-            if is_expanded and selected_radius > initial_radius_km
-            else f"Showing top verified specialists within {int(selected_radius)} km."
-        )
-
-        results = []
-        for item in selected_list:
-            doc = item["doc"]
-            dist_km = item["distance_km"]
-            avail_info = get_doctor_realtime_availability(db, doc.id)
-
-            locality_display = doc.clinic_locality or doc.clinic_city or "Chennai"
-            distance_label = f"{dist_km} km away in {locality_display}"
-
-            qualifications = doc.qualifications if isinstance(doc.qualifications, list) else (
-                json.loads(doc.qualifications) if doc.qualifications and doc.qualifications.startswith("[") else ["MBBS"]
-            )
-            consult_types = doc.consultation_types if isinstance(doc.consultation_types, list) else (
-                json.loads(doc.consultation_types) if doc.consultation_types and doc.consultation_types.startswith("[") else ["online", "in-person"]
-            )
-
-            results.append({
-                "id": doc.id,
-                "name": doc.name,
-                "title": doc.title or f"Consultant {doc.specialty}",
-                "specialty": doc.specialty,
-                "specialty_slug": doc.specialty_slug or doc.specialty.lower().replace(" ", "-"),
-                "qualifications": qualifications,
-                "experience_years": doc.experience_years or 5,
-                "rating": doc.rating or 4.9,
-                "review_count": doc.review_count or 120,
-                "consultation_fee": doc.consultation_fee or 800.0,
-                "consultation_types": consult_types,
-                "clinic_name": doc.clinic_name or f"{doc.name} Practice",
-                "clinic_address": doc.clinic_address or f"{locality_display}, Chennai",
-                "clinic_locality": locality_display,
-                "clinic_city": doc.clinic_city or "Chennai",
-                "latitude": item["lat"],
-                "longitude": item["lng"],
-                "distance_km": dist_km,
-                "distance_label": distance_label,
-                "is_nearby": True,
-                "available_today": avail_info["available_today"],
-                "next_available_slot": avail_info["next_available_slot"],
-                "today_hours": avail_info["today_hours"],
-                "avatar": doc.avatar or "https://images.unsplash.com/photo-1622253692010-333f2da6031d?auto=format&fit=crop&w=600&q=80",
-                "verified": bool(doc.verified),
-                "recommendation_reason": f"Top verified {doc.specialty} specialist {distance_label}."
-            })
-
-        return {
-            "radius_used_km": selected_radius,
-            "is_expanded": is_expanded,
-            "expansion_message": expansion_message,
-            "total_found": len(results),
-            "doctors": results
-        }
-    finally:
-        db.close()
+    return discover_nearby_doctors(
+        latitude=latitude,
+        longitude=longitude,
+        radius_km=initial_radius_km,
+        specialties=specialties,
+        consultation_type=consultation_type,
+        search=search,
+        sort_by=sort_by,
+        min_exp=min_exp,
+        max_fee=max_fee,
+        min_rating=min_rating,
+        page=page,
+        limit=limit,
+        min_results=min_results,
+        allow_beyond_max_radius=allow_beyond_max_radius,
+    )
 

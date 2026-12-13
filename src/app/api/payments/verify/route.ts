@@ -37,14 +37,20 @@ async function dispatchFallbackSeparatedEmails(data: any, user: any) {
         doctorName: apt.doctor_name || meta.doctor_name || "Consulting Doctor",
         appointmentReference: apt.appointment_reference || apt.reference || o.order_reference,
         appointmentId: apt.id
-      }).catch(() => {});
+      }).catch((err) => {
+        console.warn("[Payment API] Fallback payment receipt dispatch warning:", err?.message || err);
+      });
     }
   }
   if (data?.appointment && !data?.reconciliation_required) {
-    const patSent = backendEmails?.appointment_confirmation?.patient?.success;
-    const docSent = backendEmails?.appointment_confirmation?.doctor?.success;
-    if (!patSent || !docSent) {
-      await sendAppointmentConfirmationEmails(data.appointment).catch(() => {});
+    const patRes = backendEmails?.appointment_confirmation?.patient;
+    const docRes = backendEmails?.appointment_confirmation?.doctor;
+    const patDone = Boolean(patRes?.success || patRes?.status === "duplicate");
+    const docDone = Boolean(docRes?.success || docRes?.status === "duplicate");
+    if (!patDone || !docDone) {
+      await sendAppointmentConfirmationEmails(data.appointment).catch((err) => {
+        console.warn("[Payment API] Fallback appointment confirmation dispatch warning:", err?.message || err);
+      });
     }
   }
 }

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { sendPasswordResetOtpEmail } from "@/lib/emailService";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { backendErrorResponse, fetchBackendWithRetry, getBackendApiUrl, isLocalPythonBridgeAllowed } from "@/lib/backendUrl";
 
 export async function POST(request: NextRequest) {
   try {
@@ -28,33 +28,33 @@ export async function POST(request: NextRequest) {
 
     // 1. Try FastAPI backend over HTTP (Render or Localhost)
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 7000);
-      const apiRes = await fetch(`${backendUrl}/auth/forgot-password`, {
+      const apiRes = await fetchBackendWithRetry(`${backendUrl}/auth/forgot-password`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, role }),
-        signal: controller.signal
+        timeoutMs: 12000
       });
-      clearTimeout(timeoutId);
 
       if (apiRes.ok) {
         dbRes = await apiRes.json();
       } else {
         const errJson = await apiRes.json().catch(() => ({}));
-        if (apiRes.status === 404) {
+        if (!isLocalPythonBridgeAllowed(backendUrl) || apiRes.status < 500) {
           return NextResponse.json(
             { error: errJson.detail || `No registered ${role} account found with that email address.` },
-            { status: 404 }
+            { status: apiRes.status }
           );
         }
       }
     } catch (netErr: any) {
-      console.warn("[ForgotPassword] FastAPI call timed out or unreachable, using local bridge fallback:", netErr.message);
+      console.warn("[ForgotPassword] FastAPI call failed:", netErr?.message);
+      if (!isLocalPythonBridgeAllowed(backendUrl)) {
+        return backendErrorResponse(netErr, "Password reset service");
+      }
     }
 
-    // 2. Direct Python DB bridge fallback
-    if (!dbRes) {
+    // 2. Direct Python DB bridge fallback (local development only)
+    if (!dbRes && isLocalPythonBridgeAllowed(backendUrl)) {
       dbRes = callDbBridge("auth_request_password_reset_otp", [], { email, role });
     }
 

@@ -1,7 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/server-auth";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
+import {
+  backendErrorResponse,
+  fetchBackendWithRetry,
+  forwardJsonResponse,
+  getBackendApiUrl,
+  isLocalPythonBridgeAllowed
+} from "@/lib/backendUrl";
 import { callDbBridge } from "@/lib/dbBridge";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   const { user, error } = await requireAuth(request, ["admin"]);
@@ -11,96 +19,82 @@ export async function GET(request: NextRequest) {
   const search = searchParams.get("search") || "";
   const statusFilter = searchParams.get("status_filter") || "all";
   const backendUrl = getBackendApiUrl();
+  const authHeader = getBackendAuthorizationHeader(request, user);
 
-  // 1. Try FastAPI backend over HTTP
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
     const queryString = searchParams.toString();
-    const apiRes = await fetch(`${backendUrl}/doctors/admin/all-doctors?${queryString}`, {
-      headers: {
-        Authorization: request.headers.get("authorization") || `Bearer ${user.session_token || ""}`,
-      },
-      signal: controller.signal
+    const apiRes = await fetchBackendWithRetry(`${backendUrl}/doctors/admin/all-doctors?${queryString}`, {
+      headers: authHeader ? { Authorization: authHeader } : {},
+      timeoutMs: 12000
     });
-    clearTimeout(timeoutId);
-
-    if (apiRes.ok) {
-      const data = await apiRes.json();
-      return NextResponse.json(data);
+    if (apiRes.ok || !isLocalPythonBridgeAllowed(backendUrl) || apiRes.status < 500) {
+      return await forwardJsonResponse(apiRes, "Failed to load doctors.");
     }
-  } catch (netErr: any) {
-    console.warn("[AdminDoctorsAPI] FastAPI call failed, falling back to dbBridge:", netErr.message);
+  } catch (netErr: unknown) {
+    if (!isLocalPythonBridgeAllowed(backendUrl)) {
+      return backendErrorResponse(netErr, "Admin doctors service");
+    }
   }
 
-  // 2. High-reliability fallback to local database via dbBridge
-  try {
-    const payload = { search, status_filter: statusFilter };
-    const bridgeRes = callDbBridge<{ success: boolean; total: number; doctors: any[] }>(
-      "admin_list_doctors",
-      [],
-      payload
-    );
-
-    if (bridgeRes && bridgeRes.success) {
-      return NextResponse.json(bridgeRes);
-    }
-  } catch (bridgeErr: any) {
-    console.error("[AdminDoctorsAPI] dbBridge fallback error:", bridgeErr);
+  const bridgeRes = callDbBridge<{ success: boolean; total: number; doctors: any[] }>(
+    "admin_list_doctors",
+    [],
+    { search, status_filter: statusFilter }
+  );
+  if (bridgeRes && bridgeRes.success) {
+    return NextResponse.json(bridgeRes);
   }
-
-  return NextResponse.json({ success: true, total: 0, doctors: [] });
+  return NextResponse.json({ error: "Unable to load admin doctors." }, { status: 503 });
 }
 
 export async function PATCH(request: NextRequest) {
   const { user, error } = await requireAuth(request, ["admin"]);
   if (error) return error;
 
+  let body: any;
   try {
-    const body = await request.json();
-    const doctorId = body.doctor_id || body.id;
-    if (!doctorId) {
-      return NextResponse.json({ error: "Missing doctor_id" }, { status: 400 });
-    }
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+  }
 
-    const backendUrl = getBackendApiUrl();
+  const doctorId = body.doctor_id || body.id;
+  if (!doctorId) {
+    return NextResponse.json({ error: "Missing doctor_id" }, { status: 400 });
+  }
 
-    // 1. Try FastAPI backend
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
-      const apiRes = await fetch(`${backendUrl}/doctors/admin/${encodeURIComponent(doctorId)}/status`, {
+  const backendUrl = getBackendApiUrl();
+  const authHeader = getBackendAuthorizationHeader(request, user);
+
+  try {
+    const apiRes = await fetchBackendWithRetry(
+      `${backendUrl}/doctors/admin/${encodeURIComponent(doctorId)}/status`,
+      {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
-          Authorization: request.headers.get("authorization") || `Bearer ${user.session_token || ""}`,
+          ...(authHeader ? { Authorization: authHeader } : {})
         },
         body: JSON.stringify(body),
-        signal: controller.signal
-      });
-      clearTimeout(timeoutId);
-
-      if (apiRes.ok) {
-        const data = await apiRes.json();
-        return NextResponse.json(data);
+        timeoutMs: 12000
       }
-    } catch (netErr: any) {
-      console.warn("[AdminDoctorsAPI PATCH] FastAPI failed, using dbBridge:", netErr.message);
-    }
-
-    // 2. Local fallback
-    const res = callDbBridge<{ success: boolean; error?: string }>(
-      "admin_toggle_doctor_status",
-      [doctorId],
-      body
     );
-
-    if (res && res.success) {
-      return NextResponse.json(res);
+    if (apiRes.ok || !isLocalPythonBridgeAllowed(backendUrl) || apiRes.status < 500) {
+      return await forwardJsonResponse(apiRes, "Failed to update doctor status.");
     }
-
-    return NextResponse.json({ error: res?.error || "Failed to update doctor status" }, { status: 400 });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message || "Internal server error" }, { status: 500 });
+  } catch (netErr: unknown) {
+    if (!isLocalPythonBridgeAllowed(backendUrl)) {
+      return backendErrorResponse(netErr, "Admin doctors service");
+    }
   }
+
+  const res = callDbBridge<{ success: boolean; error?: string }>(
+    "admin_toggle_doctor_status",
+    [doctorId],
+    body
+  );
+  if (res && res.success) {
+    return NextResponse.json(res);
+  }
+  return NextResponse.json({ error: res?.error || "Failed to update doctor status" }, { status: 400 });
 }

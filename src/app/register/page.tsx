@@ -28,6 +28,11 @@ function RegisterContent() {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  const [country, setCountry] = useState("India");
+  const [stateVal, setStateVal] = useState("");
+  const [city, setCity] = useState("");
+  const [locality, setLocality] = useState("");
+  const [postalCode, setPostalCode] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [agreeTerms, setAgreeTerms] = useState(false);
@@ -76,6 +81,11 @@ function RegisterContent() {
           full_name: fullName.trim(),
           email: email.trim(),
           phone: phone.trim(),
+          country: country.trim() || undefined,
+          state: stateVal.trim() || undefined,
+          city: city.trim() || undefined,
+          locality: locality.trim() || undefined,
+          postal_code: postalCode.trim() || undefined,
           password,
           role: "patient"
         })
@@ -195,6 +205,44 @@ function RegisterContent() {
                 helperText="For consultation confirmations and doctor SMS updates"
                 required
               />
+
+              <div className="p-4 rounded-2xl bg-[#F5F9FC] border border-[#D5E4EF] space-y-3">
+                <div className="text-xs font-semibold text-[#163B63]">
+                  Location Details (for finding doctors near you)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Input
+                    label="Country"
+                    placeholder="India"
+                    value={country}
+                    onChange={(e) => setCountry(e.target.value)}
+                  />
+                  <Input
+                    label="State"
+                    placeholder="e.g. Tamil Nadu"
+                    value={stateVal}
+                    onChange={(e) => setStateVal(e.target.value)}
+                  />
+                  <Input
+                    label="City / Town"
+                    placeholder="e.g. Mahabalipuram"
+                    value={city}
+                    onChange={(e) => setCity(e.target.value)}
+                  />
+                  <Input
+                    label="Locality / Area"
+                    placeholder="e.g. Mahabalipuram"
+                    value={locality}
+                    onChange={(e) => setLocality(e.target.value)}
+                  />
+                  <Input
+                    label="Postal Code (PIN)"
+                    placeholder="e.g. 603104"
+                    value={postalCode}
+                    onChange={(e) => setPostalCode(e.target.value)}
+                  />
+                </div>
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <Input

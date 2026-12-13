@@ -42,6 +42,9 @@ interface PaymentRecord {
   date: string;
   created_at: string;
   booking_id?: string;
+  consultation_amount?: number;
+  platform_fee?: number;
+  is_demo?: boolean;
   refund_amount?: number;
   refund_status?: string;
 }
@@ -87,9 +90,14 @@ export default function PaymentHistoryPage() {
     setRefundLoading(true);
     setRefundMsg(null);
     try {
+      const token = typeof window !== "undefined" ? localStorage.getItem("mediverse_session_token") || "" : "";
       const res = await fetch("/api/payments/refund", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        credentials: "include",
         body: JSON.stringify({
           payment_id: paymentId,
           reason: "Patient requested cancellation"
@@ -323,6 +331,12 @@ export default function PaymentHistoryPage() {
 
                       <td className="py-3.5 px-4 font-bold text-sm">
                         {formatINR(p.amount)}
+                        {p.consultation_amount !== undefined && (
+                          <span className="block text-[10px] text-[#64748B] font-normal">
+                            Consult: {formatINR(p.consultation_amount)}
+                            {p.platform_fee ? ` + Fee: ${formatINR(p.platform_fee)}` : ""}
+                          </span>
+                        )}
                         {p.refund_amount ? (
                           <span className="block text-[10px] text-[#258FE5] font-normal">
                             Refunded: {formatINR(p.refund_amount)}
@@ -415,6 +429,18 @@ export default function PaymentHistoryPage() {
                   <div className="pt-2 flex justify-between">
                     <span className="text-[#64748B]">Practitioner:</span>
                     <span className="font-semibold text-[#163B63]">{selectedPayment.doctor_name}</span>
+                  </div>
+                )}
+                {selectedPayment.consultation_amount !== undefined && (
+                  <div className="pt-2 flex justify-between">
+                    <span className="text-[#64748B]">Consultation Fee:</span>
+                    <span className="font-semibold text-[#163B63]">{formatINR(selectedPayment.consultation_amount)}</span>
+                  </div>
+                )}
+                {selectedPayment.platform_fee !== undefined && selectedPayment.platform_fee > 0 && (
+                  <div className="pt-2 flex justify-between">
+                    <span className="text-[#64748B]">Platform Convenience Fee:</span>
+                    <span className="font-medium text-[#163B63]">{formatINR(selectedPayment.platform_fee)}</span>
                   </div>
                 )}
                 <div className="pt-2 flex justify-between">

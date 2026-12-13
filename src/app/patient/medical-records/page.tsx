@@ -15,13 +15,16 @@ import {
   ChevronRight,
   Download,
   Trash2,
-  AlertCircle
+  AlertCircle,
+  Eye,
+  Share2
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { UploadDocumentDialog } from "@/components/medical-records/UploadDocumentDialog";
 import { AuthGateModal } from "@/components/auth/AuthGateModal";
 import { useAuthUser } from "@/hooks/useAuthUser";
+import { formatDate, formatDocumentFileType, formatFileSize, getClientAuthHeaders } from "@/lib/utils";
 
 interface DocumentSummary {
   id: string;
@@ -36,7 +39,11 @@ interface DocumentSummary {
   page_count: number;
   file_size_bytes: number;
   mime_type: string;
+  file_type?: string;
   status: string;
+  has_analysis?: boolean;
+  ai_summary?: string | null;
+  shared_appointments_count?: number;
   error_message?: string;
   created_at: string;
 }
@@ -70,26 +77,43 @@ export default function MedicalRecordsOverviewPage() {
     }
   };
 
-  // Deletion modal state
+  // Deletion & notification state
   const [docToDelete, setDocToDelete] = useState<DocumentSummary | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
+  const [recentUploadedDocId, setRecentUploadedDocId] = useState<string | null>(null);
 
   useEffect(() => {
     fetchDocuments();
   }, []);
 
-  const fetchDocuments = async () => {
+  const fetchDocuments = async (): Promise<boolean> => {
     try {
       setLoading(true);
-      const res = await fetch("/api/medical-documents", { cache: "no-store" });
+      setFetchError(null);
+      const res = await fetch("/api/medical-documents", {
+        headers: getClientAuthHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
       if (res.ok) {
         const data = await res.json();
-        setDocuments(data);
+        setDocuments(Array.isArray(data) ? data : []);
+        return true;
       }
+      const errData = await res.json().catch(() => ({}));
+      setFetchError(
+        errData?.error ||
+          errData?.detail ||
+          `Unable to load medical documents right now (HTTP ${res.status}).`
+      );
+      return false;
     } catch (err) {
       console.error("Failed to load documents", err);
+      setFetchError("Network error while loading your medical documents.");
+      return false;
     } finally {
       setLoading(false);
     }
@@ -98,13 +122,13 @@ export default function MedicalRecordsOverviewPage() {
   const filteredDocs = documents.filter((doc) => {
     const matchesCat =
       selectedCategory === "All" || doc.document_category === selectedCategory;
+    const q = searchQuery.toLowerCase();
     const matchesSearch =
-      searchQuery === "" ||
-      doc.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (doc.issuing_facility &&
-        doc.issuing_facility.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      (doc.sub_classification &&
-        doc.sub_classification.toLowerCase().includes(searchQuery.toLowerCase()));
+      q === "" ||
+      doc.title.toLowerCase().includes(q) ||
+      (doc.original_filename && doc.original_filename.toLowerCase().includes(q)) ||
+      (doc.issuing_facility && doc.issuing_facility.toLowerCase().includes(q)) ||
+      (doc.sub_classification && doc.sub_classification.toLowerCase().includes(q));
     return matchesCat && matchesSearch;
   });
 
@@ -128,14 +152,30 @@ export default function MedicalRecordsOverviewPage() {
     router.push(`/patient/medical-records/compare?ids=${selectedForCompare.join(",")}`);
   };
 
-  const handleDownload = (docId: string, filename: string) => {
-    const downloadUrl = `/api/medical-documents/${docId}/download`;
-    const link = document.createElement("a");
-    link.href = downloadUrl;
-    link.download = filename || "medical_report.pdf";
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+  const handleDownload = async (docId: string, filename: string) => {
+    try {
+      setFetchError(null);
+      const res = await fetch(`/api/medical-documents/${docId}/download`, {
+        headers: getClientAuthHeaders(),
+        credentials: "include",
+        cache: "no-store"
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData?.error || errData?.detail || "Unable to download document file.");
+      }
+      const blob = await res.blob();
+      const blobUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = blobUrl;
+      link.download = filename || "medical_report.pdf";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => window.URL.revokeObjectURL(blobUrl), 2000);
+    } catch (err: any) {
+      setFetchError(err?.message || "Failed to download report.");
+    }
   };
 
   const confirmDelete = async () => {
@@ -143,33 +183,38 @@ export default function MedicalRecordsOverviewPage() {
     setIsDeleting(true);
     setDeleteError(null);
 
+    const targetName = docToDelete.original_filename || docToDelete.title;
     try {
       const res = await fetch(`/api/medical-documents/${docToDelete.id}`, {
-        method: "DELETE"
+        method: "DELETE",
+        headers: getClientAuthHeaders(),
+        credentials: "include"
       });
 
       if (!res.ok) {
-        const errData = await res.json();
-        throw new Error(errData.error || "Failed to delete medical document.");
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || errData.detail || "Failed to delete medical document.");
       }
+
+      const payload = await res.json().catch(() => ({}));
+      const revokedCount = Number(payload?.revoked_shares_count || 0);
 
       setDocuments((prev) => prev.filter((d) => d.id !== docToDelete.id));
       setSelectedForCompare((prev) => prev.filter((id) => id !== docToDelete.id));
-      setNotification(`"${docToDelete.title}" has been successfully removed.`);
+      setRecentUploadedDocId((prev) => (prev === docToDelete.id ? null : prev));
+      setNotification(
+        revokedCount > 0
+          ? `Report "${targetName}" was permanently deleted and ${revokedCount} doctor share(s) were revoked.`
+          : `Report "${targetName}" was permanently deleted from your records.`
+      );
       setDocToDelete(null);
 
-      setTimeout(() => setNotification(null), 4000);
+      setTimeout(() => setNotification(null), 5000);
     } catch (err: any) {
       setDeleteError(err.message || "Failed to delete document.");
     } finally {
       setIsDeleting(false);
     }
-  };
-
-  const formatFileSize = (bytes: number) => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
   return (
@@ -186,16 +231,41 @@ export default function MedicalRecordsOverviewPage() {
 
         {/* Success notification banner */}
         {notification && (
-          <div className="p-4 rounded-2xl bg-[#DCECF8] border border-[#D5E4EF] text-[#163B63] text-xs flex items-center justify-between">
+          <div className="p-4 rounded-2xl bg-[#DCECF8] border border-[#D5E4EF] text-[#163B63] text-xs flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-[#20B8AD]" />
+              <CheckCircle2 className="w-4 h-4 text-[#20B8AD] shrink-0" />
               <span>{notification}</span>
             </div>
-            <button
-              onClick={() => setNotification(null)}
-              className="text-[#163B63] hover:text-[#163B63] font-semibold"
-            >
-              Dismiss
+            <div className="flex items-center gap-3">
+              {recentUploadedDocId && (
+                <Link
+                  href={`/patient/medical-records/${recentUploadedDocId}`}
+                  className="text-[#258FE5] hover:underline font-semibold"
+                >
+                  Open Report & AI Insights →
+                </Link>
+              )}
+              <button
+                onClick={() => {
+                  setNotification(null);
+                  setRecentUploadedDocId(null);
+                }}
+                className="text-[#163B63] hover:text-[#163B63] font-semibold"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
+        {fetchError && (
+          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+              <span>{fetchError}</span>
+            </div>
+            <button onClick={fetchDocuments} className="font-semibold underline">
+              Retry
             </button>
           </div>
         )}
@@ -333,6 +403,10 @@ export default function MedicalRecordsOverviewPage() {
               const isSelected = selectedForCompare.includes(doc.id);
               const isVerified = doc.status === "completed";
               const needsReview = doc.status === "verification_required";
+              const isFailed = doc.status === "failed";
+              const fileTypeBadge = doc.file_type || formatDocumentFileType(doc.original_filename, doc.mime_type);
+              const uploadDateFormatted = formatDate(doc.created_at);
+              const sharedCount = doc.shared_appointments_count || 0;
 
               return (
                 <div
@@ -341,13 +415,18 @@ export default function MedicalRecordsOverviewPage() {
                     isSelected ? "border-[#258FE5] ring-2 ring-[#258FE5]/10" : "border-[#D5E4EF]"
                   }`}
                 >
-                  <div className="space-y-4">
-                    {/* Header: Category Badge & Compare Checkbox */}
+                  <div className="space-y-3.5">
+                    {/* Header: Category + File Type Badge & Compare Checkbox */}
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold tracking-wider uppercase px-2.5 py-0.5 rounded-full bg-[#EAF5FC] text-[#258FE5] border border-[#20B8AD]/30">
-                        {doc.sub_classification || doc.document_category}
-                      </span>
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                        <span className="text-[11px] font-semibold tracking-wider uppercase px-2.5 py-0.5 rounded-full bg-[#EAF5FC] text-[#258FE5] border border-[#20B8AD]/30 truncate max-w-[170px]">
+                          {doc.sub_classification || doc.document_category}
+                        </span>
+                        <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-[#F5F9FC] text-[#163B63] border border-[#D5E4EF]">
+                          {fileTypeBadge}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
                         <label className="flex items-center gap-1.5 cursor-pointer text-[11px] text-[#526A82] hover:text-[#163B63]">
                           <input
                             type="checkbox"
@@ -357,86 +436,124 @@ export default function MedicalRecordsOverviewPage() {
                           />
                           <span>Compare</span>
                         </label>
-                        <button
-                          onClick={() => setDocToDelete(doc)}
-                          className="text-[#94A3B8] hover:text-rose-600 transition-colors p-1"
-                          title="Delete record"
-                          aria-label="Delete document"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
                       </div>
                     </div>
 
-                    {/* Document Title & Issuing Facility */}
+                    {/* Document Title, Original Filename & Issuing Facility */}
                     <div className="space-y-1">
                       <h3 className="text-base font-medium text-[#163B63] line-clamp-1 hover:text-[#258FE5] transition-colors">
                         <Link href={`/patient/medical-records/${doc.id}`}>{doc.title}</Link>
                       </h3>
+                      <p className="text-[11px] font-mono text-[#526A82] truncate" title={doc.original_filename}>
+                        File: {doc.original_filename}
+                      </p>
                       <p className="text-xs text-[#526A82] truncate">
                         {doc.issuing_facility || "Facility not specified in report"}
                       </p>
                     </div>
 
-                    {/* Report Date & File Size Metadata */}
-                    <div className="flex items-center gap-3 text-[11px] text-[#526A82] pt-1 border-t border-[#D5E4EF]/60">
-                      <span>Date: <strong className="text-[#163B63] font-medium">{doc.report_date || "Not stated"}</strong></span>
+                    {/* Upload Date, Report Date & File Size Metadata */}
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#526A82] pt-2 border-t border-[#D5E4EF]/60">
+                      <span>Uploaded: <strong className="text-[#163B63] font-medium">{uploadDateFormatted}</strong></span>
+                      {doc.report_date && (
+                        <>
+                          <span>•</span>
+                          <span>Report: <strong className="text-[#163B63] font-medium">{doc.report_date}</strong></span>
+                        </>
+                      )}
                       <span>•</span>
                       <span>{doc.page_count} page{doc.page_count > 1 ? "s" : ""}</span>
                       <span>•</span>
                       <span className="font-mono">{formatFileSize(doc.file_size_bytes)}</span>
                     </div>
 
-                    {/* Status Badge */}
-                    <div className="flex items-center gap-2">
-                      {isVerified ? (
-                        <div className="inline-flex items-center gap-1 text-[11px] text-[#258FE5] font-medium">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-[#258FE5]" />
-                          <span>AI Analysis Ready</span>
-                        </div>
-                      ) : needsReview ? (
-                        <div className="inline-flex items-center gap-1 text-[11px] text-amber-700 font-medium">
-                          <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
-                          <span>Requires User Verification</span>
-                        </div>
-                      ) : (
-                        <div className="inline-flex items-center gap-1 text-[11px] text-[#526A82] font-medium">
-                          <Clock className="w-3.5 h-3.5 animate-spin" />
-                          <span>Processing Document ({doc.status})...</span>
-                        </div>
+                    {/* Analysis Status, AI Summary Status & Doctor Sharing Status */}
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isVerified ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[#258FE5] font-medium">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-[#258FE5]" />
+                            <span>{doc.has_analysis ? "AI Summary Ready" : "Extraction Complete"}</span>
+                          </span>
+                        ) : needsReview ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 font-medium">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                            <span>Requires Verification</span>
+                          </span>
+                        ) : isFailed ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 font-medium">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                            <span>Original Saved (Retry AI)</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-[#526A82] font-medium">
+                            <Clock className="w-3.5 h-3.5 animate-spin" />
+                            <span>Processing ({doc.status})...</span>
+                          </span>
+                        )}
+                        {sharedCount > 0 && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <Share2 className="w-2.5 h-2.5" />
+                            Shared ({sharedCount})
+                          </span>
+                        )}
+                      </div>
+                      {doc.ai_summary && (
+                        <p className="text-[11px] text-[#526A82] line-clamp-2 bg-[#F8FBFE] border border-[#E6EFF6] rounded-xl px-2.5 py-1.5 leading-relaxed">
+                          {doc.ai_summary}
+                        </p>
                       )}
                     </div>
                   </div>
 
                   {/* Action CTAs */}
                   <div className="pt-3 border-t border-[#D5E4EF] space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <Link href={`/patient/medical-records/${doc.id}`} className="flex-1">
-                        <Button variant="outline" size="sm" className="w-full text-xs h-8">
-                          View Data
+                    <div className="grid grid-cols-2 gap-2">
+                      <Link href={`/patient/medical-records/${doc.id}`} className="w-full">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          leftIcon={<Eye className="w-3 h-3 text-[#258FE5]" />}
+                          className="w-full text-xs h-8"
+                        >
+                          View Report
                         </Button>
                       </Link>
-                      <Link href={`/patient/medical-records/${doc.id}/analysis`} className="flex-1">
+                      <Link href={`/patient/medical-records/${doc.id}/analysis`} className="w-full">
                         <Button
                           variant="sage"
                           size="sm"
                           leftIcon={<Sparkles className="w-3 h-3 text-[#258FE5]" />}
                           className="w-full text-xs h-8"
                         >
-                          AI Insights
+                          Analyze with AI
                         </Button>
                       </Link>
                     </div>
 
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => handleDownload(doc.id, doc.original_filename)}
-                      leftIcon={<Download className="w-3.5 h-3.5 text-[#526A82]" />}
-                      className="w-full text-xs h-7 text-[#526A82] hover:text-[#163B63] hover:bg-[#F1F5F9]"
-                    >
-                      Download Original
-                    </Button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleDownload(doc.id, doc.original_filename)}
+                        leftIcon={<Download className="w-3.5 h-3.5 text-[#526A82]" />}
+                        className="w-full text-xs h-8 text-[#526A82] hover:text-[#163B63] hover:bg-[#F1F5F9]"
+                      >
+                        Download
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDocToDelete(doc);
+                        }}
+                        leftIcon={<Trash2 className="w-3.5 h-3.5 text-rose-600" />}
+                        className="w-full text-xs h-8 text-rose-600 hover:text-rose-700 hover:bg-rose-50"
+                      >
+                        Delete Report
+                      </Button>
+                    </div>
                   </div>
                 </div>
               );
@@ -449,12 +566,20 @@ export default function MedicalRecordsOverviewPage() {
       <UploadDocumentDialog
         isOpen={isUploadModalOpen}
         onClose={() => setIsUploadModalOpen(false)}
-        onSuccess={(firstDocId, allDocIds) => {
+        onSuccess={async (firstDocId, allDocIds) => {
           setIsUploadModalOpen(false);
-          fetchDocuments();
-          if (firstDocId) {
-            const batchParam = allDocIds.length > 1 ? `?batch=${allDocIds.join(",")}` : "";
-            router.push(`/patient/medical-records/${firstDocId}${batchParam}`);
+          setNotification(null);
+          const loaded = await fetchDocuments();
+          if (loaded) {
+            setRecentUploadedDocId(firstDocId || null);
+            setNotification(
+              allDocIds.length > 1
+                ? `${allDocIds.length} medical reports saved permanently to your vault.`
+                : "Medical report uploaded and saved permanently to your vault."
+            );
+            setTimeout(() => setNotification(null), 8000);
+          } else {
+            setRecentUploadedDocId(null);
           }
         }}
       />
@@ -463,8 +588,8 @@ export default function MedicalRecordsOverviewPage() {
       <Modal
         isOpen={Boolean(docToDelete)}
         onClose={() => !isDeleting && setDocToDelete(null)}
-        title="Delete Medical Document"
-        description="Permanently remove this medical report from your health vault."
+        title="Delete Medical Report"
+        description="Remove this medical report permanently from your active health records vault."
         size="md"
         className="max-w-md bg-white"
       >
@@ -477,9 +602,22 @@ export default function MedicalRecordsOverviewPage() {
           )}
 
           <p className="text-xs sm:text-sm text-[#475569] leading-relaxed">
-            Are you sure you want to delete <strong className="text-[#163B63]">{docToDelete?.title}</strong>?
-            This report and its extracted parameters will be removed from your active records list.
+            Are you sure you want to delete{" "}
+            <strong className="font-mono text-[#163B63] break-all">
+              {docToDelete?.original_filename || docToDelete?.title}
+            </strong>
+            ? This file and its extracted findings will be removed from your active records list, and this action cannot be undone.
           </p>
+
+          {(docToDelete?.shared_appointments_count || 0) > 0 && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 mt-0.5" />
+              <span>
+                This report is currently shared with {docToDelete?.shared_appointments_count} booked consultation(s).
+                Deleting it will immediately revoke doctor access to this report while preserving your appointment and clinical audit history.
+              </span>
+            </div>
+          )}
 
           <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#D5E4EF]">
             <Button
@@ -500,7 +638,7 @@ export default function MedicalRecordsOverviewPage() {
               onClick={confirmDelete}
               className="text-xs h-9 bg-rose-600 hover:bg-rose-700 text-white"
             >
-              Confirm Delete
+              Delete Report
             </Button>
           </div>
         </div>

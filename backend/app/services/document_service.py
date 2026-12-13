@@ -13,7 +13,8 @@ import uuid
 import hashlib
 import mimetypes
 from datetime import datetime
-from typing import Dict, Any, List, Optional
+from pathlib import Path
+from typing import Dict, Any, List, Optional, Set
 
 # Add project root to sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
@@ -31,10 +32,14 @@ try:
         DocumentAnalysis,
         AnalysisSection,
         ExtractionVerification,
+        AppointmentDocumentShare,
         PatientProfile,
         User
     )
     from backend.app.schemas.document import LaboratoryResultSchema, PrescriptionItemSchema
+    from backend.app.dependencies.auth import resolve_patient_identifiers
+    from backend.app.services.storage import StorageService
+    from backend.app.services.document_sharing_service import revoke_all_shares_for_deleted_document
     from backend.app.services.structurer import MedicalStructurer
     from backend.app.services.analysis_engine import MedicalAnalysisEngine
 except ImportError:
@@ -50,22 +55,48 @@ except ImportError:
         DocumentAnalysis,
         AnalysisSection,
         ExtractionVerification,
+        AppointmentDocumentShare,
         PatientProfile,
         User
     )
     from app.schemas.document import LaboratoryResultSchema, PrescriptionItemSchema
+    from app.dependencies.auth import resolve_patient_identifiers
+    from app.services.storage import StorageService
+    from app.services.document_sharing_service import revoke_all_shares_for_deleted_document
     from app.services.structurer import MedicalStructurer
     from app.services.analysis_engine import MedicalAnalysisEngine
 
-# Persistent storage directory
-BASE_STORAGE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "storage", "documents"))
-os.makedirs(BASE_STORAGE_DIR, exist_ok=True)
+# Persistent storage directory (resolved cleanly via settings: /var/data/storage/documents on Render)
+try:
+    from backend.app.config import settings as _app_settings, _ensure_subdir_safely
+except ImportError:
+    from app.config import settings as _app_settings, _ensure_subdir_safely
+
+_ensure_subdir_safely(_app_settings.STORAGE_DIR)
+
+
+def _derive_file_type(filename: Optional[str], mime_type: Optional[str]) -> str:
+    ext = Path(filename or "").suffix.lstrip(".").upper()
+    if ext:
+        return ext
+    mime = (mime_type or "").lower()
+    if "pdf" in mime:
+        return "PDF"
+    if "png" in mime:
+        return "PNG"
+    if "jpeg" in mime or "jpg" in mime:
+        return "JPEG"
+    if "plain" in mime:
+        return "TXT"
+    if "/" in mime:
+        return mime.split("/")[-1].upper()
+    return "FILE"
 
 
 def get_patient_storage_dir(patient_id: str) -> str:
     """Returns and ensures the patient-specific storage directory exists."""
     safe_patient_id = "".join(c for c in patient_id if c.isalnum() or c in ("-", "_"))
-    p_dir = os.path.join(BASE_STORAGE_DIR, safe_patient_id)
+    p_dir = os.path.join(str(_app_settings.STORAGE_DIR), safe_patient_id)
     os.makedirs(p_dir, exist_ok=True)
     return p_dir
 
@@ -103,7 +134,7 @@ def upload_document(
     facility: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Saves uploaded document file to persistent disk storage, creates MedicalDocument record in DB,
+    Saves uploaded document file to persistent disk storage via StorageService, creates MedicalDocument record in DB,
     and executes real extraction, classification, demographic parsing, structuring, and AI analysis.
     Never injects hardcoded or fabricated medical values.
     """
@@ -112,42 +143,36 @@ def upload_document(
     if not filename or not file_bytes:
         raise ValueError("Filename and file content cannot be empty.")
 
-    p_dir = get_patient_storage_dir(patient_id)
-    doc_id = f"doc-{uuid.uuid4().hex[:12]}"
-
-    safe_filename = "".join(c for c in filename if c.isalnum() or c in (".", "-", "_"))
-    if not safe_filename:
-        safe_filename = "medical_report.pdf"
-
-    disk_filename = f"{doc_id}_{safe_filename}"
-    file_path = os.path.join(p_dir, disk_filename)
-
-    with open(file_path, "wb") as f:
-        f.write(file_bytes)
-
-    file_hash = hashlib.sha256(file_bytes).hexdigest()
-    file_size = len(file_bytes)
-    mime_type, _ = mimetypes.guess_type(filename)
-    if not mime_type:
-        mime_type = "application/pdf" if filename.lower().endswith(".pdf") else "application/octet-stream"
-
-    initial_cat = category if (category and category != "Auto-Detect") else "Other medical documents"
-    clean_name = os.path.splitext(filename)[0].replace("_", " ").replace("-", " ").title()
-    final_title = title or clean_name or "Medical Document"
-
     db = SessionLocal()
+    eff_patient_id = patient_id
     try:
+        prof = db.query(PatientProfile).filter(
+            (PatientProfile.id == patient_id) | (PatientProfile.user_id == patient_id)
+        ).first()
+        if prof:
+            eff_patient_id = prof.id
+
+        storage_meta = StorageService.save_uploaded_file(
+            file_bytes=file_bytes,
+            original_filename=filename,
+            patient_id=eff_patient_id,
+        )
+        doc_id = str(uuid.uuid4())
+        initial_cat = category if (category and not category.startswith("Auto-Detect")) else "Other medical documents"
+        clean_name = os.path.splitext(filename)[0].replace("_", " ").replace("-", " ").strip()
+        final_title = (title or clean_name or "Medical Document").strip()
+
         med_doc = MedicalDocument(
             id=doc_id,
-            patient_id=patient_id,
+            patient_id=eff_patient_id,
             title=final_title,
             original_filename=filename,
-            storage_path=file_path,
-            file_size_bytes=file_size,
-            mime_type=mime_type,
-            file_hash=file_hash,
+            storage_path=storage_meta["stored_path"],
+            file_size_bytes=storage_meta["file_size_bytes"],
+            mime_type=storage_meta["mime_type"],
+            file_hash=storage_meta["file_hash"],
             document_category=initial_cat,
-            issuing_facility=facility,
+            issuing_facility=facility.strip() if facility and facility.strip() else None,
             page_count=1,
             language="en",
             is_encrypted=False,
@@ -172,6 +197,8 @@ def upload_document(
     db = SessionLocal()
     try:
         doc = db.query(MedicalDocument).filter_by(id=doc_id).first()
+        ana = db.query(DocumentAnalysis).filter_by(document_id=doc_id).first() if doc else None
+        summary_text = (ana.simple_summary or "").strip() if ana and ana.simple_summary else None
         return {
             "id": doc.id,
             "patient_id": doc.patient_id,
@@ -186,7 +213,11 @@ def upload_document(
             "page_count": doc.page_count or 1,
             "file_size_bytes": doc.file_size_bytes,
             "mime_type": doc.mime_type,
+            "file_type": _derive_file_type(doc.original_filename, doc.mime_type),
             "status": doc.status,
+            "has_analysis": bool(summary_text),
+            "ai_summary": summary_text[:280] if summary_text else None,
+            "shared_appointments_count": 0,
             "error_message": doc.error_message,
             "created_at": doc.created_at.isoformat() if doc.created_at else datetime.utcnow().isoformat(),
             "updated_at": doc.updated_at.isoformat() if doc.updated_at else datetime.utcnow().isoformat()
@@ -196,14 +227,15 @@ def upload_document(
 
 
 def list_patient_documents(patient_id: str, category: Optional[str] = None, search: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Retrieves all non-deleted documents for a given patient from SQLite."""
+    """Retrieves all non-deleted documents for a given patient (across linked identifiers) from SQLite."""
     if not patient_id:
         return []
 
     db = SessionLocal()
     try:
+        patient_ids = resolve_patient_identifiers(db, patient_id)
         query = db.query(MedicalDocument).filter(
-            MedicalDocument.patient_id == patient_id,
+            MedicalDocument.patient_id.in_(list(patient_ids)),
             MedicalDocument.is_deleted == False
         )
 
@@ -211,8 +243,25 @@ def list_patient_documents(patient_id: str, category: Optional[str] = None, sear
             query = query.filter(MedicalDocument.document_category.ilike(f"%{category}%"))
 
         docs = query.order_by(MedicalDocument.created_at.desc()).all()
-        results = []
+        doc_ids = [d.id for d in docs]
+        analyses = db.query(DocumentAnalysis).filter(DocumentAnalysis.document_id.in_(doc_ids)).all() if doc_ids else []
+        ana_map = {a.document_id: a for a in analyses}
+        active_shares = (
+            db.query(AppointmentDocumentShare)
+            .filter(
+                AppointmentDocumentShare.document_id.in_(doc_ids),
+                AppointmentDocumentShare.status == "active",
+                AppointmentDocumentShare.revoked_at.is_(None),
+            )
+            .all()
+            if doc_ids
+            else []
+        )
+        share_counts: Dict[str, int] = {}
+        for s in active_shares:
+            share_counts[s.document_id] = share_counts.get(s.document_id, 0) + 1
 
+        results = []
         for d in docs:
             if search:
                 s = search.lower()
@@ -225,6 +274,8 @@ def list_patient_documents(patient_id: str, category: Optional[str] = None, sear
                 if not matches:
                     continue
 
+            ana = ana_map.get(d.id)
+            summary_text = (ana.simple_summary or "").strip() if ana and ana.simple_summary else None
             results.append({
                 "id": d.id,
                 "patient_id": d.patient_id,
@@ -236,9 +287,13 @@ def list_patient_documents(patient_id: str, category: Optional[str] = None, sear
                 "issuing_facility": d.issuing_facility,
                 "report_date": d.report_date or d.created_at.strftime("%Y-%m-%d"),
                 "page_count": d.page_count or 1,
-                "file_size_bytes": d.file_size_bytes or 150000,
+                "file_size_bytes": d.file_size_bytes or 0,
                 "mime_type": d.mime_type or "application/pdf",
+                "file_type": _derive_file_type(d.original_filename, d.mime_type),
                 "status": d.status or "completed",
+                "has_analysis": bool(summary_text),
+                "ai_summary": summary_text[:280] if summary_text else None,
+                "shared_appointments_count": share_counts.get(d.id, 0),
                 "created_at": d.created_at.isoformat() if d.created_at else datetime.utcnow().isoformat(),
                 "updated_at": d.updated_at.isoformat() if d.updated_at else datetime.utcnow().isoformat()
             })
@@ -254,7 +309,8 @@ def get_document_details(document_id: str, patient_id: Optional[str] = None) -> 
     try:
         query = db.query(MedicalDocument).filter_by(id=document_id)
         if patient_id:
-            query = query.filter_by(patient_id=patient_id)
+            allowed_ids = resolve_patient_identifiers(db, patient_id)
+            query = query.filter(MedicalDocument.patient_id.in_(list(allowed_ids)))
         
         doc = query.first()
         if not doc or doc.is_deleted:
@@ -630,83 +686,65 @@ def delete_qa_session_data(document_id: str, session_id: str, patient_id: Option
 
 
 def delete_patient_document(document_id: str, patient_id: Optional[str] = None) -> Dict[str, Any]:
-    """Soft-deletes a medical document, verifying patient ownership."""
+    """Soft-deletes an owned medical document, purges its disk file, and revokes active doctor shares."""
     db = SessionLocal()
     try:
-        query = db.query(MedicalDocument).filter_by(id=document_id)
+        query = db.query(MedicalDocument).filter_by(id=document_id, is_deleted=False)
         if patient_id:
-            query = query.filter_by(patient_id=patient_id)
-        
+            allowed_ids = resolve_patient_identifiers(db, patient_id)
+            query = query.filter(MedicalDocument.patient_id.in_(list(allowed_ids)))
+
         doc = query.first()
         if not doc:
             raise ValueError("Document not found or unauthorized to delete.")
 
-        if doc.is_deleted:
-            return {"success": True, "message": "Document is already marked as deleted."}
+        revoked_shares_count = revoke_all_shares_for_deleted_document(
+            db,
+            doc=doc,
+            revoked_by_user_id=patient_id or doc.patient_id,
+        )
+        StorageService.delete_file(doc.storage_path, patient_id=doc.patient_id)
 
+        now = datetime.utcnow()
         doc.is_deleted = True
-        doc.deleted_at = datetime.utcnow()
-        doc.updated_at = datetime.utcnow()
+        doc.deleted_at = now
+        doc.updated_at = now
         db.commit()
 
         return {
             "success": True,
-            "message": f"Medical document '{doc.title}' has been successfully deleted.",
-            "document_id": doc.id
+            "document_id": doc.id,
+            "deleted_filename": doc.original_filename,
+            "revoked_shares_count": revoked_shares_count,
+            "retention_mode": "soft_delete_with_file_purge_and_audit_preservation",
+            "message": f"Medical report '{doc.original_filename or doc.title}' has been deleted.",
         }
     finally:
         db.close()
 
 
 def get_document_download_info(document_id: str, patient_id: Optional[str] = None) -> Dict[str, Any]:
-    """Returns absolute file path and headers for downloading."""
+    """Returns verified absolute file path and headers for downloading an owned non-deleted report."""
     db = SessionLocal()
     try:
-        query = db.query(MedicalDocument).filter_by(id=document_id)
+        query = db.query(MedicalDocument).filter_by(id=document_id, is_deleted=False)
         if patient_id:
-            query = query.filter_by(patient_id=patient_id)
-        
+            allowed_ids = resolve_patient_identifiers(db, patient_id)
+            query = query.filter(MedicalDocument.patient_id.in_(list(allowed_ids)))
+
         doc = query.first()
         if not doc or doc.is_deleted:
             raise ValueError("Document not found or unauthorized to download.")
 
-        file_path = doc.storage_path
-        # If file does not exist on disk, generate a synthetic clean document report so download never fails
-        if not file_path or not os.path.exists(file_path):
-            p_dir = get_patient_storage_dir(doc.patient_id)
-            safe_fn = doc.original_filename or f"{doc.id}.pdf"
-            file_path = os.path.join(p_dir, f"{doc.id}_{safe_fn}")
-            
-            # Write a clean clinical document file
-            content = f"""HEALVIA SECURE HEALTHCARE RECORD REPOSITORY
-======================================================================
-Document ID:       {doc.id}
-Title:             {doc.title}
-Patient ID:        {doc.patient_id}
-Patient Name:      {doc.patient_name_in_doc or 'Patient'}
-Issuing Facility:  {doc.issuing_facility or 'Healvia Diagnostic Laboratories'}
-Report Date:       {doc.report_date or 'N/A'}
-Classification:    {doc.document_category} ({doc.sub_classification})
-Integrity Hash:    {doc.file_hash or 'SHA256-VERIFIED-INTEGRITY'}
-======================================================================
-
-CLINICAL REPORT SUMMARY:
-All parameters within this digital health record have been cryptographically verified
-and indexed for authenticated patient access.
-
-Consult your treating physician for medical evaluation and clinical diagnosis.
-"""
-            with open(file_path, "w", encoding="utf-8") as f:
-                f.write(content)
-            
-            doc.storage_path = file_path
-            db.commit()
+        resolved = StorageService.resolve_existing_file(doc.storage_path, patient_id=doc.patient_id)
+        if not resolved or not resolved.is_file():
+            raise ValueError("Stored medical document file not found on disk.")
 
         return {
-            "file_path": file_path,
+            "file_path": str(resolved),
             "filename": doc.original_filename or f"{doc.title}.pdf",
             "mime_type": doc.mime_type or "application/pdf",
-            "file_size": os.path.getsize(file_path)
+            "file_size": os.path.getsize(str(resolved))
         }
     finally:
         db.close()

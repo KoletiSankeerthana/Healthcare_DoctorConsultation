@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAuthenticatedUser, getAuthenticatedUserAsync } from "@/lib/server-auth";
+import { getAuthenticatedUser, getAuthenticatedUserAsync, getBackendAuthorizationHeader } from "@/lib/server-auth";
 import { callDbBridge } from "@/lib/dbBridge";
 import { sendNotificationEmail } from "@/lib/emailService";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { backendErrorResponse, fetchBackendWithRetry, getBackendApiUrl, isLocalPythonBridgeAllowed } from "@/lib/backendUrl";
 
 export async function POST(request: NextRequest) {
   try {
@@ -56,24 +56,25 @@ export async function POST(request: NextRequest) {
     }
 
     const backendUrl = getBackendApiUrl();
+    const authHeader = getBackendAuthorizationHeader(request, user);
     let result: any = null;
 
     // 1. Try FastAPI backend over HTTP
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 7000);
-      const apiRes = await fetch(`${backendUrl}/auth/change-password`, {
+      const apiRes = await fetchBackendWithRetry(`${backendUrl}/auth/change-password`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(authHeader ? { Authorization: authHeader } : {})
+        },
         body: JSON.stringify({
           user_id: user.id,
           identifier: user.id,
           current_password,
           new_password
         }),
-        signal: controller.signal
+        timeoutMs: 12000
       });
-      clearTimeout(timeoutId);
 
       if (apiRes.ok) {
         result = await apiRes.json();
@@ -85,11 +86,14 @@ export async function POST(request: NextRequest) {
         );
       }
     } catch (netErr: any) {
-      console.warn("[ChangePassword] FastAPI call timed out or unreachable, using local bridge fallback:", netErr.message);
+      console.warn("[ChangePassword] FastAPI call failed:", netErr?.message);
+      if (!isLocalPythonBridgeAllowed(backendUrl)) {
+        return backendErrorResponse(netErr, "Password management service");
+      }
     }
 
-    // 2. Direct Python DB bridge fallback
-    if (!result) {
+    // 2. Direct Python DB bridge fallback (local development only)
+    if (!result && isLocalPythonBridgeAllowed(backendUrl)) {
       result = callDbBridge("auth_change_password", [], {
         identifier: user.id,
         current_password,

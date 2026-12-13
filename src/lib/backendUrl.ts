@@ -1,12 +1,8 @@
+import { NextResponse } from "next/server";
+
 /**
  * Authoritative Backend API URL resolver for Healvia Healthcare Platform.
  * Resolves the FastAPI backend API v1 URL across all environments (Vercel, Render, Localhost).
- * Automatically handles:
- * - Bare domain (e.g. "https://healthcare-doctorconsultation.onrender.com" -> appends "/api/v1")
- * - Trailing slashes (e.g. ".../api/v1/" -> ".../api/v1")
- * - Trailing /api (e.g. ".../api" -> ".../api/v1")
- * - Production fallback to Render
- * - Local development fallback to localhost:8000
  */
 export function getBackendApiUrl(): string {
   let url = (process.env.BACKEND_API_URL || "").trim();
@@ -37,12 +33,97 @@ export function isRemoteBackendUrl(url: string = getBackendApiUrl()): boolean {
   return !url.includes("127.0.0.1") && !url.includes("localhost");
 }
 
+/**
+ * Returns true strictly on localhost developer environments (not on Vercel serverless
+ * and not when targeting a remote backend such as Render).
+ */
+export function isLocalPythonBridgeAllowed(url: string = getBackendApiUrl()): boolean {
+  if (
+    process.env.VERCEL === "1" ||
+    Boolean(process.env.VERCEL) ||
+    Boolean(process.env.VERCEL_ENV) ||
+    process.env.ENVIRONMENT === "production"
+  ) {
+    return false;
+  }
+  return !isRemoteBackendUrl(url);
+}
+
+export async function readBackendErrorDetail(res: Response, fallback: string): Promise<string> {
+  try {
+    const raw = await res.text();
+    if (!raw) return fallback;
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed?.detail || parsed?.error || parsed?.message || fallback;
+    } catch {
+      return fallback;
+    }
+  } catch {
+    return fallback;
+  }
+}
+
+export function backendErrorResponse(err: unknown, serviceLabel: string = "Backend service"): NextResponse {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  const name = err instanceof Error ? err.name : "";
+  const isTimeout = name === "AbortError" || name === "TimeoutError" || /abort|timed out|timeout/i.test(msg);
+  if (isTimeout) {
+    return NextResponse.json(
+      { error: `${serviceLabel} timed out while responding. Please retry shortly.`, error_code: "BACKEND_TIMEOUT" },
+      { status: 504 }
+    );
+  }
+  return NextResponse.json(
+    { error: `${serviceLabel} is temporarily unavailable.`, error_code: "BACKEND_UNAVAILABLE" },
+    { status: 503 }
+  );
+}
+
+export async function forwardJsonResponse(
+  res: Response,
+  fallbackError: string = "Upstream backend request failed."
+): Promise<NextResponse> {
+  const raw = await res.text();
+  if (!res.ok) {
+    let errMsg = fallbackError;
+    let errCode: string | undefined;
+    if (raw) {
+      try {
+        const errJson = JSON.parse(raw);
+        errMsg = errJson?.detail || errJson?.error || errJson?.message || fallbackError;
+        errCode = errJson?.error_code;
+      } catch {
+        errMsg = fallbackError;
+      }
+    }
+    if (res.status === 404 && /^not found$/i.test(String(errMsg || "").trim())) {
+      errMsg = fallbackError;
+      errCode = errCode || "BACKEND_ENDPOINT_NOT_FOUND";
+    }
+    return NextResponse.json({ error: errMsg, ...(errCode ? { error_code: errCode } : {}) }, { status: res.status });
+  }
+
+  if (!raw) {
+    return NextResponse.json({ success: true }, { status: res.status });
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    return NextResponse.json(parsed, { status: res.status });
+  } catch {
+    return NextResponse.json(
+      { error: "Received an invalid response from backend service." },
+      { status: 502 }
+    );
+  }
+}
+
 export async function fetchBackendWithRetry(
   url: string,
-  init: RequestInit & { timeoutMs?: number } = {}
+  init: RequestInit & { timeoutMs?: number; maxAttempts?: number; retryDelayMs?: number } = {}
 ): Promise<Response> {
-  const { timeoutMs = 15000, ...fetchInit } = init;
-  const maxAttempts = isRemoteBackendUrl(url) ? 2 : 1;
+  const { timeoutMs = 15000, maxAttempts: customAttempts, retryDelayMs = 1000, ...fetchInit } = init;
+  const maxAttempts = customAttempts ?? (isRemoteBackendUrl(url) ? 2 : 1);
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -56,7 +137,7 @@ export async function fetchBackendWithRetry(
       });
       clearTimeout(timeoutId);
       if (attempt < maxAttempts && [502, 503, 504].includes(response.status)) {
-        await new Promise((r) => setTimeout(r, 900));
+        await new Promise((r) => setTimeout(r, retryDelayMs * attempt));
         continue;
       }
       return response;
@@ -64,7 +145,7 @@ export async function fetchBackendWithRetry(
       clearTimeout(timeoutId);
       lastError = err;
       if (attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 900));
+        await new Promise((r) => setTimeout(r, retryDelayMs * attempt));
         continue;
       }
     }

@@ -15,7 +15,12 @@ from sqlalchemy import func, or_
 # Add project root to sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")))
 
-from backend.app.db.database import SessionLocal
+from backend.app.db.database import SessionLocal, engine, ensure_schema_migrations
+
+try:
+    ensure_schema_migrations(engine)
+except Exception:
+    pass
 from backend.app.db.models import (
     User,
     DoctorProfile,
@@ -135,8 +140,13 @@ from backend.app.services.patient_service import (
     save_patient_profile
 )
 
-STORAGE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "uploads", "doctor_credentials"))
-os.makedirs(STORAGE_DIR, exist_ok=True)
+try:
+    from backend.app.config import settings as _app_settings, _ensure_subdir_safely
+except ImportError:
+    from app.config import settings as _app_settings, _ensure_subdir_safely
+
+STORAGE_DIR = str(_app_settings.DOCTOR_CREDENTIALS_DIR)
+_ensure_subdir_safely(_app_settings.DOCTOR_CREDENTIALS_DIR)
 
 
 def get_stats():
@@ -793,9 +803,25 @@ def format_doctor_profile(doc: DoctorProfile, verified_override: bool = None) ->
             "slots": ["09:00 AM", "11:00 AM", "02:00 PM", "04:30 PM"]
         }
 
+    try:
+        from backend.app.services.demo_doctor import (
+            DEMO_DOCTOR_LABEL,
+            get_authoritative_consultation_fee,
+            get_authoritative_doctor_name,
+            is_demo_doctor,
+        )
+    except ImportError:
+        from app.services.demo_doctor import (
+            DEMO_DOCTOR_LABEL,
+            get_authoritative_consultation_fee,
+            get_authoritative_doctor_name,
+            is_demo_doctor,
+        )
+
+    demo_flag = is_demo_doctor(doc)
     return {
         "id": doc.id,
-        "name": doc.name,
+        "name": get_authoritative_doctor_name(doc),
         "title": doc.title or f"Consultant - {doc.specialty}",
         "avatar": doc.avatar or "https://images.unsplash.com/photo-1559839734-2b71ea197ec2?auto=format&fit=crop&w=600&q=80",
         "specialty": doc.specialty,
@@ -804,15 +830,26 @@ def format_doctor_profile(doc: DoctorProfile, verified_override: bool = None) ->
         "experienceYears": doc.experience_years or 5,
         "rating": float(doc.rating) if doc.rating else 4.8,
         "reviewCount": doc.review_count or 50,
-        "consultationFee": float(doc.consultation_fee) if doc.consultation_fee else 800.0,
+        "consultationFee": get_authoritative_consultation_fee(doc),
+        "is_demo": demo_flag,
+        "isDemo": demo_flag,
+        "demoLabel": DEMO_DOCTOR_LABEL if demo_flag else None,
         "consultationTypes": ctypes,
         "languages": langs,
         "clinic": {
             "name": doc.clinic_name or "Healvia Clinical Center",
-            "address": doc.clinic_address or "Main Medical District",
-            "city": doc.clinic_city or "Bangalore",
-            "pincode": doc.clinic_pincode or "560001"
+            "address": doc.clinic_address or "",
+            "locality": doc.clinic_locality or "",
+            "district": getattr(doc, "clinic_district", None) or "",
+            "city": doc.clinic_city or "",
+            "state": getattr(doc, "clinic_state", None) or "",
+            "country": getattr(doc, "clinic_country", None) or "",
+            "pincode": doc.clinic_pincode or "",
+            "latitude": doc.latitude,
+            "longitude": doc.longitude,
         },
+        "latitude": doc.latitude,
+        "longitude": doc.longitude,
         "registrationNumber": doc.registration_number or "Verified Medical Council Registered",
         "about": doc.about or f"Senior specialist in {doc.specialty} with comprehensive clinical background.",
         "expertise": exp,
@@ -839,11 +876,21 @@ def get_approved_doctors(
     """
     db = SessionLocal()
     try:
-        # Only query doctors marked verified
+        # Only query doctors marked verified (ordered deterministically for deduplication)
         query = db.query(DoctorProfile).filter(DoctorProfile.verified == True)
-        all_candidates = query.all()
+        all_candidates = sorted(
+            query.all(),
+            key=lambda d: (
+                0 if (d.registration_number and not str(d.registration_number).startswith("MMC-AUTO")) else 1,
+                0 if (d.clinic_address and d.clinic_address != "Healthcare Medical Complex") else 1,
+                str(d.created_at or ""),
+                str(d.id or ""),
+            ),
+        )
 
         approved_doctors = []
+        seen_reg_numbers = set()
+        seen_identity_keys = set()
         for doc in all_candidates:
             # Check latest verification application status
             latest_app = db.query(DoctorVerificationApplication).filter_by(
@@ -852,6 +899,24 @@ def get_approved_doctors(
 
             if not latest_app or latest_app.status != "approved":
                 continue
+
+            name_norm = (doc.name or "").strip().lower()
+            reg_norm = (doc.registration_number or "").strip().lower()
+            city_norm = (doc.clinic_city or "").strip().lower()
+            spec_norm = (doc.specialty or "").strip().lower()
+
+            if "test automated" in name_norm or "dynamic calendar" in name_norm or reg_norm.startswith("mmc-auto"):
+                continue
+            if reg_norm and reg_norm in seen_reg_numbers:
+                continue
+            identity_key = (name_norm, spec_norm, city_norm)
+            if name_norm and identity_key in seen_identity_keys:
+                continue
+
+            if reg_norm:
+                seen_reg_numbers.add(reg_norm)
+            if name_norm:
+                seen_identity_keys.add(identity_key)
 
             doc_formatted = format_doctor_profile(doc)
 
@@ -1722,19 +1787,97 @@ if __name__ == "__main__":
         elif action == "find_nearby_doctors":
             payload_str = sys.stdin.read()
             payload = json.loads(payload_str) if payload_str.strip() else {}
-            lat = payload.get("latitude") or (float(sys.argv[2]) if len(sys.argv) > 2 else 13.0827)
-            lng = payload.get("longitude") or (float(sys.argv[3]) if len(sys.argv) > 3 else 80.2707)
-            specs = payload.get("specialties") or []
-            radius = float(payload.get("radius_km") or 5.0)
-            city = payload.get("city") or "Chennai"
-            res = find_nearby_doctors(
-                latitude=float(lat),
-                longitude=float(lng),
-                specialties=specs,
-                initial_radius_km=radius,
-                city=city
+            lat = payload.get("latitude") if payload.get("latitude") is not None else (float(sys.argv[2]) if len(sys.argv) > 2 else None)
+            lng = payload.get("longitude") if payload.get("longitude") is not None else (float(sys.argv[3]) if len(sys.argv) > 3 else None)
+            if lat is None or lng is None:
+                print(json.dumps({"error": "Patient latitude and longitude are required for nearby discovery."}))
+            else:
+                specs = payload.get("specialties") or []
+                radius = float(payload.get("radius_km") or 5.0)
+                res = find_nearby_doctors(
+                    latitude=float(lat),
+                    longitude=float(lng),
+                    specialties=specs,
+                    initial_radius_km=radius,
+                    consultation_type=payload.get("consultation_type") or "all",
+                    sort_by=payload.get("sort_by") or "relevance",
+                    search=payload.get("search") or "",
+                    min_exp=payload.get("min_exp"),
+                    max_fee=payload.get("max_fee"),
+                    min_rating=payload.get("min_rating"),
+                    page=int(payload.get("page") or 1),
+                    limit=int(payload.get("limit") or 20),
+                    allow_beyond_max_radius=bool(payload.get("allow_beyond_max_radius")),
+                )
+                print(json.dumps(res))
+        elif action == "geocode_autocomplete":
+            try:
+                from backend.app.services.location_service import geocode_autocomplete
+            except ImportError:
+                from app.services.location_service import geocode_autocomplete
+            payload_str = sys.stdin.read()
+            payload = json.loads(payload_str) if payload_str.strip() else {}
+            res = geocode_autocomplete(
+                query=payload.get("q") or payload.get("query") or "",
+                city=payload.get("city") or None,
+                limit=int(payload.get("limit") or 8),
             )
             print(json.dumps(res))
+        elif action == "geocode_post":
+            try:
+                from backend.app.services.location_service import forward_geocode, reverse_geocode
+            except ImportError:
+                from app.services.location_service import forward_geocode, reverse_geocode
+            payload_str = sys.stdin.read()
+            payload = json.loads(payload_str) if payload_str.strip() else {}
+            mode = (payload.get("mode") or "").strip().lower()
+            raw_lat = payload.get("latitude") if payload.get("latitude") is not None else payload.get("lat")
+            raw_lng = payload.get("longitude") if payload.get("longitude") is not None else payload.get("lng")
+            if mode == "reverse" or (raw_lat is not None and raw_lng is not None):
+                res = reverse_geocode(float(raw_lat), float(raw_lng))
+            else:
+                res = forward_geocode(
+                    query=payload.get("query") or payload.get("address"),
+                    street_address=payload.get("street_address"),
+                    locality=payload.get("locality") or payload.get("area"),
+                    city=payload.get("city"),
+                    district=payload.get("district"),
+                    state=payload.get("state"),
+                    postal_code=payload.get("postal_code") or payload.get("pincode"),
+                    country=payload.get("country") or "India",
+                )
+            print(json.dumps(res))
+        elif action == "discover_hospitals":
+            try:
+                from backend.app.services.discovery_service import discover_nearby_hospitals
+            except ImportError:
+                from app.services.discovery_service import discover_nearby_hospitals
+            payload_str = sys.stdin.read()
+            payload = json.loads(payload_str) if payload_str.strip() else {}
+            res = discover_nearby_hospitals(
+                latitude=float(payload["latitude"]),
+                longitude=float(payload["longitude"]),
+                radius_km=float(payload.get("radius_km") or 10.0),
+                include_external=bool(payload.get("include_external", True)),
+                limit=int(payload.get("limit") or 15),
+            )
+            print(json.dumps(res))
+        elif action == "get_patient_location":
+            try:
+                from backend.app.services.patient_service import get_patient_location
+            except ImportError:
+                from app.services.patient_service import get_patient_location
+            patient_id = sys.argv[2]
+            print(json.dumps(get_patient_location(patient_id)))
+        elif action == "save_patient_location":
+            try:
+                from backend.app.services.patient_service import save_patient_location
+            except ImportError:
+                from app.services.patient_service import save_patient_location
+            patient_id = sys.argv[2]
+            payload_str = sys.stdin.read()
+            payload = json.loads(payload_str) if payload_str.strip() else {}
+            print(json.dumps(save_patient_location(patient_id, payload)))
         elif action == "payment_create_order":
             payload_str = sys.stdin.read()
             payload = json.loads(payload_str)

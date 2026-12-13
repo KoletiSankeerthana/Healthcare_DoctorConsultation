@@ -94,13 +94,19 @@ export default function DoctorRegisterPage() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
-  // Step 2: Professional Information
+  // Step 2: Professional & Practice Location Information
   const [specialty, setSpecialty] = useState(SPECIALTIES[0].name);
   const [highestQualification, setHighestQualification] = useState("MBBS, MD");
   const [university, setUniversity] = useState("");
   const [graduationYear, setGraduationYear] = useState<number>(2014);
   const [experienceYears, setExperienceYears] = useState<number>(8);
   const [currentHospital, setCurrentHospital] = useState("");
+  const [clinicAddress, setClinicAddress] = useState("");
+  const [clinicLocality, setClinicLocality] = useState("");
+  const [clinicCity, setClinicCity] = useState("");
+  const [clinicDistrict, setClinicDistrict] = useState("");
+  const [clinicState, setClinicState] = useState("");
+  const [clinicPincode, setClinicPincode] = useState("");
   const [previousExperience, setPreviousExperience] = useState("");
   const [consultationModes, setConsultationModes] = useState<string[]>(["online", "in-person"]);
   const [languages, setLanguages] = useState<string[]>(["English", "Hindi"]);
@@ -335,6 +341,12 @@ export default function DoctorRegisterPage() {
         graduation_year: graduationYear,
         experience_years: experienceYears,
         current_hospital: currentHospital,
+        clinic_address: clinicAddress,
+        clinic_locality: clinicLocality,
+        clinic_city: clinicCity,
+        clinic_district: clinicDistrict,
+        clinic_state: clinicState,
+        clinic_pincode: clinicPincode,
         previous_experience: previousExperience,
         consultation_modes: consultationModes,
         languages,
@@ -441,6 +453,7 @@ export default function DoctorRegisterPage() {
             formData.append("is_mandatory", String(doc.isMandatory));
             await fetch(`/api/doctor-verification/${resData.id}/documents`, {
               method: "POST",
+              headers: resData.upload_token ? { "x-registration-token": resData.upload_token } : undefined,
               body: formData
             });
           } catch (uploadErr) {
@@ -813,11 +826,12 @@ export default function DoctorRegisterPage() {
                   </div>
 
                   <div className="space-y-1">
-                    <label className="font-semibold text-[#163B63]">Current Hospital / Clinic</label>
+                    <label className="font-semibold text-[#163B63]">Current Hospital / Clinic *</label>
                     <input
                       type="text"
                       value={currentHospital}
                       onChange={(e) => setCurrentHospital(e.target.value)}
+                      placeholder="Clinic or Hospital name shown to patients"
                       className="w-full px-3.5 py-2.5 rounded-xl border border-[#DCE6EF] bg-[#F5F9FC] focus:bg-white focus:outline-none focus:border-[#258FE5]"
                     />
                   </div>
@@ -830,6 +844,72 @@ export default function DoctorRegisterPage() {
                       onChange={(e) => setConsultationFee(parseFloat(e.target.value) || 800)}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-[#DCE6EF] bg-[#F5F9FC] focus:bg-white focus:outline-none focus:border-[#258FE5]"
                     />
+                  </div>
+
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="font-semibold text-[#163B63]">
+                      Practice Clinic Street Address (Public Discovery Location — separate from home address)
+                    </label>
+                    <input
+                      type="text"
+                      value={clinicAddress}
+                      onChange={(e) => setClinicAddress(e.target.value)}
+                      placeholder="Clinic street, landmark, complex name"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#DCE6EF] bg-[#F5F9FC] focus:bg-white focus:outline-none focus:border-[#258FE5]"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#163B63]">Clinic Locality / Area</label>
+                    <input
+                      type="text"
+                      value={clinicLocality}
+                      onChange={(e) => setClinicLocality(e.target.value)}
+                      placeholder="e.g. Kelambakkam, Tiruporur, Adyar"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#DCE6EF] bg-[#F5F9FC] focus:bg-white focus:outline-none focus:border-[#258FE5]"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#163B63]">Clinic City / Town</label>
+                    <input
+                      type="text"
+                      value={clinicCity}
+                      onChange={(e) => setClinicCity(e.target.value)}
+                      placeholder="e.g. Mahabalipuram, Chennai"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#DCE6EF] bg-[#F5F9FC] focus:bg-white focus:outline-none focus:border-[#258FE5]"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#163B63]">Clinic District</label>
+                    <input
+                      type="text"
+                      value={clinicDistrict}
+                      onChange={(e) => setClinicDistrict(e.target.value)}
+                      placeholder="e.g. Chengalpattu"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#DCE6EF] bg-[#F5F9FC] focus:bg-white focus:outline-none focus:border-[#258FE5]"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-semibold text-[#163B63]">Clinic State & Pincode</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={clinicState}
+                        onChange={(e) => setClinicState(e.target.value)}
+                        placeholder="State"
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#DCE6EF] bg-[#F5F9FC] focus:bg-white focus:outline-none focus:border-[#258FE5]"
+                      />
+                      <input
+                        type="text"
+                        value={clinicPincode}
+                        onChange={(e) => setClinicPincode(e.target.value)}
+                        placeholder="Pincode"
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#DCE6EF] bg-[#F5F9FC] focus:bg-white focus:outline-none focus:border-[#258FE5]"
+                      />
+                    </div>
                   </div>
 
                   <div className="space-y-1 sm:col-span-2">

@@ -16,6 +16,7 @@ import {
   RefreshCw
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { getClientAuthHeaders } from "@/lib/utils";
 
 interface FileUploadItem {
   file: File;
@@ -71,6 +72,11 @@ export default function DocumentUploadPage() {
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       const ext = file.name.split(".").pop()?.toUpperCase() || "UNKNOWN";
+
+      if (file.size === 0) {
+        setErrorMessage(`File "${file.name}" is empty.`);
+        continue;
+      }
 
       // Max size check: 50MB
       if (file.size > 50 * 1024 * 1024) {
@@ -145,6 +151,8 @@ export default function DocumentUploadPage() {
 
       const res = await fetch("/api/medical-documents/upload", {
         method: "POST",
+        headers: getClientAuthHeaders(),
+        credentials: "include",
         body: formData
       });
 

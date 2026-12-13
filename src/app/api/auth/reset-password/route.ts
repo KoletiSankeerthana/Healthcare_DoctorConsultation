@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { backendErrorResponse, fetchBackendWithRetry, getBackendApiUrl, isLocalPythonBridgeAllowed } from "@/lib/backendUrl";
 
 export async function POST(request: NextRequest) {
   try {
@@ -42,15 +42,12 @@ export async function POST(request: NextRequest) {
 
     // 1. Try FastAPI backend over HTTP (Render or Localhost)
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 7000);
-      const apiRes = await fetch(`${backendUrl}/auth/reset-password`, {
+      const apiRes = await fetchBackendWithRetry(`${backendUrl}/auth/reset-password`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reset_token, new_password }),
-        signal: controller.signal
+        timeoutMs: 12000
       });
-      clearTimeout(timeoutId);
 
       if (apiRes.ok) {
         dbRes = await apiRes.json();
@@ -62,11 +59,14 @@ export async function POST(request: NextRequest) {
         );
       }
     } catch (netErr: any) {
-      console.warn("[ResetPassword] FastAPI call timed out or unreachable, using local bridge fallback:", netErr.message);
+      console.warn("[ResetPassword] FastAPI call failed:", netErr?.message);
+      if (!isLocalPythonBridgeAllowed(backendUrl)) {
+        return backendErrorResponse(netErr, "Password reset service");
+      }
     }
 
-    // 2. Direct Python DB bridge fallback
-    if (!dbRes) {
+    // 2. Direct Python DB bridge fallback (local development only)
+    if (!dbRes && isLocalPythonBridgeAllowed(backendUrl)) {
       dbRes = callDbBridge("auth_reset_password_with_token", [], {
         reset_token,
         new_password

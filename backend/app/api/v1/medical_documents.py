@@ -7,6 +7,7 @@ analysis retrieval, audit corrections, secure download, Q&A, and comparison.
 import os
 import uuid
 from datetime import datetime
+from pathlib import Path
 from typing import List, Optional, Dict, Any
 from fastapi import (
     APIRouter,
@@ -41,7 +42,9 @@ try:
         ExtractionVerification,
         DocumentQAMessage,
         DocumentChatSession,
-        DoctorProfile
+        DoctorProfile,
+        Appointment,
+        AppointmentDocumentShare
     )
     from backend.app.schemas.document import (
         DocumentSummarySchema,
@@ -95,7 +98,9 @@ except ImportError:
         ExtractionVerification,
         DocumentQAMessage,
         DocumentChatSession,
-        DoctorProfile
+        DoctorProfile,
+        Appointment,
+        AppointmentDocumentShare
     )
     from app.schemas.document import (
         DocumentSummarySchema,
@@ -131,9 +136,130 @@ except ImportError:
     from app.services.qa_engine import ConversationalQAEngine
     from app.services.doctor_recommender import DoctorRecommender
 
-router = APIRouter(prefix="/medical-documents", tags=["Medical Documents Intelligence"])
+try:
+    from backend.app.dependencies.auth import (
+        get_current_user,
+        get_effective_patient_id,
+        require_patient_or_admin,
+        resolve_patient_identifiers,
+        verify_patient_record_access,
+        verify_shared_document_access,
+        is_appointment_confirmed_for_sharing,
+    )
+    from backend.app.services.document_sharing_service import (
+        resolve_appointment_by_id_or_ref,
+        resolve_safe_document_path,
+        revoke_all_shares_for_deleted_document,
+    )
+except ImportError:
+    from app.dependencies.auth import (
+        get_current_user,
+        get_effective_patient_id,
+        require_patient_or_admin,
+        resolve_patient_identifiers,
+        verify_patient_record_access,
+        verify_shared_document_access,
+        is_appointment_confirmed_for_sharing,
+    )
+    from app.services.document_sharing_service import (
+        resolve_appointment_by_id_or_ref,
+        resolve_safe_document_path,
+        revoke_all_shares_for_deleted_document,
+    )
 
-DEFAULT_PATIENT_ID = "demo-patient-001"
+router = APIRouter(prefix="/medical-documents", tags=["Medical Documents Intelligence"])
+documents_alias_router = APIRouter(prefix="/documents", tags=["Medical Documents Alias"])
+
+
+def _derive_file_type(original_filename: Optional[str], mime_type: Optional[str]) -> str:
+    ext = Path(original_filename or "").suffix.lstrip(".").upper()
+    if ext:
+        return ext
+    mime = (mime_type or "").lower()
+    if "pdf" in mime:
+        return "PDF"
+    if "png" in mime:
+        return "PNG"
+    if "jpeg" in mime or "jpg" in mime:
+        return "JPEG"
+    if "webp" in mime:
+        return "WEBP"
+    if "plain" in mime:
+        return "TXT"
+    if "dicom" in mime:
+        return "DICOM"
+    if "/" in mime:
+        return mime.split("/")[-1].upper()
+    return "FILE"
+
+
+def _serialize_document_summaries(db: Session, docs: List[MedicalDocument]) -> List[DocumentSummarySchema]:
+    """Serializes document rows along with AI analysis and active appointment share counts."""
+    if not docs:
+        return []
+    doc_ids = [d.id for d in docs]
+
+    analyses = db.query(DocumentAnalysis).filter(DocumentAnalysis.document_id.in_(doc_ids)).all()
+    analysis_map: Dict[str, DocumentAnalysis] = {a.document_id: a for a in analyses}
+
+    active_shares = (
+        db.query(AppointmentDocumentShare)
+        .filter(
+            AppointmentDocumentShare.document_id.in_(doc_ids),
+            AppointmentDocumentShare.status == "active",
+            AppointmentDocumentShare.revoked_at.is_(None),
+        )
+        .all()
+    )
+    share_counts: Dict[str, int] = {}
+    for share in active_shares:
+        share_counts[share.document_id] = share_counts.get(share.document_id, 0) + 1
+
+    serialized: List[DocumentSummarySchema] = []
+    for doc in docs:
+        ana = analysis_map.get(doc.id)
+        summary_text = (ana.simple_summary or "").strip() if ana and ana.simple_summary else None
+        base_summary = DocumentSummarySchema.model_validate(doc)
+        serialized.append(
+            base_summary.model_copy(
+                update={
+                    "file_type": _derive_file_type(doc.original_filename, doc.mime_type),
+                    "has_analysis": bool(summary_text),
+                    "ai_summary": summary_text[:280] if summary_text else None,
+                    "shared_appointments_count": share_counts.get(doc.id, 0),
+                }
+            )
+        )
+    return serialized
+
+
+def _get_authorized_document(
+    db: Session,
+    document_id: str,
+    current_user: Dict[str, Any],
+    allow_doctor_read: bool = True,
+    allow_doctor_clinical_write: bool = False,
+    appointment_id: Optional[str] = None,
+) -> MedicalDocument:
+    """
+    Fetches a document and strictly enforces patient ownership OR active, confirmed
+    appointment-level patient sharing consent for consulting doctors.
+    """
+    doc = db.query(MedicalDocument).filter(
+        MedicalDocument.id == document_id,
+        MedicalDocument.is_deleted == False,
+    ).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Medical document not found.")
+
+    verify_shared_document_access(
+        db,
+        current_user,
+        doc,
+        appointment_id=appointment_id,
+        allow_doctor_read=(allow_doctor_read or allow_doctor_clinical_write),
+    )
+    return doc
 
 
 def process_document_pipeline(document_id: str):
@@ -164,7 +290,9 @@ def process_document_pipeline(document_id: str):
         doc.status = "extracting"
         db.commit()
 
-        ext_result = DocumentExtractor.extract_content(doc.storage_path, doc.mime_type)
+        resolved_disk_path = StorageService.resolve_existing_file(doc.storage_path, patient_id=doc.patient_id)
+        extract_target = str(resolved_disk_path) if resolved_disk_path else doc.storage_path
+        ext_result = DocumentExtractor.extract_content(extract_target, doc.mime_type)
         if not ext_result["success"]:
             doc.status = "failed"
             doc.error_message = ext_result.get("error", "Extraction failed")
@@ -518,36 +646,60 @@ async def upload_documents(
     background_tasks: BackgroundTasks,
     files: List[UploadFile] = File(...),
     category: Optional[str] = Form(None),
-    patient_id: Optional[str] = Form(DEFAULT_PATIENT_ID),
+    title: Optional[str] = Form(None),
+    facility: Optional[str] = Form(None),
+    patient_id: Optional[str] = Form(None),
+    current_user: Dict[str, Any] = Depends(require_patient_or_admin),
     db: Session = Depends(get_db)
 ):
     """
-    Upload one or multiple medical documents with secure validation and background processing.
+    Upload one or multiple medical documents strictly owned by the authenticated patient (or admin target).
+    Verifies physical file creation on persistent storage and database persistence before returning.
     """
     if not files:
         raise HTTPException(status_code=400, detail="No files provided for upload.")
 
+    role = (current_user.get("role") or "").lower()
+    eff_patient_id = (
+        patient_id.strip()
+        if (role == "admin" and patient_id and patient_id.strip())
+        else get_effective_patient_id(current_user, db)
+    )
+    if role == "patient" and patient_id and patient_id.strip():
+        verify_patient_record_access(db, current_user, patient_id.strip())
+
     uploaded_docs: List[MedicalDocument] = []
 
     for idx, file in enumerate(files):
+        orig_filename = file.filename or "uploaded_document"
         file_bytes = await file.read()
         storage_meta = StorageService.save_uploaded_file(
             file_bytes=file_bytes,
-            original_filename=file.filename or "uploaded_document",
-            patient_id=patient_id or DEFAULT_PATIENT_ID
+            original_filename=orig_filename,
+            patient_id=eff_patient_id
         )
 
-        doc_category = category if category and category != "Auto-Detect" else "Other medical documents"
+        # Verify physical file exists on disk before creating the database record
+        if not StorageService.resolve_existing_file(storage_meta["stored_path"], patient_id=eff_patient_id):
+            raise HTTPException(status_code=500, detail="Failed to verify uploaded medical document storage on disk.")
+
+        doc_category = category.strip() if category and category.strip() and not category.strip().startswith("Auto-Detect") else "Other medical documents"
+        custom_title = title.strip() if (title and title.strip() and len(files) == 1) else None
+        derived_title = custom_title or (orig_filename.rsplit(".", 1)[0] if orig_filename else "Medical Document")
+
         doc = MedicalDocument(
             id=str(uuid.uuid4()),
-            patient_id=patient_id or DEFAULT_PATIENT_ID,
-            title=file.filename.rsplit(".", 1)[0] if file.filename else "Medical Document",
-            original_filename=file.filename or "unknown",
+            patient_id=eff_patient_id,
+            uploaded_by_user_id=current_user["id"],
+            title=derived_title,
+            original_filename=orig_filename,
             storage_path=storage_meta["stored_path"],
             file_size_bytes=storage_meta["file_size_bytes"],
             mime_type=storage_meta["mime_type"],
             file_hash=storage_meta["file_hash"],
             document_category=doc_category,
+            issuing_facility=facility.strip() if facility and facility.strip() else None,
+            is_deleted=False,
             status="queued"
         )
         db.add(doc)
@@ -576,23 +728,69 @@ async def upload_documents(
         db.refresh(doc)
         uploaded_docs.append(doc)
 
-    return uploaded_docs
+    return _serialize_document_summaries(db, uploaded_docs)
 
 
 @router.get("", response_model=List[DocumentSummarySchema])
 def list_documents(
-    patient_id: str = Query(DEFAULT_PATIENT_ID),
+    patient_id: Optional[str] = Query(None),
+    appointment_id: Optional[str] = Query(None),
     category: Optional[str] = Query(None),
     search: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    List medical documents for a patient with filtering and search.
+    List medical documents strictly isolated to the authenticated patient OR
+    documents explicitly shared with the authenticated doctor for confirmed appointments.
     """
-    query = db.query(MedicalDocument).filter(
-        MedicalDocument.patient_id == patient_id,
-        MedicalDocument.is_deleted == False
-    )
+    role = (current_user.get("role") or "").lower()
+    query = db.query(MedicalDocument).filter(MedicalDocument.is_deleted == False)
+
+    if role == "patient":
+        if patient_id and patient_id.strip():
+            verify_patient_record_access(db, current_user, patient_id.strip())
+        caller_ids = resolve_patient_identifiers(db, get_effective_patient_id(current_user, db))
+        caller_ids |= resolve_patient_identifiers(db, current_user["id"])
+        query = query.filter(MedicalDocument.patient_id.in_(list(caller_ids)))
+    elif role == "doctor":
+        doc_id = (current_user.get("doctor_id") or "").strip()
+        if not doc_id:
+            raise HTTPException(status_code=403, detail="Forbidden: Doctor credentials required.")
+
+        share_q = db.query(AppointmentDocumentShare).filter(
+            AppointmentDocumentShare.doctor_id == doc_id,
+            AppointmentDocumentShare.status == "active",
+            AppointmentDocumentShare.consent_given == True,
+            AppointmentDocumentShare.revoked_at.is_(None),
+        )
+        if appointment_id and appointment_id.strip():
+            apt = resolve_appointment_by_id_or_ref(db, appointment_id.strip())
+            if not apt or apt.doctor_id != doc_id or not is_appointment_confirmed_for_sharing(db, apt):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Forbidden: Access restricted to confirmed consultations assigned to you.",
+                )
+            share_q = share_q.filter(AppointmentDocumentShare.appointment_id == apt.id)
+
+        shared_doc_ids: List[str] = []
+        for s in share_q.all():
+            apt = db.query(Appointment).filter(Appointment.id == s.appointment_id).first()
+            if apt and apt.doctor_id == doc_id and is_appointment_confirmed_for_sharing(db, apt):
+                shared_doc_ids.append(s.document_id)
+
+        if not shared_doc_ids:
+            return []
+
+        query = query.filter(MedicalDocument.id.in_(shared_doc_ids))
+        if patient_id and patient_id.strip():
+            target_ids = resolve_patient_identifiers(db, patient_id.strip())
+            query = query.filter(MedicalDocument.patient_id.in_(list(target_ids)))
+    else:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Medical documents can only be listed by the owning patient or an authorized consulting doctor.",
+        )
 
     if category and category != "All":
         query = query.filter(MedicalDocument.document_category == category)
@@ -607,26 +805,29 @@ def list_documents(
         )
 
     docs = query.order_by(MedicalDocument.created_at.desc()).all()
-    return docs
+    return _serialize_document_summaries(db, docs)
 
 
 @router.get("/{document_id}", response_model=DocumentDetailSchema)
 def get_document_details(
     document_id: str,
-    patient_id: str = Query(DEFAULT_PATIENT_ID),
+    patient_id: Optional[str] = Query(None),
+    appointment_id: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
     Get full document details, raw text, parameters, prescriptions, pages, and persisted analysis.
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id, MedicalDocument.is_deleted == False).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    doc = _get_authorized_document(
+        db, document_id, current_user, allow_doctor_read=True, appointment_id=appointment_id
+    )
 
     log = DocumentAccessLog(
         document_id=doc.id,
-        patient_id=patient_id,
-        accessor_id=patient_id,
+        patient_id=doc.patient_id,
+        accessor_id=current_user["id"],
+        appointment_id=appointment_id,
         action="view"
     )
     db.add(log)
@@ -664,13 +865,15 @@ def get_document_details(
 
 
 @router.get("/{document_id}/status")
-def get_processing_status(document_id: str, db: Session = Depends(get_db)):
+def get_processing_status(
+    document_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     """
     Get live processing status for polling UI during upload/analysis.
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    doc = _get_authorized_document(db, document_id, current_user, allow_doctor_read=True)
 
     job = (
         db.query(DocumentProcessingJob)
@@ -689,13 +892,15 @@ def get_processing_status(document_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/{document_id}/extraction", response_model=ExtractedDataSchema)
-def get_extracted_content(document_id: str, db: Session = Depends(get_db)):
+def get_extracted_content(
+    document_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     """
     Retrieve raw extracted text, tables, and structured entities.
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    doc = _get_authorized_document(db, document_id, current_user, allow_doctor_read=True)
 
     extracted = db.query(ExtractedMedicalData).filter(ExtractedMedicalData.document_id == document_id).first()
     if not extracted:
@@ -753,13 +958,15 @@ def get_extracted_content(document_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/{document_id}/pages", response_model=List[DocumentPageSchema])
-def get_document_pages(document_id: str, db: Session = Depends(get_db)):
+def get_document_pages(
+    document_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     """
     Get detailed page-by-page breakdown with text blocks and bounding box coordinates.
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    doc = _get_authorized_document(db, document_id, current_user, allow_doctor_read=True)
 
     pages_list = []
     for p in doc.pages:
@@ -782,13 +989,15 @@ def get_document_pages(document_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/{document_id}/text")
-def get_document_full_text(document_id: str, db: Session = Depends(get_db)):
+def get_document_full_text(
+    document_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     """
     Download complete un-truncated raw extracted text.
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    doc = _get_authorized_document(db, document_id, current_user, allow_doctor_read=True)
 
     extracted = db.query(ExtractedMedicalData).filter(ExtractedMedicalData.document_id == document_id).first()
     raw_text = extracted.raw_text if extracted else "No extracted text available."
@@ -803,16 +1012,24 @@ def get_document_full_text(document_id: str, db: Session = Depends(get_db)):
 def get_document_analysis(
     document_id: str,
     language: str = Query("en", description="Language code: en, te, hi, ta, kn, ml"),
+    appointment_id: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
     Retrieve evidence-grounded AI analysis, detailed narrative explanation, and 8 structured report sections.
+    Never triggers on-demand AI generation when accessed by a doctor.
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id, MedicalDocument.is_deleted == False).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    doc = _get_authorized_document(
+        db, document_id, current_user, allow_doctor_read=True, appointment_id=appointment_id
+    )
 
     analysis = db.query(DocumentAnalysis).filter(DocumentAnalysis.document_id == document_id).first()
+    if (current_user.get("role") or "").lower() == "doctor" and not analysis:
+        raise HTTPException(
+            status_code=404,
+            detail="AI analysis has not been generated for this medical report yet."
+        )
     if not analysis or language != "en":
         lab_schemas = [LaboratoryResultSchema.model_validate(r) for r in doc.laboratory_results]
         rx_schemas = [PrescriptionItemSchema.model_validate(p) for p in doc.prescription_items]
@@ -894,15 +1111,14 @@ def get_document_analysis(
 def ask_question_about_document(
     document_id: str,
     request: DocumentQARequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
     Interactive Document-Grounded Q&A:
     Answers patient questions strictly grounded in the extracted text with page citations.
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    doc = _get_authorized_document(db, document_id, current_user, allow_doctor_read=True)
 
     extracted = db.query(ExtractedMedicalData).filter(ExtractedMedicalData.document_id == document_id).first()
     raw_text = extracted.raw_text if extracted else ""
@@ -978,13 +1194,15 @@ def ask_question_about_document(
 
 
 @router.get("/{document_id}/qa/history")
-def get_qa_history(document_id: str, db: Session = Depends(get_db)):
+def get_qa_history(
+    document_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     """
     Retrieve conversation history for a specific document and patient.
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    doc = _get_authorized_document(db, document_id, current_user, allow_doctor_read=True)
 
     messages = (
         db.query(DocumentQAMessage)
@@ -1009,13 +1227,12 @@ def get_qa_history(document_id: str, db: Session = Depends(get_db)):
 @router.get("/{document_id}/qa/sessions", response_model=List[DocumentChatSessionSchema])
 def list_saved_chat_sessions(
     document_id: str,
-    patient_id: str = Query(DEFAULT_PATIENT_ID),
+    patient_id: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """List saved ChatGPT-style Q&A chat sessions for this document."""
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id, MedicalDocument.is_deleted == False).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    doc = _get_authorized_document(db, document_id, current_user, allow_doctor_read=True)
 
     DocumentChatSession.__table__.create(bind=db.get_bind(), checkfirst=True)
     sessions = (
@@ -1045,13 +1262,12 @@ def list_saved_chat_sessions(
 def save_chat_session(
     document_id: str,
     payload: DocumentChatSessionCreateRequest,
-    patient_id: str = Query(DEFAULT_PATIENT_ID),
+    patient_id: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """Save or update a Q&A conversation session (ChatGPT-style chat history)."""
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id, MedicalDocument.is_deleted == False).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    doc = _get_authorized_document(db, document_id, current_user, allow_doctor_read=True)
 
     DocumentChatSession.__table__.create(bind=db.get_bind(), checkfirst=True)
     msgs = payload.messages or []
@@ -1100,10 +1316,12 @@ def save_chat_session(
 def delete_saved_chat_session(
     document_id: str,
     session_id: str,
-    patient_id: str = Query(DEFAULT_PATIENT_ID),
+    patient_id: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(require_patient_or_admin),
     db: Session = Depends(get_db)
 ):
-    """Delete a saved Q&A chat session."""
+    """Delete a saved Q&A chat session strictly for owner patient or admin."""
+    doc = _get_authorized_document(db, document_id, current_user, allow_doctor_read=False)
     DocumentChatSession.__table__.create(bind=db.get_bind(), checkfirst=True)
     row = db.query(DocumentChatSession).filter(
         DocumentChatSession.id == session_id,
@@ -1117,15 +1335,15 @@ def delete_saved_chat_session(
 
 
 @router.get("/{document_id}/recommended-doctors", response_model=DoctorRecommendationResponse)
-def get_recommended_doctors(document_id: str, db: Session = Depends(get_db)):
+def get_recommended_doctors(
+    document_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
     """
-    Intelligent Doctor Recommendation:
-    Maps report abnormalities, biomarkers, and findings to suitable medical specialties
-    and retrieves matching verified doctors from the platform database with clear clinical rationales.
+    Intelligent Doctor Recommendation strictly for authorized document viewer.
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    doc = _get_authorized_document(db, document_id, current_user, allow_doctor_read=True)
 
     lab_schemas = [LaboratoryResultSchema.model_validate(r) for r in doc.laboratory_results]
     rx_schemas = [PrescriptionItemSchema.model_validate(p) for p in doc.prescription_items]
@@ -1154,32 +1372,30 @@ def get_recommended_doctors(document_id: str, db: Session = Depends(get_db)):
 def trigger_analysis(
     document_id: str,
     background_tasks: BackgroundTasks,
+    current_user: Dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    Manually trigger or refresh analysis for a document.
+    Manually trigger or refresh analysis for an authorized document (owning patient only).
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    _get_authorized_document(db, document_id, current_user, allow_doctor_read=False)
 
     process_document_pipeline(document_id)
-    return get_document_analysis(document_id, "en", db)
+    return get_document_analysis(document_id, "en", current_user=current_user, db=db)
 
 
 @router.post("/{document_id}/corrections", response_model=DocumentCorrectionResponse)
 def submit_correction(
     document_id: str,
     correction: DocumentCorrectionRequest,
-    patient_id: str = Query(DEFAULT_PATIENT_ID),
+    patient_id: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    Audit-logged correction by patient or doctor for an extracted parameter or metadata.
+    Audit-logged correction by patient owner, consulting doctor, or admin for an extracted parameter.
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    doc = _get_authorized_document(db, document_id, current_user, allow_doctor_read=True, allow_doctor_clinical_write=True)
 
     orig_value = None
 
@@ -1246,31 +1462,36 @@ def submit_correction(
 @router.get("/{document_id}/download")
 def download_document(
     document_id: str,
-    patient_id: str = Query(DEFAULT_PATIENT_ID),
+    patient_id: Optional[str] = Query(None),
+    appointment_id: Optional[str] = Query(None),
     inline: bool = Query(False),
+    current_user: Dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    Securely download or preview original uploaded medical document.
+    Securely download or preview original uploaded medical document for owning patient
+    or explicitly authorized consulting doctor on a confirmed appointment.
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    doc = _get_authorized_document(
+        db, document_id, current_user, allow_doctor_read=True, appointment_id=appointment_id
+    )
 
-    if not os.path.exists(doc.storage_path):
+    safe_path = resolve_safe_document_path(doc.storage_path, patient_id=doc.patient_id)
+    if not safe_path.exists() or not safe_path.is_file():
         raise HTTPException(status_code=404, detail="Stored document file not found on disk.")
 
     log = DocumentAccessLog(
         document_id=doc.id,
-        patient_id=patient_id,
-        accessor_id=patient_id,
+        patient_id=doc.patient_id,
+        accessor_id=current_user["id"],
+        appointment_id=appointment_id,
         action="download" if not inline else "preview"
     )
     db.add(log)
     db.commit()
 
     return FileResponse(
-        path=doc.storage_path,
+        path=str(safe_path),
         media_type=doc.mime_type,
         filename=None if inline else doc.original_filename,
         content_disposition_type="inline" if inline else "attachment"
@@ -1280,37 +1501,131 @@ def download_document(
 @router.delete("/{document_id}")
 def delete_document(
     document_id: str,
-    patient_id: str = Query(DEFAULT_PATIENT_ID),
+    patient_id: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(require_patient_or_admin),
     db: Session = Depends(get_db)
 ):
     """
-    Delete document, associated extracted data, analyses, and storage file.
+    Securely delete an individual medical report owned by the authenticated patient:
+    - Enforces strict patient ownership verification (client patient_id cannot bypass ownership)
+    - Automatically revokes any active/pending doctor consultation shares for this report
+    - Preserves immutable audit records (DocumentAccessLog & revoked share history)
+    - Removes the stored raw file from private disk storage and archives the report as deleted
     """
-    doc = db.query(MedicalDocument).filter(MedicalDocument.id == document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Medical document not found.")
+    doc = _get_authorized_document(db, document_id, current_user, allow_doctor_read=False)
 
-    StorageService.delete_file(doc.storage_path)
+    revoked_shares_count = revoke_all_shares_for_deleted_document(
+        db,
+        doc=doc,
+        revoked_by_user_id=current_user["id"],
+    )
 
-    db.delete(doc)
+    StorageService.delete_file(doc.storage_path, patient_id=doc.patient_id)
+
+    now = datetime.utcnow()
+    doc.is_deleted = True
+    doc.deleted_at = now
+    doc.updated_at = now
     db.commit()
 
-    return {"message": "Document and associated health records deleted successfully."}
+    return {
+        "success": True,
+        "document_id": doc.id,
+        "deleted_filename": doc.original_filename,
+        "revoked_shares_count": revoked_shares_count,
+        "retention_mode": "soft_delete_with_file_purge_and_audit_preservation",
+        "message": f"Medical report '{doc.original_filename or doc.title}' was deleted and removed from active records.",
+    }
+
+
+@documents_alias_router.delete("/{document_id}")
+def delete_document_alias(
+    document_id: str,
+    patient_id: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(require_patient_or_admin),
+    db: Session = Depends(get_db),
+):
+    """REST alias supporting DELETE /api/v1/documents/{document_id}."""
+    return delete_document(
+        document_id=document_id,
+        patient_id=patient_id,
+        current_user=current_user,
+        db=db,
+    )
+
+
+@documents_alias_router.get("", response_model=List[DocumentSummarySchema])
+def list_documents_alias(
+    patient_id: Optional[str] = Query(None),
+    appointment_id: Optional[str] = Query(None),
+    category: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """REST alias supporting GET /api/v1/documents."""
+    return list_documents(
+        patient_id=patient_id,
+        appointment_id=appointment_id,
+        category=category,
+        search=search,
+        current_user=current_user,
+        db=db,
+    )
+
+
+@documents_alias_router.get("/{document_id}", response_model=DocumentDetailSchema)
+def get_document_details_alias(
+    document_id: str,
+    patient_id: Optional[str] = Query(None),
+    appointment_id: Optional[str] = Query(None),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """REST alias supporting GET /api/v1/documents/{document_id}."""
+    return get_document_details(
+        document_id=document_id,
+        patient_id=patient_id,
+        appointment_id=appointment_id,
+        current_user=current_user,
+        db=db,
+    )
+
+
+@documents_alias_router.get("/{document_id}/download")
+def download_document_alias(
+    document_id: str,
+    patient_id: Optional[str] = Query(None),
+    appointment_id: Optional[str] = Query(None),
+    inline: bool = Query(False),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """REST alias supporting GET /api/v1/documents/{document_id}/download."""
+    return download_document(
+        document_id=document_id,
+        patient_id=patient_id,
+        appointment_id=appointment_id,
+        inline=inline,
+        current_user=current_user,
+        db=db,
+    )
 
 
 @router.post("/compare", response_model=ReportComparisonResponse)
 def compare_reports(
     request: ReportComparisonRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    Multi-report comparison comparing laboratory parameters across multiple dates.
+    Multi-report comparison strictly verifying ownership/access for every compared document.
     """
     if len(request.document_ids) < 1:
         raise HTTPException(status_code=400, detail="At least one document ID required for comparison.")
 
-    docs = db.query(MedicalDocument).filter(MedicalDocument.id.in_(request.document_ids)).all()
-    if not docs:
-        raise HTTPException(status_code=404, detail="None of the specified documents were found.")
+    docs = []
+    for doc_id in request.document_ids:
+        docs.append(_get_authorized_document(db, doc_id, current_user, allow_doctor_read=True))
 
     return ReportComparator.compare_documents(docs)

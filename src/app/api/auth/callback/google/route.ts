@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { exchangeAuthCodeForTokens } from "@/lib/gmailAuth";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
+  const { user, error: authError } = await requireAuth(request, ["admin"]);
+  if (authError) return authError;
+
   const { searchParams } = new URL(request.url);
   const code = searchParams.get("code");
   const error = searchParams.get("error");
@@ -35,21 +41,31 @@ export async function GET(request: NextRequest) {
     });
   }
 
-  // Verify CSRF state cookie if present
+  // Verify CSRF state cookie strictly
   const cookieState = request.cookies.get("mediverse_oauth_state")?.value;
-  if (cookieState && state && cookieState !== state) {
-    console.warn("[OAuth Callback] State parameter mismatch. Proceeding with caution for local testing.");
+  if (!cookieState || !state || cookieState !== state) {
+    const csrfHtml = renderHtmlResponse({
+      success: false,
+      title: "Invalid OAuth State",
+      message: "OAuth CSRF state verification failed. Please retry from the Admin Dashboard.",
+      detail: "State mismatch detected."
+    });
+    return new NextResponse(csrfHtml, {
+      status: 403,
+      headers: { "Content-Type": "text/html; charset=utf-8" }
+    });
   }
 
-  // Exchange code for tokens on backend
-  const result = await exchangeAuthCodeForTokens(code);
+  // Exchange code for tokens and persist securely in backend database
+  const authHeader = getBackendAuthorizationHeader(request, user);
+  const result = await exchangeAuthCodeForTokens(code, authHeader);
 
   if (!result.success) {
     const failureHtml = renderHtmlResponse({
       success: false,
       title: "Token Exchange Failed",
       message: result.error || "Failed to exchange authorization code for Google API tokens.",
-      detail: "Verify your GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and GOOGLE_REDIRECT_URI settings in .env."
+      detail: "Verify GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, redirect URI parity, and backend connectivity."
     });
     return new NextResponse(failureHtml, {
       status: 500,

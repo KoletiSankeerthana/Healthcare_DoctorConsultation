@@ -10,29 +10,158 @@ from sqlalchemy import or_, desc
 try:
     from backend.app.db.database import get_db
     from backend.app.db.models import PatientProfile, User
-    from backend.app.services.patient_service import get_patient_profile, save_patient_profile
+    from backend.app.services.patient_service import (
+        get_patient_location,
+        get_patient_profile,
+        save_patient_location,
+        save_patient_profile,
+    )
+    from backend.app.dependencies.auth import (
+        get_current_user,
+        get_effective_patient_id,
+        require_admin,
+        require_patient_or_admin,
+        verify_patient_record_access,
+    )
 except ImportError:
     from app.db.database import get_db
     from app.db.models import PatientProfile, User
-    from app.services.patient_service import get_patient_profile, save_patient_profile
+    from app.services.patient_service import (
+        get_patient_location,
+        get_patient_profile,
+        save_patient_location,
+        save_patient_profile,
+    )
+    from app.dependencies.auth import (
+        get_current_user,
+        get_effective_patient_id,
+        require_admin,
+        require_patient_or_admin,
+        verify_patient_record_access,
+    )
 
 router = APIRouter(prefix="/patient", tags=["Patient Health Profile"])
+patients_alias_router = APIRouter(prefix="/patients", tags=["Patient Location Alias"])
 
 @router.get("/profile")
-def get_profile(patient_id: str = Query("pat-101", description="Patient identifier")):
-    """Retrieve patient health profile including medical conditions, allergies, and location."""
-    profile = get_patient_profile(patient_id)
+def get_profile(
+    patient_id: Optional[str] = Query(None, description="Patient identifier"),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Retrieve patient health profile strictly enforcing ownership or clinical appointment access."""
+    role = (current_user.get("role") or "").lower()
+    if role == "patient":
+        own_id = get_effective_patient_id(current_user, db)
+        if patient_id:
+            verify_patient_record_access(db, current_user, patient_id)
+            target_id = patient_id
+        else:
+            target_id = own_id
+    elif role == "doctor":
+        if not patient_id:
+            raise HTTPException(status_code=400, detail="patient_id query parameter is required.")
+        verify_patient_record_access(db, current_user, patient_id)
+        target_id = patient_id
+    elif role == "admin":
+        target_id = patient_id or get_effective_patient_id(current_user, db)
+    else:
+        raise HTTPException(status_code=403, detail="Forbidden.")
+
+    profile = get_patient_profile(target_id)
     if not profile:
         raise HTTPException(status_code=404, detail="Patient profile not found")
     return profile
 
 @router.post("/profile")
-def update_profile(payload: Dict[str, Any]):
-    """Update patient health profile."""
-    res = save_patient_profile(payload)
+def update_profile(
+    payload: Dict[str, Any],
+    current_user: Dict[str, Any] = Depends(require_patient_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Update patient health profile strictly for the authenticated patient (or admin)."""
+    role = (current_user.get("role") or "").lower()
+    sanitized = dict(payload or {})
+    if role != "admin":
+        requested_pid = (sanitized.get("patient_id") or "").strip()
+        if requested_pid:
+            verify_patient_record_access(db, current_user, requested_pid)
+        sanitized["patient_id"] = get_effective_patient_id(current_user, db)
+        sanitized["user_id"] = current_user["id"]
+    elif not (sanitized.get("patient_id") or "").strip():
+        sanitized["patient_id"] = get_effective_patient_id(current_user, db)
+
+    res = save_patient_profile(sanitized["patient_id"], sanitized)
     if not res.get("success"):
+        if res.get("error_code") == "GEOCODING_FAILED":
+            raise HTTPException(
+                status_code=422,
+                detail={"error_code": "GEOCODING_FAILED", "message": res.get("error", "Geocoding failed.")},
+            )
         raise HTTPException(status_code=400, detail=res.get("error", "Failed to update profile"))
     return res
+
+
+@router.get("/location")
+def get_own_location(
+    current_user: Dict[str, Any] = Depends(require_patient_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Returns saved/detected location strictly for the authenticated patient."""
+    own_id = get_effective_patient_id(current_user, db)
+    return get_patient_location(own_id)
+
+
+@router.put("/location")
+@router.post("/location")
+def update_own_location(
+    payload: Dict[str, Any] = Body(...),
+    current_user: Dict[str, Any] = Depends(require_patient_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Saves/updates GPS or manual location strictly for the authenticated patient."""
+    role = (current_user.get("role") or "").lower()
+    sanitized = dict(payload or {})
+    if role != "admin":
+        requested_pid = (sanitized.get("patient_id") or "").strip()
+        if requested_pid:
+            verify_patient_record_access(db, current_user, requested_pid)
+        target_id = get_effective_patient_id(current_user, db)
+    else:
+        target_id = (sanitized.get("patient_id") or "").strip() or get_effective_patient_id(current_user, db)
+
+    try:
+        res = save_patient_location(target_id, sanitized)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    if not res.get("success"):
+        if res.get("error_code") == "GEOCODING_FAILED":
+            raise HTTPException(
+                status_code=422,
+                detail={"error_code": "GEOCODING_FAILED", "message": res.get("error", "Geocoding failed.")},
+            )
+        raise HTTPException(status_code=400, detail=res.get("error", "Failed to update location."))
+    return res
+
+
+@patients_alias_router.get("/me/location")
+def get_me_location_alias(
+    current_user: Dict[str, Any] = Depends(require_patient_or_admin),
+    db: Session = Depends(get_db),
+):
+    """REST alias /api/v1/patients/me/location for retrieving the authenticated patient's saved location."""
+    return get_own_location(current_user=current_user, db=db)
+
+
+@patients_alias_router.put("/me/location")
+@patients_alias_router.post("/me/location")
+def update_me_location_alias(
+    payload: Dict[str, Any] = Body(...),
+    current_user: Dict[str, Any] = Depends(require_patient_or_admin),
+    db: Session = Depends(get_db),
+):
+    """REST alias /api/v1/patients/me/location for updating the authenticated patient's location."""
+    return update_own_location(payload=payload, current_user=current_user, db=db)
 
 @router.get("/admin/all-patients")
 def list_all_patients(
@@ -40,6 +169,7 @@ def list_all_patients(
     status_filter: Optional[str] = Query("all"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    current_user: Dict[str, Any] = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     """Admin endpoint to retrieve real registered patients from database."""
@@ -107,6 +237,7 @@ def list_all_patients(
 def toggle_patient_status(
     patient_id_or_user_id: str,
     payload: Dict[str, Any] = Body(...),
+    current_user: Dict[str, Any] = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     """Admin endpoint to toggle patient account active status."""

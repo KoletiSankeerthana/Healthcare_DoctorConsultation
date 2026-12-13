@@ -1,6 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/pythonBridge";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import {
+  backendErrorResponse,
+  fetchBackendWithRetry,
+  forwardJsonResponse,
+  getBackendApiUrl,
+  isLocalPythonBridgeAllowed
+} from "@/lib/backendUrl";
+import { getAuthenticatedUserAsync, getBackendAuthorizationHeader } from "@/lib/server-auth";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(
   request: NextRequest,
@@ -15,20 +24,38 @@ export async function GET(
   const isWorkspace = request.nextUrl.searchParams.get("workspace") === "true";
   const backendUrl = getBackendApiUrl();
 
-  // 1. Try FastAPI backend over HTTP
-  try {
-    const fastApiUrl = `${backendUrl}/doctors/${id}${isWorkspace ? "?workspace=true" : ""}`;
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
-    const res = await fetch(fastApiUrl, { signal: controller.signal });
-    clearTimeout(timeoutId);
-    if (res.ok) {
-      const data = await res.json();
-      return NextResponse.json(data, { status: 200 });
+  let authHeader = request.headers.get("authorization") || "";
+  if (isWorkspace) {
+    const authUser = await getAuthenticatedUserAsync(request);
+    if (!authUser) {
+      return NextResponse.json({ error: "Authentication required." }, { status: 401 });
     }
-  } catch (e) {}
+    const role = (authUser.role || "").toLowerCase();
+    if (role !== "admin" && (role !== "doctor" || authUser.doctor_id !== id)) {
+      return NextResponse.json({ error: "Forbidden: You can only view your own workspace profile." }, { status: 403 });
+    }
+    authHeader = getBackendAuthorizationHeader(request, authUser) || authHeader;
+  }
 
-  // 2. Direct fallback to SQLite database via pythonBridge
+  try {
+    const fastApiUrl = `${backendUrl}/doctors/${encodeURIComponent(id)}${isWorkspace ? "?workspace=true" : ""}`;
+    const res = await fetchBackendWithRetry(fastApiUrl, {
+      headers: authHeader ? { Authorization: authHeader } : {},
+      timeoutMs: 12000
+    });
+    if (res.ok || !isLocalPythonBridgeAllowed(backendUrl) || res.status < 500) {
+      return await forwardJsonResponse(
+        res,
+        "Doctor profile not found or currently under administrative review"
+      );
+    }
+  } catch (err: unknown) {
+    if (!isLocalPythonBridgeAllowed(backendUrl)) {
+      return backendErrorResponse(err, "Doctor profile service");
+    }
+  }
+
+  // Local development fallback
   const bridgeAction = isWorkspace ? "doctor_workspace_detail" : "doctor_detail";
   const doctor = callDbBridge(bridgeAction, [id]);
 

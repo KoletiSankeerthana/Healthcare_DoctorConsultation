@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
-import { getAuthenticatedUserAsync, getBackendAuthorizationHeader } from "@/lib/server-auth";
+import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
 import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
 
 export const dynamic = "force-dynamic";
@@ -11,19 +11,15 @@ const NO_STORE_HEADERS = {
 
 export async function POST(request: NextRequest) {
   try {
-    const authUser = await getAuthenticatedUserAsync(request);
+    const { user: authUser, error } = await requireAuth(request, ["patient", "admin"]);
+    if (error) return error;
+
     const body = await request.json();
     const doctorId = body.doctor_id;
-    const patientId = authUser?.patient_id || authUser?.id || body.patient_id;
+    const patientId = authUser.role === "admin" && body.patient_id ? body.patient_id : (authUser.patient_id || authUser.id);
 
     if (!doctorId) {
       return NextResponse.json({ success: false, error: "doctor_id is required." }, { status: 400 });
-    }
-    if (!patientId) {
-      return NextResponse.json(
-        { success: false, error: "Authentication required to hold an appointment slot." },
-        { status: 401 }
-      );
     }
 
     const backendUrl = getBackendApiUrl();
@@ -93,16 +89,28 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const { user, error } = await requireAuth(request);
+  if (error) return error;
+
   const { searchParams } = new URL(request.url);
   const holdId = searchParams.get("hold_id");
   if (!holdId) return NextResponse.json({ success: false }, { status: 400 });
 
   const backendUrl = getBackendApiUrl();
+  const authHeader = getBackendAuthorizationHeader(request, user);
   try {
-    await fetchBackendWithRetry(`${backendUrl}/appointments/hold?hold_id=${encodeURIComponent(holdId)}`, {
+    const apiRes = await fetchBackendWithRetry(`${backendUrl}/appointments/hold?hold_id=${encodeURIComponent(holdId)}`, {
       method: "DELETE",
+      headers: authHeader ? { Authorization: authHeader } : {},
       timeoutMs: 8000
-    }).catch(() => {});
+    });
+    if (apiRes.ok) {
+      return NextResponse.json(await apiRes.json(), { status: 200, headers: NO_STORE_HEADERS });
+    }
+    if (isRemoteBackendUrl(backendUrl) || apiRes.status >= 400) {
+      const errData = await apiRes.json().catch(() => ({}));
+      return NextResponse.json(errData, { status: apiRes.status, headers: NO_STORE_HEADERS });
+    }
   } catch (e) {}
 
   try {

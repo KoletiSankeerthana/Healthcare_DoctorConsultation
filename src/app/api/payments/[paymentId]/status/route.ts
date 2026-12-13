@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { callDbBridge } from "@/lib/dbBridge";
 import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
 import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
+import { sendAppointmentConfirmationEmails, sendPaymentReceiptEmail } from "@/lib/emailService";
 
 export const dynamic = "force-dynamic";
 
@@ -60,6 +61,12 @@ export async function GET(
         { error: result?.error || "Payment record not found." },
         { status: 404, headers: NO_STORE_HEADERS }
       );
+    }
+
+    if (result?.appointment && !result?.reconciliation_required && ["SUCCESS", "TEST_SUCCESS", "PAID"].includes(String(result?.status || result?.payment?.payment_status || "").toUpperCase())) {
+      await sendAppointmentConfirmationEmails(result.appointment).catch((e) => {
+        console.warn("[Payment Status] Non-fatal confirmation email fallback warning:", e?.message || e);
+      });
     }
 
     return NextResponse.json(result, { status: 200, headers: NO_STORE_HEADERS });

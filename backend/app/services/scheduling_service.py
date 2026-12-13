@@ -2023,7 +2023,19 @@ def _book_appointment_atomic_once(payload: Dict[str, Any]) -> Dict[str, Any]:
             existing_by_payment = db.query(Appointment).filter_by(payment_reference=payment_ref).first()
         if existing_by_payment:
             doc_user_ex = db.query(User).filter_by(doctor_id=doc.id).first()
-            doc_email_ex = doc_user_ex.email if doc_user_ex else f"{doc.id}@healvia.org"
+            doc_email_ex = doc_user_ex.email.strip() if doc_user_ex and doc_user_ex.email else ""
+            if not doc_email_ex:
+                try:
+                    dva_ex = (
+                        db.query(DoctorVerificationApplication)
+                        .filter_by(doctor_id=doc.id)
+                        .order_by(DoctorVerificationApplication.created_at.desc())
+                        .first()
+                    )
+                    if dva_ex and isinstance(dva_ex.personal_info, dict):
+                        doc_email_ex = (dva_ex.personal_info.get("email") or "").strip()
+                except Exception:
+                    pass
             doc_phone_ex = doc_user_ex.phone if doc_user_ex else getattr(doc, "phone", "+91 98401 23456")
             return {
                 "success": True,
@@ -3087,6 +3099,15 @@ def log_email_dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
     db = SessionLocal()
     try:
         idem = payload.get("idempotency_key")
+        status_val = payload.get("status", "sent")
+        role_val = payload.get("recipient_role", "patient")
+        notif_type = payload.get("notification_type") or (
+            "patient_confirmation" if str(idem or "").startswith("appointment-confirmation-patient")
+            else "doctor_notification" if str(idem or "").startswith("appointment-notification-doctor")
+            else "payment_receipt" if str(idem or "").startswith("payment-success")
+            else f"{role_val}_notification"
+        )
+        now = datetime.utcnow()
         if idem:
             existing = db.query(EmailNotificationLog).filter_by(idempotency_key=idem).first()
             if existing:
@@ -3099,18 +3120,21 @@ def log_email_dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
                         "recipient_email": existing.recipient_email
                     }
                 existing.recipient_email = payload.get("recipient_email", existing.recipient_email)
-                existing.recipient_role = payload.get("recipient_role", existing.recipient_role)
+                existing.recipient_role = role_val or existing.recipient_role
                 existing.recipient_name = payload.get("recipient_name", existing.recipient_name)
+                existing.notification_type = notif_type
                 existing.subject = payload.get("subject", existing.subject)
                 existing.body_html = payload.get("body_html", existing.body_html)
                 existing.body_text = payload.get("body_text", existing.body_text)
-                existing.status = payload.get("status", "sent")
+                existing.status = status_val
                 existing.delivery_provider = payload.get("delivery_provider", existing.delivery_provider or "gmail_api")
                 if payload.get("message_id"):
                     existing.message_id = payload.get("message_id")
                 existing.error_message = payload.get("error_message")
                 existing.retry_count = int(payload.get("retry_count", existing.retry_count or 0))
-                existing.sent_at = datetime.utcnow()
+                if status_val == "sent":
+                    existing.sent_at = now
+                existing.updated_at = now
                 db.commit()
                 return {
                     "success": True,
@@ -3123,18 +3147,21 @@ def log_email_dispatch(payload: Dict[str, Any]) -> Dict[str, Any]:
             id=f"eml-{uuid.uuid4().hex[:12]}",
             appointment_id=payload.get("appointment_id"),
             recipient_email=payload.get("recipient_email", ""),
-            recipient_role=payload.get("recipient_role", "patient"),
+            recipient_role=role_val,
             recipient_name=payload.get("recipient_name", ""),
+            notification_type=notif_type,
             subject=payload.get("subject", ""),
             body_html=payload.get("body_html", ""),
             body_text=payload.get("body_text", ""),
             idempotency_key=idem,
-            status=payload.get("status", "sent"),
+            status=status_val,
             delivery_provider=payload.get("delivery_provider", "gmail_api"),
             message_id=payload.get("message_id"),
             error_message=payload.get("error_message"),
             retry_count=int(payload.get("retry_count", 0)),
-            sent_at=datetime.utcnow()
+            sent_at=now if status_val == "sent" else None,
+            created_at=now,
+            updated_at=now
         )
         db.add(log_item)
         db.commit()
@@ -3166,6 +3193,7 @@ def get_email_logs(appointment_id: Optional[str] = None) -> List[Dict[str, Any]]
                 "recipient_email": l.recipient_email,
                 "recipient_role": l.recipient_role,
                 "recipient_name": l.recipient_name,
+                "notification_type": l.notification_type,
                 "subject": l.subject,
                 "status": l.status,
                 "delivery_provider": l.delivery_provider,
@@ -3173,7 +3201,9 @@ def get_email_logs(appointment_id: Optional[str] = None) -> List[Dict[str, Any]]
                 "idempotency_key": l.idempotency_key,
                 "retry_count": l.retry_count,
                 "error_message": l.error_message,
-                "sent_at": l.sent_at.isoformat() if l.sent_at else None
+                "sent_at": l.sent_at.isoformat() if l.sent_at else None,
+                "created_at": l.created_at.isoformat() if l.created_at else None,
+                "updated_at": l.updated_at.isoformat() if l.updated_at else None
             }
             for l in logs
         ]

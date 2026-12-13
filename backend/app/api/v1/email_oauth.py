@@ -13,16 +13,20 @@ try:
     from backend.app.dependencies.auth import require_admin
     from backend.app.services.email_service import (
         dispatch_admin_test_email,
+        get_email_delivery_logs,
         get_gmail_oauth_status,
         refresh_gmail_oauth_token,
+        retry_appointment_emails,
         save_gmail_oauth_token,
     )
 except ImportError:
     from app.dependencies.auth import require_admin
     from app.services.email_service import (
         dispatch_admin_test_email,
+        get_email_delivery_logs,
         get_gmail_oauth_status,
         refresh_gmail_oauth_token,
+        retry_appointment_emails,
         save_gmail_oauth_token,
     )
 
@@ -99,3 +103,28 @@ def admin_test_email_endpoint(
 def os_default_admin_email() -> str:
     import os
     return os.getenv("ADMIN_NOTIFICATION_EMAIL") or "adminhealthcare4@gmail.com"
+
+
+@router.get("/logs")
+def get_email_logs_endpoint(
+    appointment_id: Optional[str] = None,
+    limit: int = 50,
+    auth_user: Dict[str, Any] = Depends(require_admin),
+):
+    """Returns structured email notification audit logs (Pending / Sent / Failed) for admins."""
+    logs = get_email_delivery_logs(appointment_id=appointment_id, limit=limit)
+    return {"success": True, "count": len(logs), "logs": logs}
+
+
+@router.post("/retry/{appointment_id}")
+def retry_appointment_emails_endpoint(
+    appointment_id: str,
+    auth_user: Dict[str, Any] = Depends(require_admin),
+):
+    """Safely retries failed or unsent patient/doctor confirmation emails without duplicating sent emails."""
+    res = retry_appointment_emails(appointment_id)
+    return {
+        "success": bool(res.get("patient", {}).get("success") or res.get("doctor", {}).get("success")),
+        "appointment_id": appointment_id,
+        "email_dispatch": res,
+    }

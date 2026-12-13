@@ -1336,6 +1336,8 @@ def verify_and_confirm_payment(
             if target_booking_payload:
                 target_booking_payload = dict(target_booking_payload)
                 target_booking_payload["user_id"] = payment.user_id
+                target_booking_payload["order_id"] = order.id
+                target_booking_payload["payment_id"] = payment.id
                 target_booking_payload["payment_reference"] = dummy_txn_id
                 target_booking_payload["payment_status"] = "test_success"
                 target_booking_payload["fee"] = order.total_amount
@@ -1814,16 +1816,27 @@ def get_payment_status_by_id(
                 logger.warning(f"[Payment Status] Background Cashfree sync failed: {sync_err}")
 
         appointment_data = None
+        email_results: Dict[str, Any] = {}
         if payment.booking_id:
             apt = db.query(Appointment).filter_by(id=payment.booking_id).first()
             if apt:
                 appointment_data = _build_appointment_summary(db, apt)
+                if (
+                    (payment.payment_status or "").upper() in ("SUCCESS", "TEST_SUCCESS", "PAID")
+                    and payment.reconciliation_status != "REQUIRES_MANUAL_RESOLUTION"
+                    and (apt.status or "").lower() in ("confirmed", "upcoming", "completed")
+                ):
+                    try:
+                        email_results["appointment_confirmation"] = dispatch_appointment_confirmed_emails(appointment_data)
+                    except Exception as e_status_mail:
+                        logger.warning(f"[Payment Status] Non-fatal email ensure warning: {e_status_mail}")
 
         return {
             "success": True,
             "payment": payment.to_dict(),
             "order": order.to_dict() if order else None,
             "appointment": appointment_data,
+            "email_results": email_results or None,
             "reconciliation_required": bool(payment.reconciliation_status == "REQUIRES_MANUAL_RESOLUTION" or (order and order.order_status == "REQUIRES_RECONCILIATION")),
             "status": payment.payment_status
         }

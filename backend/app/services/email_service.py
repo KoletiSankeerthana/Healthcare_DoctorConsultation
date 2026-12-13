@@ -32,9 +32,12 @@ try:
     from backend.app.db.database import SessionLocal
     from backend.app.db.models import (
         Appointment,
+        AppointmentDocumentShare,
         DoctorVerificationApplication,
         EmailNotificationLog,
+        MedicalDocument,
         OAuthToken,
+        Order,
         PatientProfile,
         Payment,
         User,
@@ -43,9 +46,12 @@ except ImportError:
     from app.db.database import SessionLocal
     from app.db.models import (
         Appointment,
+        AppointmentDocumentShare,
         DoctorVerificationApplication,
         EmailNotificationLog,
+        MedicalDocument,
         OAuthToken,
+        Order,
         PatientProfile,
         Payment,
         User,
@@ -484,6 +490,27 @@ def _is_email_already_sent(idempotency_key: str) -> Optional[EmailNotificationLo
         db.close()
 
 
+def _infer_notification_type(recipient_role: str, idempotency_key: str) -> str:
+    key = (idempotency_key or "").lower()
+    if key.startswith("appointment-confirmation-patient"):
+        return "patient_confirmation"
+    if key.startswith("appointment-notification-doctor"):
+        return "doctor_notification"
+    if key.startswith("payment-success"):
+        return "payment_receipt"
+    if key.startswith("payment-failed"):
+        return "payment_failed"
+    if key.startswith("refund-processed"):
+        return "refund_processed"
+    if key.startswith("appointment-cancelled"):
+        return f"appointment_cancelled_{recipient_role}"
+    if key.startswith("doctor-docs-shared"):
+        return "documents_shared"
+    if key.startswith("test-email"):
+        return "admin_test"
+    return f"{(recipient_role or 'system').lower()}_notification"
+
+
 def _record_email_log(
     *,
     appointment_id: Optional[str],
@@ -495,22 +522,26 @@ def _record_email_log(
     text_content: str,
     idempotency_key: str,
     status: str,
+    notification_type: Optional[str] = None,
     delivery_provider: str = "gmail_api",
     message_id: Optional[str] = None,
     error_message: Optional[str] = None,
     retry_count: int = 0,
+    increment_retry_on_retry: bool = False,
 ) -> Dict[str, Any]:
+    eff_type = notification_type or _infer_notification_type(recipient_role, idempotency_key)
     db = SessionLocal()
     try:
+        now = datetime.utcnow()
         if idempotency_key:
             existing = db.query(EmailNotificationLog).filter_by(idempotency_key=idempotency_key).first()
             if existing:
                 if existing.status == "sent":
-                    return {"id": existing.id, "status": "duplicate"}
-                # Update previous failed attempt
+                    return {"id": existing.id, "status": "duplicate", "message_id": existing.message_id}
                 existing.recipient_email = recipient_email
                 existing.recipient_role = recipient_role
                 existing.recipient_name = recipient_name
+                existing.notification_type = eff_type
                 existing.subject = subject
                 existing.body_html = html_content
                 existing.body_text = text_content
@@ -519,10 +550,15 @@ def _record_email_log(
                 if message_id:
                     existing.message_id = message_id
                 existing.error_message = error_message
-                existing.retry_count = retry_count
-                existing.sent_at = datetime.utcnow()
+                if increment_retry_on_retry:
+                    existing.retry_count = int(existing.retry_count or 0) + 1
+                elif retry_count > int(existing.retry_count or 0):
+                    existing.retry_count = retry_count
+                if status == "sent":
+                    existing.sent_at = now
+                existing.updated_at = now
                 db.commit()
-                return {"id": existing.id, "status": status}
+                return {"id": existing.id, "status": status, "retry_count": existing.retry_count}
 
         item = EmailNotificationLog(
             id=f"eml-{uuid.uuid4().hex[:12]}",
@@ -530,6 +566,7 @@ def _record_email_log(
             recipient_email=recipient_email,
             recipient_role=recipient_role,
             recipient_name=recipient_name,
+            notification_type=eff_type,
             subject=subject,
             body_html=html_content,
             body_text=text_content,
@@ -539,11 +576,13 @@ def _record_email_log(
             message_id=message_id,
             error_message=error_message,
             retry_count=retry_count,
-            sent_at=datetime.utcnow(),
+            sent_at=now if status == "sent" else None,
+            created_at=now,
+            updated_at=now,
         )
         db.add(item)
         db.commit()
-        return {"id": item.id, "status": status}
+        return {"id": item.id, "status": status, "retry_count": retry_count}
     except Exception as exc:
         db.rollback()
         logger.warning(f"[Email] Failed writing EmailNotificationLog: {exc}")
@@ -681,8 +720,21 @@ def send_notification_email(
     html_content: str,
     text_content: str,
     idempotency_key: str,
+    notification_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Dispatches a single notification email via Gmail REST API (with optional SMTP fallback) and idempotency protection."""
+    eff_type = notification_type or _infer_notification_type(recipient_role, idempotency_key)
+    existing = _is_email_already_sent(idempotency_key)
+    if existing:
+        return {
+            "recipient_role": recipient_role,
+            "recipient_email": existing.recipient_email or (recipient_email or "").strip(),
+            "notification_type": eff_type,
+            "success": True,
+            "status": "duplicate",
+            "message_id": existing.message_id or existing.id,
+        }
+
     clean_to = (recipient_email or "").strip()
     if not clean_to or "@" not in clean_to or _is_placeholder_email(clean_to):
         err_msg = f"Missing or invalid {recipient_role} recipient email address."
@@ -695,26 +747,34 @@ def send_notification_email(
             html_content=html_content,
             text_content=text_content,
             idempotency_key=idempotency_key,
+            notification_type=eff_type,
             status="failed",
             error_message=err_msg,
         )
         return {
             "recipient_role": recipient_role,
             "recipient_email": clean_to,
+            "notification_type": eff_type,
             "success": False,
             "status": "failed",
             "error": err_msg,
         }
 
-    existing = _is_email_already_sent(idempotency_key)
-    if existing:
-        return {
-            "recipient_role": recipient_role,
-            "recipient_email": clean_to,
-            "success": True,
-            "status": "duplicate",
-            "message_id": existing.id,
-        }
+    # Record initial Pending state before attempting external mail delivery
+    _record_email_log(
+        appointment_id=appointment_id,
+        recipient_email=clean_to,
+        recipient_role=recipient_role,
+        recipient_name=recipient_name,
+        subject=subject,
+        html_content=html_content,
+        text_content=text_content,
+        idempotency_key=idempotency_key,
+        notification_type=eff_type,
+        status="pending",
+        error_message=None,
+        increment_retry_on_retry=True,
+    )
 
     token_info, auth_error = _get_valid_gmail_access_token_with_error()
     if not token_info:
@@ -737,14 +797,15 @@ def send_notification_email(
                     html_content=html_content,
                     text_content=text_content,
                     idempotency_key=idempotency_key,
+                    notification_type=eff_type,
                     status="sent",
                     delivery_provider="smtp",
                     message_id=smtp_msg_id,
-                    retry_count=0,
                 )
                 return {
                     "recipient_role": recipient_role,
                     "recipient_email": clean_to,
+                    "notification_type": eff_type,
                     "success": True,
                     "status": "sent",
                     "delivery_provider": "smtp",
@@ -766,12 +827,14 @@ def send_notification_email(
             html_content=html_content,
             text_content=text_content,
             idempotency_key=idempotency_key,
+            notification_type=eff_type,
             status="failed",
             error_message=err_msg,
         )
         return {
             "recipient_role": recipient_role,
             "recipient_email": clean_to,
+            "notification_type": eff_type,
             "success": False,
             "status": "failed",
             "error": err_msg,
@@ -801,35 +864,40 @@ def send_notification_email(
             )
             if resp.ok:
                 resp_json = resp.json() if resp.content else {}
-                msg_id = resp_json.get("id")
-                logger.info(
-                    "[Email] Gmail API delivered role=%s recipient=%s appointment=%s message_id=%s",
-                    recipient_role,
-                    clean_to,
-                    appointment_id,
-                    msg_id,
-                )
-                _record_email_log(
-                    appointment_id=appointment_id,
-                    recipient_email=clean_to,
-                    recipient_role=recipient_role,
-                    recipient_name=recipient_name,
-                    subject=subject,
-                    html_content=html_content,
-                    text_content=text_content,
-                    idempotency_key=idempotency_key,
-                    status="sent",
-                    message_id=msg_id,
-                    retry_count=attempt - 1,
-                )
-                return {
-                    "recipient_role": recipient_role,
-                    "recipient_email": clean_to,
-                    "success": True,
-                    "status": "sent",
-                    "message_id": msg_id,
-                }
-            if resp.status_code == 401 and attempt == 1:
+                msg_id = (resp_json.get("id") or "").strip() if isinstance(resp_json, dict) else ""
+                if msg_id:
+                    logger.info(
+                        "[Email] Gmail API delivered role=%s type=%s recipient=%s appointment=%s message_id=%s",
+                        recipient_role,
+                        eff_type,
+                        clean_to,
+                        appointment_id,
+                        msg_id,
+                    )
+                    _record_email_log(
+                        appointment_id=appointment_id,
+                        recipient_email=clean_to,
+                        recipient_role=recipient_role,
+                        recipient_name=recipient_name,
+                        subject=subject,
+                        html_content=html_content,
+                        text_content=text_content,
+                        idempotency_key=idempotency_key,
+                        notification_type=eff_type,
+                        status="sent",
+                        message_id=msg_id,
+                        error_message=None,
+                    )
+                    return {
+                        "recipient_role": recipient_role,
+                        "recipient_email": clean_to,
+                        "notification_type": eff_type,
+                        "success": True,
+                        "status": "sent",
+                        "message_id": msg_id,
+                    }
+                last_error = "Gmail API accepted response without returning a confirmed message ID."
+            elif resp.status_code == 401 and attempt == 1:
                 # Cached/env access_token was rejected; force-refresh via OAuth2 before retrying
                 ref_res = refresh_gmail_oauth_token(force=True)
                 if ref_res.get("success"):
@@ -837,7 +905,9 @@ def send_notification_email(
                     if refreshed_creds and refreshed_creds.get("access_token"):
                         token_info["access_token"] = refreshed_creds["access_token"]
                         continue
-            last_error = f"Gmail API {resp.status_code}: {resp.text[:300]}"
+                last_error = f"Gmail API {resp.status_code}: {resp.text[:300]}"
+            else:
+                last_error = f"Gmail API {resp.status_code}: {resp.text[:300]}"
         except Exception as exc:
             last_error = str(exc)
 
@@ -850,13 +920,14 @@ def send_notification_email(
         html_content=html_content,
         text_content=text_content,
         idempotency_key=idempotency_key,
+        notification_type=eff_type,
         status="failed",
         error_message=last_error,
-        retry_count=2,
     )
     return {
         "recipient_role": recipient_role,
         "recipient_email": clean_to,
+        "notification_type": eff_type,
         "success": False,
         "status": "failed",
         "error": last_error,
@@ -965,9 +1036,10 @@ def dispatch_appointment_confirmed_emails(appointment: Dict[str, Any]) -> Dict[s
         if (db_apt.status or "").lower() not in ("confirmed", "upcoming", "completed"):
             err = f"Appointment status '{db_apt.status}' is not confirmed; confirmation email suppressed."
             return {"patient": {"success": False, "status": "failed", "error": err}, "doctor": {"success": False, "status": "failed", "error": err}}
+        db_pay = None
         if db_apt.payment_id:
             db_pay = db.query(Payment).filter_by(id=db_apt.payment_id).first()
-            if db_pay and (db_pay.payment_status or "").upper() not in ("SUCCESS", "TEST_SUCCESS"):
+            if db_pay and (db_pay.payment_status or "").upper() not in ("SUCCESS", "TEST_SUCCESS", "PAID"):
                 err = f"Linked payment status '{db_pay.payment_status}' is not verified paid; confirmation email suppressed."
                 return {"patient": {"success": False, "status": "failed", "error": err}, "doctor": {"success": False, "status": "failed", "error": err}}
             raw_pay_status = (db_pay.payment_status if db_pay else db_apt.payment_status) or "Paid"
@@ -982,8 +1054,23 @@ def dispatch_appointment_confirmed_emails(appointment: Dict[str, Any]) -> Dict[s
             if str(raw_pay_status).strip().upper() in ("SUCCESS", "TEST_SUCCESS", "PAID")
             else str(raw_pay_status).strip().title()
         )
+        verified_amount = (
+            float(db_pay.amount)
+            if (db_pay and db_pay.amount is not None)
+            else float(db_apt.total_amount if db_apt.total_amount is not None else (db_apt.fee or appointment.get("fee") or 0.0))
+        )
+        verified_currency = (db_pay.currency if db_pay and db_pay.currency else "INR")
+        verified_pay_ref = (
+            (db_pay.cf_payment_id if db_pay else None)
+            or db_apt.payment_reference
+            or (db_pay.cf_order_id if db_pay else None)
+            or db_apt.cf_order_id
+            or appointment.get("payment_reference")
+            or "Verified"
+        )
         verified_patient_name = db_apt.patient_name or appointment.get("patient_name") or "Patient"
         verified_patient_email = _resolve_patient_recipient_email(db, db_apt, appointment.get("patient_email"))
+        verified_patient_phone = (db_apt.patient_phone or appointment.get("patient_phone") or "").strip() or "Not provided"
         verified_doctor_name = db_apt.doctor_name or appointment.get("doctor_name") or "Consulting Doctor"
         verified_doctor_spec = db_apt.doctor_specialty or appointment.get("doctor_specialty") or "General Physician"
         verified_date = db_apt.date or appointment.get("date")
@@ -993,6 +1080,26 @@ def dispatch_appointment_confirmed_emails(appointment: Dict[str, Any]) -> Dict[s
         verified_room_id = db_apt.meeting_room_id or appointment.get("meeting_room_id")
         verified_clinic = db_apt.clinic_name or appointment.get("clinic_name") or "Healvia Clinic"
         verified_symptoms = db_apt.symptoms or appointment.get("symptoms") or "General clinical consultation"
+        verified_notes = (db_apt.notes or appointment.get("notes") or "").strip()
+        shared_report_titles: List[str] = []
+        try:
+            share_rows = (
+                db.query(AppointmentDocumentShare, MedicalDocument)
+                .join(MedicalDocument, AppointmentDocumentShare.document_id == MedicalDocument.id)
+                .filter(
+                    AppointmentDocumentShare.appointment_id == apt_id,
+                    AppointmentDocumentShare.status == "active",
+                    AppointmentDocumentShare.consent_given.is_(True),
+                    AppointmentDocumentShare.revoked_at.is_(None),
+                )
+                .all()
+            )
+            shared_report_titles = [
+                (doc.title or doc.original_filename or "Medical Document")
+                for _, doc in share_rows
+            ]
+        except Exception:
+            shared_report_titles = []
         verified_doctor_email = _resolve_doctor_recipient_email(db, db_apt.doctor_id, appointment.get("doctor_email"))
     finally:
         db.close()
@@ -1002,6 +1109,7 @@ def dispatch_appointment_confirmed_emails(appointment: Dict[str, Any]) -> Dict[s
     mode_label = "Online" if is_online else "In-person"
     patient_name = verified_patient_name
     patient_email = verified_patient_email
+    patient_phone = verified_patient_phone
     doctor_name = verified_doctor_name
     doctor_salutation = doctor_name if doctor_name.lower().startswith("dr") else f"Dr. {doctor_name}"
     doctor_email = verified_doctor_email
@@ -1009,6 +1117,12 @@ def dispatch_appointment_confirmed_emails(appointment: Dict[str, Any]) -> Dict[s
     room_id = verified_room_id
     pat_url = f"{app_url}/consultation/{room_id}?role=patient&name={quote_plus(patient_name)}" if (is_online and room_id) else f"{app_url}/patient/appointments"
     doc_url = f"{app_url}/consultation/{room_id}?role=doctor&name={quote_plus(doctor_name)}" if (is_online and room_id) else f"{app_url}/doctor/dashboard"
+    payment_amount_display = f"{verified_currency} {verified_amount:.2f}" if verified_amount > 0 else "Verified"
+    shared_docs_summary = (
+        f"{len(shared_report_titles)} shared ({', '.join(shared_report_titles[:5])})"
+        if shared_report_titles
+        else "None shared yet"
+    )
 
     pat_subject = "Your Appointment Has Been Confirmed – HEALVIA"
     pat_html = f"""<!DOCTYPE html>
@@ -1032,6 +1146,8 @@ def dispatch_appointment_confirmed_emails(appointment: Dict[str, Any]) -> Dict[s
       <div><strong>Appointment ID:</strong> {apt_id}</div>
       <div><strong>Booking Reference:</strong> {ref_code}</div>
       <div><strong>Payment Status:</strong> {verified_payment_status}</div>
+      <div><strong>Amount Paid:</strong> {payment_amount_display}</div>
+      <div><strong>Payment Reference:</strong> {verified_pay_ref}</div>
       <div><strong>Booking Status:</strong> <strong style="color:#059669;">Confirmed</strong></div>
       {"<div><strong>Clinic:</strong> " + str(verified_clinic) + "</div>" if not is_online else ""}
     </div>
@@ -1055,6 +1171,8 @@ def dispatch_appointment_confirmed_emails(appointment: Dict[str, Any]) -> Dict[s
         f"Appointment ID: {apt_id}\n"
         f"Booking Reference: {ref_code}\n"
         f"Payment Status: {verified_payment_status}\n"
+        f"Amount Paid: {payment_amount_display}\n"
+        f"Payment Reference: {verified_pay_ref}\n"
         f"Booking Status: Confirmed\n"
         f"{'Clinic: ' + str(verified_clinic) + chr(10) if not is_online else ''}\n"
         f"Your appointment has been successfully scheduled with the selected doctor.\n"
@@ -1081,10 +1199,13 @@ def dispatch_appointment_confirmed_emails(appointment: Dict[str, Any]) -> Dict[s
       <div><strong>Doctor Name:</strong> {doctor_name}</div>
       <div><strong>Patient Name:</strong> {patient_name}</div>
       <div><strong>Patient Email:</strong> {patient_email or "Not provided"}</div>
+      <div><strong>Patient Phone:</strong> {patient_phone}</div>
       <div><strong>Appointment Date:</strong> {verified_date}</div>
       <div><strong>Appointment Time:</strong> {verified_time} (IST)</div>
       <div><strong>Consultation Type:</strong> {mode_label}</div>
       <div><strong>Chief Concern:</strong> {verified_symptoms}</div>
+      {"<div><strong>Patient Notes:</strong> " + verified_notes + "</div>" if verified_notes else ""}
+      <div><strong>Shared Medical Reports:</strong> {shared_docs_summary}</div>
       <div><strong>Appointment ID:</strong> {apt_id}</div>
       <div><strong>Booking Reference:</strong> {ref_code}</div>
       <div><strong>Booking Status:</strong> <strong style="color:#059669;">Confirmed</strong></div>
@@ -1103,10 +1224,13 @@ def dispatch_appointment_confirmed_emails(appointment: Dict[str, Any]) -> Dict[s
         f"Doctor Name: {doctor_name}\n"
         f"Patient Name: {patient_name}\n"
         f"Patient Email: {patient_email or 'Not provided'}\n"
+        f"Patient Phone: {patient_phone}\n"
         f"Appointment Date: {verified_date}\n"
         f"Appointment Time: {verified_time} (IST)\n"
         f"Consultation Type: {mode_label}\n"
         f"Chief Concern: {verified_symptoms}\n"
+        f"{'Patient Notes: ' + verified_notes + chr(10) if verified_notes else ''}"
+        f"Shared Medical Reports: {shared_docs_summary}\n"
         f"Appointment ID: {apt_id}\n"
         f"Booking Reference: {ref_code}\n"
         f"Booking Status: Confirmed\n\n"
@@ -1117,27 +1241,52 @@ def dispatch_appointment_confirmed_emails(appointment: Dict[str, Any]) -> Dict[s
         f"HEALVIA Healthcare Team\n"
     )
 
-    pat_res = send_notification_email(
-        appointment_id=apt_id,
-        recipient_email=patient_email,
-        recipient_role="patient",
-        recipient_name=patient_name,
-        subject=pat_subject,
-        html_content=pat_html,
-        text_content=pat_text,
-        idempotency_key=f"appointment-confirmation-patient-{apt_id}",
-    )
+    try:
+        pat_res = send_notification_email(
+            appointment_id=apt_id,
+            recipient_email=patient_email,
+            recipient_role="patient",
+            recipient_name=patient_name,
+            subject=pat_subject,
+            html_content=pat_html,
+            text_content=pat_text,
+            idempotency_key=f"appointment-confirmation-patient-{apt_id}",
+            notification_type="patient_confirmation",
+        )
+    except Exception as pat_exc:
+        logger.warning(f"[Email] Patient confirmation email error for {apt_id}: {pat_exc}")
+        pat_res = {
+            "recipient_role": "patient",
+            "recipient_email": patient_email,
+            "notification_type": "patient_confirmation",
+            "success": False,
+            "status": "failed",
+            "error": str(pat_exc),
+        }
 
-    doc_res = send_notification_email(
-        appointment_id=apt_id,
-        recipient_email=doctor_email,
-        recipient_role="doctor",
-        recipient_name=doctor_name,
-        subject=doc_subject,
-        html_content=doc_html,
-        text_content=doc_text,
-        idempotency_key=f"appointment-notification-doctor-{apt_id}",
-    )
+    try:
+        doc_res = send_notification_email(
+            appointment_id=apt_id,
+            recipient_email=doctor_email,
+            recipient_role="doctor",
+            recipient_name=doctor_name,
+            subject=doc_subject,
+            html_content=doc_html,
+            text_content=doc_text,
+            idempotency_key=f"appointment-notification-doctor-{apt_id}",
+            notification_type="doctor_notification",
+        )
+    except Exception as doc_exc:
+        logger.warning(f"[Email] Doctor notification email error for {apt_id}: {doc_exc}")
+        doc_res = {
+            "recipient_role": "doctor",
+            "recipient_email": doctor_email,
+            "notification_type": "doctor_notification",
+            "success": False,
+            "status": "failed",
+            "error": str(doc_exc),
+        }
+
     return {"patient": pat_res, "doctor": doc_res}
 
 
@@ -1399,4 +1548,49 @@ def dispatch_admin_test_email(recipient_email: str) -> Dict[str, Any]:
         html_content=html,
         text_content=text,
         idempotency_key=f"test-email-{batch_id}",
+        notification_type="admin_test",
     )
+
+
+def retry_appointment_emails(appointment_id: str) -> Dict[str, Any]:
+    """
+    Safely retries any unsent or failed confirmation notifications for a confirmed appointment
+    without duplicating already-sent emails.
+    """
+    return dispatch_appointment_confirmed_emails({"id": appointment_id})
+
+
+def get_email_delivery_logs(
+    appointment_id: Optional[str] = None,
+    limit: int = 50,
+) -> List[Dict[str, Any]]:
+    """Returns structured email delivery audit logs including notification_type, status, message_id, and errors."""
+    db = SessionLocal()
+    try:
+        query = db.query(EmailNotificationLog).order_by(EmailNotificationLog.created_at.desc())
+        if appointment_id:
+            query = query.filter_by(appointment_id=appointment_id)
+        rows = query.limit(max(1, min(int(limit or 50), 200))).all()
+        return [
+            {
+                "id": r.id,
+                "appointment_id": r.appointment_id,
+                "recipient_email": r.recipient_email,
+                "recipient_role": r.recipient_role,
+                "recipient_name": r.recipient_name,
+                "notification_type": r.notification_type or _infer_notification_type(r.recipient_role or "", r.idempotency_key or ""),
+                "subject": r.subject,
+                "status": r.status,
+                "delivery_provider": r.delivery_provider,
+                "message_id": r.message_id,
+                "error_message": r.error_message,
+                "retry_count": r.retry_count or 0,
+                "idempotency_key": r.idempotency_key,
+                "sent_at": r.sent_at.isoformat() if r.sent_at else None,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+            }
+            for r in rows
+        ]
+    finally:
+        db.close()

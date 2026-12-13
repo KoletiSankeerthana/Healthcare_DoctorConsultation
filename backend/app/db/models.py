@@ -556,13 +556,15 @@ class EmailNotificationLog(Base):
     body_html = Column(Text, nullable=True)
     body_text = Column(Text, nullable=True)
     idempotency_key = Column(String(128), unique=True, nullable=True, index=True)
-    status = Column(String(32), default="sent", index=True) # "sent", "queued", "failed"
+    notification_type = Column(String(64), nullable=True, index=True) # "patient_confirmation", "doctor_notification", "payment_receipt", etc.
+    status = Column(String(32), default="pending", index=True) # "pending", "sent", "failed"
     delivery_provider = Column(String(64), default="gmail_api")
     message_id = Column(String(128), nullable=True)
     error_message = Column(Text, nullable=True)
     retry_count = Column(Integer, default=0)
-    sent_at = Column(DateTime, default=datetime.utcnow)
+    sent_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class Appointment(Base):

@@ -287,7 +287,9 @@ def ensure_schema_migrations(target_engine=None):
         ("document_access_logs", "appointment_id", "VARCHAR(64)"),
         ("document_access_logs", "details", "TEXT"),
         # Email Notification Log extensions
-        ("email_notification_logs", "message_id", "VARCHAR(128)")
+        ("email_notification_logs", "message_id", "VARCHAR(128)"),
+        ("email_notification_logs", "notification_type", "VARCHAR(64)"),
+        ("email_notification_logs", "updated_at", "DATETIME")
     ]
     try:
         try:

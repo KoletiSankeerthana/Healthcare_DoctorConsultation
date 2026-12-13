@@ -38,6 +38,19 @@ export async function GET(
       );
       if (fastApiRes.ok) {
         const data = await fastApiRes.json();
+        const confEmails = data?.email_results?.appointment_confirmation;
+        const patOk = Boolean(confEmails?.patient?.success || confEmails?.patient?.status === "duplicate");
+        const docOk = Boolean(confEmails?.doctor?.success || confEmails?.doctor?.status === "duplicate");
+        if (
+          data?.appointment &&
+          !data?.reconciliation_required &&
+          ["SUCCESS", "TEST_SUCCESS", "PAID"].includes(String(data?.status || data?.payment?.payment_status || "").toUpperCase()) &&
+          (!patOk || !docOk)
+        ) {
+          await sendAppointmentConfirmationEmails(data.appointment).catch((e) => {
+            console.warn("[Payment Status] Non-fatal confirmation email fallback warning:", e?.message || e);
+          });
+        }
         return NextResponse.json(data, { status: 200, headers: NO_STORE_HEADERS });
       }
       if (isRemoteBackendUrl(backendUrl)) {

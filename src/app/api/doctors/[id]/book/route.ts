@@ -62,7 +62,9 @@ export async function POST(
 
       const data = await apiRes.json().catch(() => ({}));
       if (apiRes.ok) {
-        if (data.appointment) {
+        const patOk = Boolean(data?.email_dispatch?.patient?.success || data?.email_dispatch?.patient?.status === "duplicate");
+        const docOk = Boolean(data?.email_dispatch?.doctor?.success || data?.email_dispatch?.doctor?.status === "duplicate");
+        if (data.appointment && (!patOk || !docOk)) {
           try {
             await sendAppointmentConfirmationEmails(data.appointment);
           } catch (e) {

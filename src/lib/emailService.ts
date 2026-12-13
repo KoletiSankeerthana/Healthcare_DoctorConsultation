@@ -496,9 +496,11 @@ HEALVIA Healthcare Team`;
         <div class="info-row"><span>Doctor Name:</span><strong>${doctorName}</strong></div>
         <div class="info-row"><span>Patient Name:</span><strong>${patientName}</strong></div>
         <div class="info-row"><span>Patient Email:</span><span>${patientEmail || "Not provided"}</span></div>
+        <div class="info-row"><span>Patient Phone:</span><span>${appointment.patient_phone || "Not provided"}</span></div>
         <div class="info-row"><span>Appointment Date:</span><strong>${appointment.date}</strong></div>
         <div class="info-row"><span>Appointment Time:</span><strong>${appointment.time} (IST)</strong></div>
         <div class="info-row"><span>Consultation Type:</span><span>${consultModeLabel}</span></div>
+        <div class="info-row"><span>Chief Concern:</span><span>${appointment.symptoms || "General clinical consultation"}</span></div>
         <div class="info-row"><span>Appointment ID:</span><strong>${appointment.id}</strong></div>
         <div class="info-row"><span>Booking Reference:</span><strong style="color: #258FE5;">${refCode}</strong></div>
         <div class="info-row"><span>Booking Status:</span><strong style="color: #059669;">Confirmed</strong></div>
@@ -535,9 +537,11 @@ Appointment Details:
 Doctor Name: ${doctorName}
 Patient Name: ${patientName}
 Patient Email: ${patientEmail || "Not provided"}
+Patient Phone: ${appointment.patient_phone || "Not provided"}
 Appointment Date: ${appointment.date}
 Appointment Time: ${appointment.time} (IST)
 Consultation Type: ${consultModeLabel}
+Chief Concern: ${appointment.symptoms || "General clinical consultation"}
 Appointment ID: ${appointment.id}
 Booking Reference: ${refCode}
 Booking Status: Confirmed

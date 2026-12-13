@@ -147,8 +147,8 @@ function checkFastApiHealth() {
   });
 }
 
-// 3. Clear orphaned port processes if occupied
-function cleanupPort(port) {
+// 3. Clear orphaned port processes if occupied (including orphaned multiprocessing children whose parent exited)
+function cleanupPort(port, pythonBin = "python") {
   if (!isWin) return;
   try {
     const out = spawnSync("cmd.exe", ["/c", `netstat -ano | findstr :${port} | findstr LISTENING`], {
@@ -162,7 +162,19 @@ function cleanupPort(port) {
         const pid = parts[parts.length - 1];
         if (pid && !isNaN(parseInt(pid, 10)) && parseInt(pid, 10) > 0) {
           console.log(`\x1b[33m[Dev Runner] Freeing unresponsive port ${port} occupied by PID ${pid}...\x1b[0m`);
-          spawnSync("taskkill", ["/F", "/PID", pid], { timeout: 3000 });
+          const killRes = spawnSync("taskkill", ["/F", "/T", "/PID", pid], { timeout: 3000 });
+          if (killRes.status !== 0) {
+            // If parent PID already died, Windows netstat still reports the dead parent PID while a
+            // multiprocessing child holds the inherited socket. Terminate any child with ppid == pid.
+            spawnSync(
+              pythonBin,
+              [
+                "-c",
+                `import psutil; [c.kill() for c in psutil.process_iter(['pid','ppid']) if c.info.get('ppid') == ${parseInt(pid, 10)}]`
+              ],
+              { timeout: 3000, shell: isWin }
+            );
+          }
         }
       }
     }
@@ -179,7 +191,7 @@ async function start() {
   console.log(`\x1b[32m[Dev Runner] Using Python interpreter:\x1b[0m ${pythonBin}`);
 
   // Clear orphaned Next.js port 3000
-  cleanupPort(3000);
+  cleanupPort(3000, pythonBin);
 
   // Prevent stale production/dev .next chunk collisions (e.g. Cannot find module './1682.js')
   const nextDir = path.join(projectRoot, ".next");
@@ -197,7 +209,7 @@ async function start() {
   if (alreadyHealthy) {
     console.log("\x1b[32m[FastAPI :8000] Backend is already running and healthy at http://127.0.0.1:8000 (Swagger: /docs)\x1b[0m");
   } else {
-    cleanupPort(8000);
+    cleanupPort(8000, pythonBin);
     // Allow Windows kernel socket release
     await new Promise((r) => setTimeout(r, 600));
 

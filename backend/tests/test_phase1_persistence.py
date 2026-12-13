@@ -279,3 +279,50 @@ print(json.dumps({
     assert data["health"]["persistence"]["sqlite_path"].endswith("backend/healthcare_records.db")
     assert data["counts"]["users"] > 0
     assert data["counts"]["doctors"] > 0
+
+
+def test_render_without_persistent_disk_boots_cleanly_in_ephemeral_mode(tmp_path: Path):
+    """
+    Simulates Render Free Tier without /var/data mounted and without SQLITE_DB_PATH/STRICT_DB_PERSISTENCE:
+    app must boot cleanly (no 503 persistence brick), seed default accounts, and allow login.
+    """
+    ephemeral_db = tmp_path / "render_free_tier.db"
+    storage_dir = tmp_path / "storage" / "documents"
+    storage_dir.mkdir(parents=True)
+
+    probe_code = """
+import json
+from fastapi.testclient import TestClient
+from backend.app.main import app, _DB_INIT_BLOCKED
+
+client = TestClient(app)
+health = client.get('/health')
+login = client.post('/api/v1/auth/login', json={
+    'identifier': 'saipavankumar915@gmail.com',
+    'email': 'saipavankumar915@gmail.com',
+    'password': 'PatientPassword@123',
+    'expected_role': 'patient',
+})
+print(json.dumps({
+    'blocked': _DB_INIT_BLOCKED,
+    'health_status': health.status_code,
+    'health_body': health.json(),
+    'login_status': login.status_code,
+    'login_success': login.json().get('success'),
+}))
+"""
+    proc = _run_backend_subprocess(
+        probe_code,
+        {
+            "RENDER": "1",
+            "DATABASE_URL": f"sqlite:///{ephemeral_db.as_posix()}",
+            "STORAGE_DIR": str(storage_dir),
+        },
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert payload["blocked"] is False
+    assert payload["health_status"] == 200
+    assert payload["health_body"]["status"] == "degraded_ephemeral"
+    assert payload["login_status"] == 200
+    assert payload["login_success"] is True

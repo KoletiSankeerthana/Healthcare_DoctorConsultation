@@ -82,6 +82,24 @@ function checkFastApiHealth() {
         body += chunk;
       });
       res.on("end", () => {
+        let spec = null;
+        try {
+          spec = JSON.parse(body);
+        } catch (e) {
+          resolve(false);
+          return;
+        }
+        const isHealviaSpec =
+          spec &&
+          spec.info &&
+          spec.info.title === "Healthcare AI Medical Document Intelligence" &&
+          spec.paths &&
+          Boolean(spec.paths["/api/v1/auth/login"]);
+        if (!isHealviaSpec) {
+          console.log("\x1b[33m[Dev Runner] Existing :8000 server is not Healvia backend. Replacing with Healvia FastAPI...\x1b[0m");
+          resolve(false);
+          return;
+        }
         const hasLocationRoutes =
           body.includes("/api/v1/location/geocode") &&
           body.includes("/api/v1/doctors/hospitals/nearby") &&

@@ -85,29 +85,49 @@ export async function POST(request: NextRequest) {
         result = parsed;
       } else if ([502, 503, 504].includes(apiRes.status)) {
         if (!allowLocal) {
+          const upstreamErr =
+            parsed && typeof parsed === "object"
+              ? parsed.detail || parsed.error || parsed.message
+              : null;
+          const upstreamDetails =
+            parsed && Array.isArray(parsed.details) && parsed.details.length > 0
+              ? ` (${parsed.details[0]})`
+              : "";
           return NextResponse.json(
             {
               error:
-                apiRes.status === 504
+                typeof upstreamErr === "string" && upstreamErr.trim()
+                  ? `${upstreamErr}${upstreamDetails}`
+                  : apiRes.status === 504
                   ? "Authentication server timed out while waking up. Please retry in a few seconds."
                   : "Authentication server is starting up or temporarily unavailable. Please retry in a few seconds."
             },
             { status: apiRes.status === 504 ? 504 : 503 }
           );
         }
+      } else if (
+        allowLocal &&
+        apiRes.status === 422 &&
+        rawText.includes("Extra inputs are not permitted") &&
+        (rawText.includes("identifier") || rawText.includes("expected_role"))
+      ) {
+        // Port 8000 on localhost is occupied by another service with an incompatible schema;
+        // fall back cleanly to local Python DB bridge so localhost login works.
+        console.warn("[Login] Port 8000 returned incompatible schema VALIDATION_ERROR; falling back to local dbBridge.");
       } else {
         // Authoritative 400 / 401 / 403 / 404 / 500 from backend — NEVER retry or mask as 200/401
+        const rawErr = parsed && (parsed.detail || parsed.error || parsed.message);
         const errorMessage =
-          (parsed && (parsed.detail || parsed.error || parsed.message)) ||
-          (apiRes.status === 401
+          typeof rawErr === "string"
+            ? rawErr
+            : rawErr && typeof rawErr === "object" && typeof rawErr.message === "string"
+            ? rawErr.message
+            : apiRes.status === 401
             ? "Invalid email or password. Please verify your credentials."
             : apiRes.status === 403
             ? "Access denied for this account or portal role."
-            : "Authentication server error. Please try again shortly.");
-        return NextResponse.json(
-          { error: typeof errorMessage === "string" ? errorMessage : JSON.stringify(errorMessage) },
-          { status: apiRes.status }
-        );
+            : "Authentication server error. Please try again shortly.";
+        return NextResponse.json({ error: errorMessage }, { status: apiRes.status });
       }
     } catch (netErr: any) {
       console.warn("[Login] FastAPI network/timeout failure:", netErr?.message);

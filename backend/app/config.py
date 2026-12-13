@@ -43,14 +43,32 @@ def is_production_runtime() -> bool:
     return is_render_environment() or os.getenv("ENVIRONMENT", "").strip().lower() == "production"
 
 
+def has_persistent_mount_dir() -> bool:
+    """Returns True when a persistent disk mount directory (/var/data or /data) exists on disk."""
+    for prefix in ("/var/data", "/data"):
+        try:
+            if Path(prefix).is_dir():
+                return True
+        except Exception:
+            pass
+    return False
+
+
 def is_strict_persistence_enabled() -> bool:
-    """Returns True when production persistence safeguards must prevent silent empty DB creation."""
+    """
+    Returns True when production persistence safeguards must prevent silent empty DB creation.
+    When STRICT_DB_PERSISTENCE is unset on Render, enforces strict blocking whenever a persistent
+    mount (/var/data or /data) exists or SQLITE_DB_PATH is explicitly configured; allows Render
+    Free Tier deployments without a mounted disk to boot cleanly with ephemeral warnings.
+    """
     override = os.getenv("STRICT_DB_PERSISTENCE", "").strip().lower()
     if override in ("1", "true", "yes"):
         return True
     if override in ("0", "false", "no"):
         return False
-    return is_production_runtime()
+    if is_render_environment():
+        return has_persistent_mount_dir() or bool(os.getenv("SQLITE_DB_PATH", "").strip())
+    return os.getenv("ENVIRONMENT", "").strip().lower() == "production"
 
 
 def is_persistent_mount_path(path: Path) -> bool:
@@ -98,7 +116,7 @@ def _ensure_subdir_safely(directory: Path) -> None:
         if directory != mount_root and mount_root.exists() and mount_root.is_dir():
             directory.mkdir(parents=True, exist_ok=True)
         return
-    if not is_render_environment():
+    if not is_render_environment() or not has_persistent_mount_dir():
         directory.mkdir(parents=True, exist_ok=True)
 
 
@@ -172,12 +190,14 @@ def resolve_sqlite_db_path(raw_url: str = None, explicit_path: str = None) -> Pa
         _ensure_subdir_safely(resolved.parent)
         return resolved
 
-    # 3. Render runtime default: target /var/data/healthcare_records.db (never silent ephemeral fallback)
+    # 3. Render runtime default: target /var/data/healthcare_records.db when mounted (or strict mode),
+    # otherwise fall back cleanly to BASE_DIR/healthcare_records.db on Render Free Tier.
     if is_render_environment():
         for mount_candidate in (Path("/var/data/healthcare_records.db"), Path("/data/healthcare_records.db")):
             if mount_candidate.parent.exists() and mount_candidate.parent.is_dir():
                 return mount_candidate.resolve()
-        return Path("/var/data/healthcare_records.db")
+        if is_strict_persistence_enabled():
+            return Path("/var/data/healthcare_records.db")
 
     # 4. Local development / non-Render persistent mount check
     for mount_candidate in (Path("/var/data/healthcare_records.db"), Path("/data/healthcare_records.db")):
@@ -212,7 +232,7 @@ def resolve_storage_dir(explicit_storage_dir: Optional[str] = None) -> Path:
         _ensure_subdir_safely(p)
         return p
 
-    if is_render_environment() or Path("/var/data").is_dir():
+    if Path("/var/data").is_dir():
         p = Path("/var/data/storage/documents")
         _ensure_subdir_safely(p)
         return p
@@ -236,7 +256,7 @@ def resolve_doctor_credentials_dir() -> Path:
         _ensure_subdir_safely(p)
         return p
 
-    if os.getenv("STORAGE_DIR", "").strip() or is_render_environment() or Path("/var/data").is_dir():
+    if os.getenv("STORAGE_DIR", "").strip() or Path("/var/data").is_dir():
         p = resolve_storage_root() / "doctor_credentials"
         _ensure_subdir_safely(p)
         return p

@@ -27,6 +27,7 @@ try:
         validate_startup_persistence,
         get_database_persistence_diagnostics,
         get_storage_persistence_diagnostics,
+        is_strict_persistence_enabled,
     )
     from backend.app.db.database import Base, engine, ensure_schema_migrations
     from backend.app.api.v1.medical_documents import (
@@ -47,6 +48,7 @@ except ImportError:
         validate_startup_persistence,
         get_database_persistence_diagnostics,
         get_storage_persistence_diagnostics,
+        is_strict_persistence_enabled,
     )
     from app.db.database import Base, engine, ensure_schema_migrations
     from app.api.v1.medical_documents import (
@@ -206,16 +208,25 @@ def health_check():
             }
         )
 
+    strict_persistence = is_strict_persistence_enabled()
     is_healthy = (
-        not db_diag.get("is_ephemeral_render")
-        and bool(db_diag.get("storage_persistent"))
-        and bool(storage_diag.get("storage_dir_writable"))
-        and STARTUP_PERSISTENCE_REPORT.get("passed", True)
+        (not strict_persistence and bool(storage_diag.get("storage_dir_writable")))
+        or (
+            not db_diag.get("is_ephemeral_render")
+            and bool(db_diag.get("storage_persistent"))
+            and bool(storage_diag.get("storage_dir_writable"))
+            and STARTUP_PERSISTENCE_REPORT.get("passed", True)
+        )
+    )
+    health_label = (
+        "healthy"
+        if (not db_diag.get("is_ephemeral_render") and bool(db_diag.get("storage_persistent")) and STARTUP_PERSISTENCE_REPORT.get("passed", True))
+        else ("degraded_ephemeral" if is_healthy else "unhealthy")
     )
     return JSONResponse(
         status_code=200 if is_healthy else 503,
         content={
-            "status": "healthy" if is_healthy else "unhealthy",
+            "status": health_label,
             "service": "Healthcare Platform API",
             "database": db_status,
             "database_path": active_db_path,

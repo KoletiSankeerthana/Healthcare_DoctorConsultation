@@ -1330,7 +1330,9 @@ if __name__ == "__main__":
             doctor_id = sys.argv[2]
             target_date = sys.argv[3] if len(sys.argv) > 3 else datetime.utcnow().strftime("%Y-%m-%d")
             consult_mode = sys.argv[4] if len(sys.argv) > 4 else "all"
-            res = get_available_slots(doctor_id, target_date, consult_mode)
+            hold_id_arg = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else None
+            patient_id_arg = sys.argv[6] if len(sys.argv) > 6 and sys.argv[6] else None
+            res = get_available_slots(doctor_id, target_date, consult_mode, hold_id=hold_id_arg, patient_id=patient_id_arg)
             print(json.dumps(res))
         elif action == "hold_slot":
             payload_str = sys.stdin.read()

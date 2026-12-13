@@ -36,6 +36,7 @@ export type PaymentState =
   | "CREATING_ORDER"
   | "LOADING_CASHFREE"
   | "OPENING_CHECKOUT"
+  | "REDIRECTING"
   | "PAYMENT_PENDING"
   | "VERIFYING_PAYMENT"
   | "PAYMENT_SUCCESS"
@@ -109,7 +110,7 @@ function CheckoutContent() {
   const [discountAmount, setDiscountAmount] = useState(0);
 
   // Payment states
-  const [selectedMethod, setSelectedMethod] = useState<"upi" | "card" | "netbanking">("upi");
+  const [selectedMethod, setSelectedMethod] = useState<"all" | "upi" | "cc" | "dc" | "nb">("all");
   const [paymentState, setPaymentState] = useState<PaymentState>("IDLE");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -269,11 +270,13 @@ function CheckoutContent() {
         service_type: "doctor_consultation",
         doctor_id: doctor.id,
         coupon_code: appliedCoupon,
+        payment_method: selectedMethod,
         patient_name: patientName.trim(),
         patient_email: patientEmail.trim(),
         patient_phone: patientPhone.trim(),
         metadata: {
           doctor_name: doctor.name,
+          payment_method: selectedMethod,
           date: consultDate,
           time: consultTime,
           start_time: startTime,
@@ -361,13 +364,18 @@ function CheckoutContent() {
       const checkoutResult = await openCashfreeCheckout({
         paymentSessionId: orderData.payment_session_id,
         environment: resolvedCashfreeEnv,
-        redirectTarget: "_modal",
+        redirectTarget: "_self",
         onFailure: (err) => {
           setPaymentState("PAYMENT_FAILED");
           const reason = err?.message || "Payment was declined by issuing bank.";
           setErrorMessage(reason);
         }
       });
+
+      if (checkoutResult.status === "REDIRECTING") {
+        setPaymentState("REDIRECTING");
+        return;
+      }
 
       if (checkoutResult.success) {
         await verifyPaymentOnServer(orderData, {
@@ -483,6 +491,7 @@ function CheckoutContent() {
     paymentState === "CREATING_ORDER" ||
     paymentState === "LOADING_CASHFREE" ||
     paymentState === "OPENING_CHECKOUT" ||
+    paymentState === "REDIRECTING" ||
     paymentState === "VERIFYING_PAYMENT" ||
     paymentState === "PAYMENT_SUCCESS";
 
@@ -507,6 +516,13 @@ function CheckoutContent() {
           <>
             <Loader2 className="w-4 h-4 animate-spin" />
             <span>Opening Cashfree Checkout...</span>
+          </>
+        );
+      case "REDIRECTING":
+        return (
+          <>
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>Redirecting to Cashfree Checkout...</span>
           </>
         );
       case "PAYMENT_PENDING":
@@ -776,10 +792,23 @@ function CheckoutContent() {
 
             {/* Payment Method Selector */}
             <div className="rounded-3xl bg-white border border-[#D5E4EF] p-6 shadow-editorial space-y-4">
-              <h3 className="text-sm font-semibold text-[#163B63] uppercase tracking-wider text-xs">
-                Preferred Payment Method
-              </h3>
-              <div className="grid grid-cols-3 gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-[#163B63] uppercase tracking-wider text-xs">
+                  Select Payment Method
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMethod("all")}
+                  className={`text-[11px] px-2.5 py-1 rounded-full border transition-all ${
+                    selectedMethod === "all"
+                      ? "bg-[#EAF5FC] border-[#258FE5] text-[#258FE5] font-semibold"
+                      : "bg-[#F5F9FC] border-[#D5E4EF] text-[#526A82] hover:border-[#CBD5E1]"
+                  }`}
+                >
+                  All Cashfree Methods
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <button
                   type="button"
                   onClick={() => setSelectedMethod("upi")}
@@ -790,26 +819,39 @@ function CheckoutContent() {
                   }`}
                 >
                   <span className="text-xs font-bold">UPI / QR</span>
-                  <span className="text-[10px] text-[#526A82]">GPay, PhonePe, Paytm</span>
+                  <span className="text-[10px] text-[#526A82]">GPay, PhonePe, UPI ID</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedMethod("card")}
+                  onClick={() => setSelectedMethod("cc")}
                   className={`p-3.5 rounded-2xl border text-center transition-all flex flex-col items-center gap-1.5 ${
-                    selectedMethod === "card"
+                    selectedMethod === "cc"
                       ? "bg-[#EAF5FC] border-[#258FE5] text-[#258FE5] font-semibold ring-2 ring-[#258FE5]/20"
                       : "bg-[#F5F9FC] border-[#D5E4EF] text-[#526A82] hover:border-[#CBD5E1]"
                   }`}
                 >
                   <CreditCard className="w-4 h-4 text-[#258FE5]" />
-                  <span className="text-xs font-bold">Cards</span>
-                  <span className="text-[10px] text-[#526A82]">Debit / Credit</span>
+                  <span className="text-xs font-bold">Credit Card</span>
+                  <span className="text-[10px] text-[#526A82]">Visa, Mastercard, RuPay</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedMethod("netbanking")}
+                  onClick={() => setSelectedMethod("dc")}
                   className={`p-3.5 rounded-2xl border text-center transition-all flex flex-col items-center gap-1.5 ${
-                    selectedMethod === "netbanking"
+                    selectedMethod === "dc"
+                      ? "bg-[#EAF5FC] border-[#258FE5] text-[#258FE5] font-semibold ring-2 ring-[#258FE5]/20"
+                      : "bg-[#F5F9FC] border-[#D5E4EF] text-[#526A82] hover:border-[#CBD5E1]"
+                  }`}
+                >
+                  <CreditCard className="w-4 h-4 text-[#258FE5]" />
+                  <span className="text-xs font-bold">Debit Card</span>
+                  <span className="text-[10px] text-[#526A82]">Visa, Mastercard, RuPay</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMethod("nb")}
+                  className={`p-3.5 rounded-2xl border text-center transition-all flex flex-col items-center gap-1.5 ${
+                    selectedMethod === "nb"
                       ? "bg-[#EAF5FC] border-[#258FE5] text-[#258FE5] font-semibold ring-2 ring-[#258FE5]/20"
                       : "bg-[#F5F9FC] border-[#D5E4EF] text-[#526A82] hover:border-[#CBD5E1]"
                   }`}

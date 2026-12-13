@@ -22,13 +22,18 @@ export async function GET(
   const { searchParams } = new URL(request.url);
   const targetDate = searchParams.get("date") || new Date().toISOString().split("T")[0];
   const mode = searchParams.get("mode") || "all";
+  const holdId = searchParams.get("hold_id") || "";
+  const patientId = searchParams.get("patient_id") || "";
 
   const backendUrl = getBackendApiUrl();
 
   // 1. Try FastAPI backend over HTTP (Production on Vercel)
   try {
+    const query = new URLSearchParams({ date: targetDate, mode });
+    if (holdId) query.set("hold_id", holdId);
+    if (patientId) query.set("patient_id", patientId);
     const apiRes = await fetchBackendWithRetry(
-      `${backendUrl}/doctors/${encodeURIComponent(id)}/availability?date=${encodeURIComponent(targetDate)}&mode=${encodeURIComponent(mode)}`,
+      `${backendUrl}/doctors/${encodeURIComponent(id)}/availability?${query.toString()}`,
       { timeoutMs: 12000 }
     );
 
@@ -59,7 +64,7 @@ export async function GET(
   }
 
   // 2. Dynamic slot generation from doctor's real saved schedule in database fallback (Local dev)
-  const dynamicData = callDbBridge("get_slots", [id, targetDate, mode]);
+  const dynamicData = callDbBridge("get_slots", [id, targetDate, mode, holdId, patientId]);
 
   if (dynamicData) {
     return NextResponse.json(dynamicData, { status: 200, headers: NO_STORE_HEADERS });

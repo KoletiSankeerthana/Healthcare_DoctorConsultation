@@ -53,6 +53,7 @@ class CreateOrderRequest(BaseModel):
     amount: Optional[float] = None
     items: Optional[List[Dict[str, Any]]] = None
     coupon_code: Optional[str] = None
+    payment_method: Optional[str] = "all"
     metadata: Optional[Dict[str, Any]] = None
     patient_name: Optional[str] = None
     patient_email: Optional[str] = None

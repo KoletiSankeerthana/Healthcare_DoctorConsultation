@@ -16,7 +16,7 @@ export interface CashfreeCheckoutOptions {
 
 export interface CashfreeOpenResult {
   success: boolean;
-  status: "COMPLETED" | "FAILED" | "CANCELLED" | "SDK_UNAVAILABLE";
+  status: "COMPLETED" | "REDIRECTING" | "FAILED" | "CANCELLED" | "SDK_UNAVAILABLE";
   error?: string;
   paymentDetails?: any;
 }
@@ -142,7 +142,7 @@ export async function openCashfreeCheckout(
 
     const checkoutResult = await cashfree.checkout({
       paymentSessionId: options.paymentSessionId,
-      redirectTarget: options.redirectTarget || "_modal"
+      redirectTarget: options.redirectTarget || "_self"
     });
 
     if (checkoutResult.error) {
@@ -156,10 +156,10 @@ export async function openCashfreeCheckout(
     }
 
     if (checkoutResult.redirect) {
-      console.info("[Cashfree] Payment initiated redirect.");
+      console.info("[Cashfree] Payment initiated full-page Cashfree Checkout redirect.");
       return {
         success: true,
-        status: "COMPLETED",
+        status: "REDIRECTING",
         paymentDetails: checkoutResult
       };
     }

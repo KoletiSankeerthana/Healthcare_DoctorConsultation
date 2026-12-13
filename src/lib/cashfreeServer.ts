@@ -165,6 +165,26 @@ export interface CreateCashfreeOrderParams {
   orderNote?: string;
   returnUrl?: string;
   notifyUrl?: string;
+  paymentMethod?: string;
+}
+
+function resolveCashfreeOrderPaymentMethods(rawMethod?: string): string {
+  const clean = (rawMethod || "").trim().toLowerCase().replace(/[-\s]+/g, "_");
+  const mapping: Record<string, string> = {
+    cc: "cc",
+    credit_card: "cc",
+    credit: "cc",
+    dc: "dc",
+    debit_card: "dc",
+    debit: "dc",
+    card: "cc,dc",
+    cards: "cc,dc",
+    upi: "upi",
+    nb: "nb",
+    netbanking: "nb",
+    net_banking: "nb"
+  };
+  return mapping[clean] || "cc,dc,upi,nb,app,paylater";
 }
 
 export interface CashfreeOrderResult {
@@ -226,7 +246,7 @@ export async function createCashfreeOrderDirect(
   payload.order_meta = {
     return_url: params.returnUrl || `${appUrl}/payment/success?order_id=${params.orderId}`,
     notify_url: params.notifyUrl || notifyUrl,
-    payment_methods: "cc,dc,upi,nb,app"
+    payment_methods: resolveCashfreeOrderPaymentMethods(params.paymentMethod)
   };
 
   try {

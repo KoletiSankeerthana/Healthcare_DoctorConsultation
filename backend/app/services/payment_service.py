@@ -13,7 +13,7 @@ import base64
 import json
 import logging
 from datetime import datetime, timedelta
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 import requests
 
 # Add root path to sys.path
@@ -265,6 +265,30 @@ def get_payment_diagnostics() -> Dict[str, Any]:
         "gst_tax_rate": 0.0,
         "backend_deployment_version": "2026.12.01-phase3-strict",
     }
+
+
+def _resolve_cashfree_order_payment_methods(raw_method: Optional[str]) -> Tuple[str, str]:
+    """
+    Maps user-selected payment method to Cashfree order_meta.payment_methods codes.
+    Passing a specific code (cc, dc, upi, nb) instructs Cashfree Checkout to open directly
+    onto that payment interface (card form, UPI apps/QR, or net banking bank picker).
+    """
+    clean = (raw_method or "").strip().lower().replace("-", "_").replace(" ", "_")
+    mapping = {
+        "cc": ("cc", "cc"),
+        "credit_card": ("cc", "cc"),
+        "credit": ("cc", "cc"),
+        "dc": ("dc", "dc"),
+        "debit_card": ("dc", "dc"),
+        "debit": ("dc", "dc"),
+        "card": ("cc,dc", "card"),
+        "cards": ("cc,dc", "card"),
+        "upi": ("upi", "upi"),
+        "nb": ("nb", "nb"),
+        "netbanking": ("nb", "nb"),
+        "net_banking": ("nb", "nb"),
+    }
+    return mapping.get(clean, ("cc,dc,upi,nb,app,paylater", "all"))
 
 
 def get_payment_mode() -> str:
@@ -721,10 +745,13 @@ def create_payment_order(
         frontend_app_url = gateway_urls["frontend_app_url"]
         notify_url = gateway_urls["notify_url"]
 
+        cf_payment_methods, normalized_payment_method = _resolve_cashfree_order_payment_methods(
+            payload.get("payment_method") or (metadata.get("payment_method") if isinstance(metadata, dict) else None)
+        )
         order_meta = {
             "return_url": f"{frontend_app_url}/payment/success?order_id={cf_order_id}",
             "notify_url": notify_url,
-            "payment_methods": "cc,dc,upi,nb,app,paylater"
+            "payment_methods": cf_payment_methods
         }
 
         notes = {
@@ -733,6 +760,7 @@ def create_payment_order(
             "user_id": user_id,
             "service_type": service_type,
             "payment_mode": payment_mode,
+            "selected_payment_method": normalized_payment_method,
             "subtotal": subtotal,
             "platform_fee": platform_fee,
             "total_amount": total_amount
@@ -770,7 +798,7 @@ def create_payment_order(
             amount=total_amount,
             amount_paise=amount_paise,
             currency="INR",
-            payment_method="mock" if payment_mode == "mock" else "upi",
+            payment_method="mock" if payment_mode == "mock" else normalized_payment_method,
             payment_status="CREATED",
             signature_verified=False,
             webhook_event_ids=[],
@@ -815,6 +843,8 @@ def create_payment_order(
             "amount_paise": amount_paise,
             "currency": "INR",
             "cashfree_environment": cashfree_env,
+            "selected_payment_method": normalized_payment_method,
+            "allowed_payment_methods": cf_payment_methods,
             "message": "Test Mode – No real payment will be processed." if payment_mode == "mock" else "Cashfree payment order initialized.",
             "breakdown": {
                 "items": items,

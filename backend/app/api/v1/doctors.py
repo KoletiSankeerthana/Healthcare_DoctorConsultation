@@ -631,10 +631,12 @@ def get_doctor_details(
 def get_doctor_availability_slots(
     doctor_id: str,
     date: str = Query(..., description="Date formatted as YYYY-MM-DD"),
-    mode: str = Query("online", description="Consultation mode: online or in-person")
+    mode: str = Query("online", description="Consultation mode: online or in-person"),
+    hold_id: Optional[str] = Query(None, description="Caller's own temporary hold ID to exclude from conflict check"),
+    patient_id: Optional[str] = Query(None, description="Caller's own patient ID to exclude own holds from conflict check"),
 ):
     """Retrieve real-time dynamically generated available consultation slots for a specific doctor and date."""
-    return get_available_slots(doctor_id, date, mode)
+    return get_available_slots(doctor_id, date, mode, hold_id=hold_id, patient_id=patient_id)
 
 
 @router.get("/doctors/{doctor_id}/available-dates")

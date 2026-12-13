@@ -1326,7 +1326,9 @@ def get_available_slots(
     doctor_id: str,
     target_date_str: str,
     consult_mode: str = "all",
-    clinic_location_id: Optional[str] = None
+    clinic_location_id: Optional[str] = None,
+    hold_id: Optional[str] = None,
+    patient_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Calculates bookable slots dynamically from:
@@ -1532,7 +1534,7 @@ def get_available_slots(
                 except Exception:
                     pass
 
-        # Active unexpired slot holds
+        # Active unexpired slot holds (excluding the caller's own hold_id or patient_id so payment verification stays unblocked)
         now_utc = datetime.utcnow()
         holds = db.query(AppointmentSlotHold).filter(
             AppointmentSlotHold.doctor_id == doctor_id,
@@ -1542,6 +1544,10 @@ def get_available_slots(
         ).all()
 
         for h in holds:
+            if hold_id and h.id == hold_id:
+                continue
+            if patient_id and h.patient_id == patient_id:
+                continue
             h_start = time_to_minutes(parse_time_str(h.start_time))
             h_end = time_to_minutes(parse_time_str(h.end_time))
             booked_intervals.append((h_start, h_end))

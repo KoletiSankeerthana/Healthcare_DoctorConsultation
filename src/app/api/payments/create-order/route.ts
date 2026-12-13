@@ -18,11 +18,22 @@ const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate"
 };
 
-function validateBackendEnvironmentParity(orderData: any): string | null {
+function validateBackendEnvironmentParity(orderData: any, backendUrl: string): string | null {
   if (!orderData || orderData.payment_mode === "mock" || orderData.is_mock) {
     return null;
   }
   const localCfg = getCashfreeServerConfig();
+  const hasExplicitLocalConfig = Boolean(
+    localCfg.appIdConfigured ||
+      localCfg.secretConfigured ||
+      process.env.CASHFREE_ENV ||
+      process.env.CASHFREE_MODE
+  );
+  // When Vercel delegates Cashfree order creation to the Render backend and holds no local gateway keys,
+  // trust the backend's authoritative cashfree_environment rather than blocking checkout.
+  if (isRemoteBackendUrl(backendUrl) && !hasExplicitLocalConfig) {
+    return null;
+  }
   if (!localCfg.valid) {
     return localCfg.error || "Cashfree gateway configuration is invalid on the frontend server.";
   }
@@ -71,7 +82,7 @@ export async function POST(request: NextRequest) {
 
       if (fastApiRes.ok) {
         const data = await fastApiRes.json();
-        const parityError = validateBackendEnvironmentParity(data);
+        const parityError = validateBackendEnvironmentParity(data, backendUrl);
         if (parityError) {
           console.error("[Payment API]", parityError);
           return NextResponse.json({ success: false, error: parityError }, { status: 500, headers: NO_STORE_HEADERS });
@@ -116,7 +127,7 @@ export async function POST(request: NextRequest) {
     try {
       const result = callDbBridge("payment_create_order", [user.id], payload);
       if (result && result.success && result.payment_session_id) {
-        const parityError = validateBackendEnvironmentParity(result);
+        const parityError = validateBackendEnvironmentParity(result, backendUrl);
         if (parityError) {
           console.error("[Payment API]", parityError);
           return NextResponse.json({ success: false, error: parityError }, { status: 500, headers: NO_STORE_HEADERS });

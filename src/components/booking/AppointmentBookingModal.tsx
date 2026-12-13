@@ -116,7 +116,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
   }, [user]);
 
   // Payment method
-  const [paymentMethod, setPaymentMethod] = useState<"upi" | "card" | "netbanking">("upi");
+  const [paymentMethod, setPaymentMethod] = useState<"all" | "upi" | "cc" | "dc" | "nb">("all");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
   const [confirmedApt, setConfirmedApt] = useState<any>(null);
@@ -346,8 +346,15 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
 
     try {
       // 0. Refresh availability immediately before creating payment order to prevent double booking
+      // Pass caller's hold_id and patient_id so the patient's own temporary hold does not block payment.
+      const availParams = new URLSearchParams({
+        date: selectedDate,
+        mode: consultType
+      });
+      if (slotHoldId) availParams.set("hold_id", slotHoldId);
+      if (activePatientId) availParams.set("patient_id", activePatientId);
       const freshRes = await fetch(
-        `/api/doctors/${doctor.id}/availability?date=${selectedDate}&mode=${consultType}`,
+        `/api/doctors/${doctor.id}/availability?${availParams.toString()}`,
         { cache: "no-store" }
       );
       if (freshRes.ok) {
@@ -379,6 +386,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
           service_type: "doctor_consultation",
           doctor_id: doctor.id,
           amount: doctorFee,
+          payment_method: paymentMethod,
           patient_name: bookingPayload.patient_name,
           patient_email: bookingPayload.patient_email,
           patient_phone: bookingPayload.patient_phone,
@@ -386,6 +394,7 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
             doctor_name: doctor.name,
             doctor_fee: doctorFee,
             platform_fee: platformFee,
+            payment_method: paymentMethod,
             booking_payload: bookingPayload
           }
         })
@@ -414,7 +423,8 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
         return;
       }
 
-      // 2. Open official Cashfree Checkout Modal using backend-verified environment matching /api/payments/mode
+      // 2. Open official Cashfree Checkout using backend-verified environment matching /api/payments/mode.
+      // Default to "_self" so Cashfree renders full-page without iframe clipping or 3DS/bank popup blocking.
       const checkoutResult = await openCashfreeCheckout({
         paymentSessionId: orderData.payment_session_id,
         environment: (() => {
@@ -428,13 +438,18 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
           }
           throw new Error("Cashfree payment environment is not validly configured on the server.");
         })(),
-        redirectTarget: "_modal",
+        redirectTarget: "_self",
         onFailure: (err) => {
           setIsSubmitting(false);
           const reason = err?.message || "Payment checkout was cancelled or declined.";
           setBookingError(reason);
         }
       });
+
+      if (checkoutResult.status === "REDIRECTING") {
+        // Browser is navigating to Cashfree hosted checkout; return_url (/payment/success) verifies & confirms after payment.
+        return;
+      }
 
       if (checkoutResult.success) {
         // 3. Cryptographic server-side verification with Cashfree APIs
@@ -1017,11 +1032,13 @@ export const AppointmentBookingModal: React.FC<AppointmentBookingModalProps> = (
 
             {/* Payment Method Selector */}
             <div className="space-y-2">
-              <label className="font-semibold text-[#163B63] block">Select Payment Method (Verified Gateway)</label>
+              <label className="font-semibold text-[#163B63] block">Select Payment Method (Cashfree Checkout)</label>
               {[
-                { id: "upi", label: "UPI Instant (Google Pay / PhonePe / Paytm / BHIM)", desc: "Zero convenience charge" },
-                { id: "card", label: "Credit / Debit Card (Visa, Mastercard, RuPay)", desc: "256-bit TLS bank authorization" },
-                { id: "netbanking", label: "Net Banking (SBI, HDFC, ICICI, Axis)", desc: "Direct bank transfer" }
+                { id: "all", label: "All Cashfree Methods (UPI, Cards, Net Banking)", desc: "Choose or switch between any payment option on Cashfree Checkout" },
+                { id: "upi", label: "UPI (UPI ID, QR Code, GPay, PhonePe, Paytm)", desc: "Opens Cashfree UPI & dynamic QR payment interface" },
+                { id: "cc", label: "Credit Card (Visa, Mastercard, RuPay, Amex)", desc: "Opens Cashfree Credit Card form (number, expiry, CVV, name & OTP)" },
+                { id: "dc", label: "Debit Card (Visa, Mastercard, RuPay)", desc: "Opens Cashfree Debit Card form & bank OTP authentication" },
+                { id: "nb", label: "Net Banking (SBI, HDFC, ICICI, Axis & All Banks)", desc: "Opens Cashfree Bank Selection & bank portal redirect" }
               ].map((pm) => (
                 <button
                   key={pm.id}

@@ -17,7 +17,40 @@ export async function GET(request: NextRequest) {
   if (error) return error;
   try {
     const authHeader = getBackendAuthorizationHeader(request, user);
-    const status = await getGmailOAuthStatusAsync(authHeader);
+    let status = await getGmailOAuthStatusAsync(authHeader);
+
+    // If backend only holds a raw environment refresh_token (no cached access_token/expiry yet),
+    // verify it once against Google OAuth2 so revoked env tokens immediately surface in Admin Dashboard.
+    if (
+      status &&
+      status.isConfigured &&
+      status.hasRefreshToken &&
+      status.storageBackend === "environment" &&
+      !status.expiresAt &&
+      !status.needsReauthorization
+    ) {
+      const backendUrl = getBackendApiUrl();
+      try {
+        const refRes = await fetchBackendWithRetry(`${backendUrl}/email/oauth/refresh`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(authHeader ? { Authorization: authHeader } : {})
+          },
+          body: JSON.stringify({}),
+          timeoutMs: 10000
+        });
+        if (refRes.ok) {
+          const refJson = await refRes.json().catch(() => null);
+          if (refJson?.status) status = refJson.status;
+        } else {
+          status = await getGmailOAuthStatusAsync(authHeader);
+        }
+      } catch {
+        // Keep best-effort status if backend refresh check times out
+      }
+    }
+
     return NextResponse.json(status);
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Failed to query OAuth status" }, { status: 500 });

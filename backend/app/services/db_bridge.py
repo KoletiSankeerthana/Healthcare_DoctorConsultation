@@ -1319,6 +1319,12 @@ if __name__ == "__main__":
             payload_str = sys.stdin.read()
             payload = json.loads(payload_str)
             res = book_appointment_atomic(payload)
+            if res.get("success") and res.get("appointment"):
+                try:
+                    from backend.app.services.email_service import dispatch_appointment_confirmed_emails
+                    res["email_dispatch"] = dispatch_appointment_confirmed_emails(res["appointment"])
+                except Exception as email_err:
+                    res["email_dispatch_warning"] = str(email_err)
             print(json.dumps(res))
         elif action == "get_slots":
             doctor_id = sys.argv[2]

@@ -214,9 +214,9 @@ def get_gmail_oauth_status() -> Dict[str, Any]:
     token_expired = bool(expires_ms and expires_ms <= now_ms)
     smtp_configured = _get_smtp_config() is not None
 
-    # Detect persistent refresh failure across restarts when stored access_token is already expired
+    # Detect persistent refresh failure across restarts when no valid access_token is available
     persisted_error: Optional[str] = _LAST_OAUTH_ERROR
-    if not persisted_error and creds and token_expired:
+    if not persisted_error and creds and (token_expired or not creds.get("access_token")):
         db = SessionLocal()
         try:
             tok_row = db.query(OAuthToken).filter_by(id="gmail").first()
@@ -233,7 +233,7 @@ def get_gmail_oauth_status() -> Dict[str, Any]:
                     err_txt = latest_log.error_message or ""
                     if any(
                         marker in err_txt.lower()
-                        for marker in ("expired or revoked", "invalid_grant", "oauth", "unavailable")
+                        for marker in ("expired or revoked", "invalid_grant", "bad request", "oauth", "unavailable")
                     ):
                         persisted_error = err_txt
         except Exception:
@@ -400,9 +400,12 @@ def refresh_gmail_oauth_token(force: bool = True) -> Dict[str, Any]:
             )
             tok_json = resp.json() if resp.content else {}
             if resp.status_code != 200 or tok_json.get("error"):
-                last_err_detail = str(
-                    tok_json.get("error_description") or tok_json.get("error") or f"HTTP {resp.status_code}"
-                )
+                err_code = str(tok_json.get("error") or "").strip()
+                err_desc = str(tok_json.get("error_description") or "").strip()
+                if err_code and err_desc and err_code.lower() not in err_desc.lower():
+                    last_err_detail = f"{err_code}: {err_desc}"
+                else:
+                    last_err_detail = err_desc or err_code or f"HTTP {resp.status_code}"
                 logger.warning(f"[Email] OAuth token refresh rejected by Google: {last_err_detail}")
                 continue
 
@@ -826,6 +829,14 @@ def send_notification_email(
                     "status": "sent",
                     "message_id": msg_id,
                 }
+            if resp.status_code == 401 and attempt == 1:
+                # Cached/env access_token was rejected; force-refresh via OAuth2 before retrying
+                ref_res = refresh_gmail_oauth_token(force=True)
+                if ref_res.get("success"):
+                    refreshed_creds = _load_gmail_oauth_credentials()
+                    if refreshed_creds and refreshed_creds.get("access_token"):
+                        token_info["access_token"] = refreshed_creds["access_token"]
+                        continue
             last_error = f"Gmail API {resp.status_code}: {resp.text[:300]}"
         except Exception as exc:
             last_error = str(exc)

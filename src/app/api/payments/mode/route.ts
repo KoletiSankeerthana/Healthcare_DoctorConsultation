@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getPaymentMode } from "@/lib/paymentConfig";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
 import { getCashfreeServerConfig } from "@/lib/cashfreeServer";
 
 export const dynamic = "force-dynamic";
@@ -9,32 +9,53 @@ export async function GET() {
   const localMode = getPaymentMode();
   const localCfg = getCashfreeServerConfig();
   const backendUrl = getBackendApiUrl();
+  const hasExplicitLocalConfig = Boolean(
+    localCfg.appIdConfigured ||
+      localCfg.secretConfigured ||
+      process.env.CASHFREE_ENV ||
+      process.env.CASHFREE_MODE
+  );
 
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3500);
-    const res = await fetch(`${backendUrl}/payments/mode`, {
+    const res = await fetchBackendWithRetry(`${backendUrl}/payments/mode`, {
       cache: "no-store",
-      signal: controller.signal
+      timeoutMs: 12000
     });
-    clearTimeout(timeoutId);
     if (res.ok) {
       const data = await res.json();
       const backendEnv = String(data?.cashfree_env || "").toLowerCase();
+      // Only flag environment_mismatch when Next.js itself explicitly configures conflicting Cashfree env/keys.
+      // Deployed Vercel delegates Cashfree operations to Render and typically holds no gateway secrets locally.
+      const envMismatch = Boolean(
+        hasExplicitLocalConfig &&
+          localCfg.environment !== "UNCONFIGURED" &&
+          localCfg.environment !== "INVALID" &&
+          backendEnv &&
+          backendEnv !== "unconfigured" &&
+          localCfg.environment.toLowerCase() !== backendEnv
+      );
       return NextResponse.json({
         payment_mode: data?.payment_mode || localMode,
         is_mock: Boolean(data?.is_mock),
         cashfree_env: backendEnv || "unconfigured",
         configured: Boolean(data?.configured),
-        environment_mismatch:
-          localCfg.environment !== "UNCONFIGURED" &&
-          backendEnv !== "unconfigured" &&
-          localCfg.environment.toLowerCase() !== backendEnv,
+        environment_mismatch: envMismatch,
         ...(data?.error ? { error: data.error } : {})
       });
     }
   } catch {
-    // Backend unavailable; report local server config without silent sandbox downgrade
+    // Backend unavailable; avoid false production/mismatch error when Vercel delegates to Render
+  }
+
+  if (isRemoteBackendUrl(backendUrl) && !hasExplicitLocalConfig) {
+    return NextResponse.json({
+      payment_mode: localMode,
+      is_mock: localMode === "mock",
+      cashfree_env: "unconfigured",
+      configured: false,
+      environment_mismatch: false,
+      backend_waking: true
+    });
   }
 
   const fallbackEnv =

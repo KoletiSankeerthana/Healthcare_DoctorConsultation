@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getPaymentMode } from "@/lib/paymentConfig";
-import { getBackendApiUrl } from "@/lib/backendUrl";
+import { fetchBackendWithRetry, getBackendApiUrl, isRemoteBackendUrl } from "@/lib/backendUrl";
 import { getCashfreeServerConfig } from "@/lib/cashfreeServer";
 import { getBackendAuthorizationHeader, requireAuth } from "@/lib/server-auth";
 
@@ -12,20 +12,24 @@ export async function GET(request: NextRequest) {
 
   const mode = getPaymentMode();
   const vercelCfg = getCashfreeServerConfig();
+  const hasExplicitLocalConfig = Boolean(
+    vercelCfg.appIdConfigured ||
+      vercelCfg.secretConfigured ||
+      process.env.CASHFREE_ENV ||
+      process.env.CASHFREE_MODE
+  );
 
   let backendDiag: any = null;
   const backendUrl = getBackendApiUrl();
   const authHeader = getBackendAuthorizationHeader(request, user);
+  const delegatedToRemoteBackend = isRemoteBackendUrl(backendUrl) && !hasExplicitLocalConfig;
 
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(`${backendUrl}/payments/diagnostics`, {
+    const res = await fetchBackendWithRetry(`${backendUrl}/payments/diagnostics`, {
       cache: "no-store",
       headers: authHeader ? { Authorization: authHeader } : {},
-      signal: controller.signal
+      timeoutMs: 10000
     });
-    clearTimeout(timeoutId);
     if (res.ok) {
       backendDiag = await res.json();
     } else {
@@ -37,23 +41,27 @@ export async function GET(request: NextRequest) {
 
   const effectiveEnv = backendDiag?.cashfree_env || vercelCfg.environment;
   const backendEnv = String(backendDiag?.cashfree_env || "").toUpperCase();
-  const environmentsMatch = Boolean(
-    backendEnv &&
-      vercelCfg.environment === backendEnv &&
-      vercelCfg.environment !== "UNCONFIGURED" &&
-      vercelCfg.environment !== "INVALID"
-  );
+  const environmentsMatch = delegatedToRemoteBackend
+    ? Boolean(backendEnv && backendDiag?.config_valid)
+    : Boolean(
+        backendEnv &&
+          vercelCfg.environment === backendEnv &&
+          vercelCfg.environment !== "UNCONFIGURED" &&
+          vercelCfg.environment !== "INVALID"
+      );
 
   const issues: string[] = [];
   if (backendDiag?.error) issues.push(`backend_diagnostics: ${backendDiag.error}`);
   if (backendDiag?.config_error) issues.push(`backend_config: ${backendDiag.config_error}`);
-  if (vercelCfg.error) issues.push(`frontend_server_config: ${vercelCfg.error}`);
-  if (backendEnv && vercelCfg.environment !== backendEnv) {
-    issues.push(`environment_mismatch: backend=${backendEnv} vs frontend=${vercelCfg.environment}`);
+  if (!delegatedToRemoteBackend) {
+    if (vercelCfg.error) issues.push(`frontend_server_config: ${vercelCfg.error}`);
+    if (backendEnv && vercelCfg.environment !== backendEnv) {
+      issues.push(`environment_mismatch: backend=${backendEnv} vs frontend=${vercelCfg.environment}`);
+    }
   }
 
   return NextResponse.json({
-    status: issues.length === 0 && backendDiag?.config_valid && vercelCfg.valid ? "healthy" : "attention_required",
+    status: issues.length === 0 && backendDiag?.config_valid && (delegatedToRemoteBackend || vercelCfg.valid) ? "healthy" : "attention_required",
     payment_provider: "cashfree",
     payment_mode: mode,
     effective_cashfree_env: effectiveEnv,
@@ -63,8 +71,9 @@ export async function GET(request: NextRequest) {
         : "unconfigured",
     parity: {
       environments_match: environmentsMatch,
+      delegated_to_backend: delegatedToRemoteBackend,
       backend_ready: Boolean(backendDiag?.config_valid),
-      vercel_server_ready: vercelCfg.valid,
+      vercel_server_ready: delegatedToRemoteBackend ? Boolean(backendDiag?.config_valid) : vercelCfg.valid,
       webhook_configured: Boolean(backendDiag?.webhook_configured),
       issues
     },

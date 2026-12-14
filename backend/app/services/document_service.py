@@ -477,7 +477,13 @@ def get_document_analysis_data(document_id: str, language: str = "en", patient_i
         doc = q.first()
         if not doc:
             return None
-        res = get_document_analysis(document_id=document_id, language=language, db=db)
+        res = get_document_analysis(
+            document_id=document_id,
+            language=language,
+            appointment_id=None,
+            current_user={"role": "patient", "patient_id": doc.patient_id, "id": doc.patient_id},
+            db=db,
+        )
         if hasattr(res, "model_dump"):
             return res.model_dump(mode="json")
         # Already ORM DocumentAnalysis

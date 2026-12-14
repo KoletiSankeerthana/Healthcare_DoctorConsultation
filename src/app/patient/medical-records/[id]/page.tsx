@@ -53,6 +53,7 @@ import {
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { getClientAuthHeaders } from "@/lib/utils";
+import { getReportUiStrings } from "@/lib/medicalReportI18n";
 
 interface LabResult {
   id: string;
@@ -369,11 +370,13 @@ export default function DocumentDetailPage() {
 
   // AI Language & Analysis
   const [analysisLang, setAnalysisLang] = useState<string>("en");
+  const [showOriginalRawInTextTab, setShowOriginalRawInTextTab] = useState(false);
   const [analysisData, setAnalysisData] = useState<any>(null);
   const [loadingAnalysis, setLoadingAnalysis] = useState(false);
   const [isReanalyzing, setIsReanalyzing] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [showDetailedNarrative, setShowDetailedNarrative] = useState(true);
+  const uiStrings = getReportUiStrings(analysisLang);
 
   // Conversational Q&A State & ChatGPT-Style Saved Chat History
   const [qaInput, setQaInput] = useState("");
@@ -610,7 +613,15 @@ export default function DocumentDetailPage() {
   };
 
   const handleCopyFullText = () => {
-    const textToCopy = document?.raw_text || pages.map((p) => p.text_content).join("\n\n");
+    const rawFallback =
+      document?.raw_text ||
+      pages.map((p) => p.text_content).join("\n\n");
+    const textToCopy =
+      analysisLang !== "en" &&
+      !showOriginalRawInTextTab &&
+      analysisData?.translated_raw_text
+        ? analysisData.translated_raw_text
+        : rawFallback;
     if (textToCopy) {
       navigator.clipboard.writeText(textToCopy);
       setCopiedText(true);
@@ -2192,7 +2203,39 @@ export default function DocumentDetailPage() {
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1 bg-[#F5F9FC] border border-[#DCE6EF] rounded-lg px-2 py-1">
+                      <Languages className="w-3.5 h-3.5 text-[#258FE5]" />
+                      {(["en", "hi", "te", "ta"] as const).map((lang) => (
+                        <button
+                          key={lang}
+                          type="button"
+                          onClick={() => {
+                            setShowOriginalRawInTextTab(false);
+                            handleLanguageChange(lang);
+                          }}
+                          className={`px-2 py-0.5 rounded text-[11px] font-semibold uppercase transition-colors ${
+                            analysisLang === lang
+                              ? "bg-[#258FE5] text-white"
+                              : "text-[#64748B] hover:text-[#163B63]"
+                          }`}
+                        >
+                          {lang}
+                        </button>
+                      ))}
+                    </div>
+                    {analysisLang !== "en" && analysisData?.translated_raw_text && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setShowOriginalRawInTextTab(!showOriginalRawInTextTab)}
+                        className="text-xs"
+                      >
+                        {showOriginalRawInTextTab
+                          ? uiStrings.sec8.viewTranslatedRaw
+                          : uiStrings.sec8.viewOriginalRaw}
+                      </Button>
+                    )}
                     <Button
                       variant="outline"
                       size="sm"
@@ -2234,9 +2277,22 @@ export default function DocumentDetailPage() {
                   )}
                 </div>
 
+                {analysisLang !== "en" && !showOriginalRawInTextTab && (
+                  <div className="px-4 py-2.5 rounded-xl bg-[#EAF5FC] border border-[#BAE0FC] text-xs text-[#163B63] flex items-center justify-between gap-2">
+                    <span>
+                      {loadingAnalysis
+                        ? uiStrings.loadingLabel
+                        : uiStrings.sec8.translatedNotice}
+                    </span>
+                  </div>
+                )}
+
                 {/* Full Extracted Text Area */}
                 <div className="bg-[#FFFFFF] p-5 rounded-2xl border border-[#DCE6EF] font-mono text-xs text-[#0F172A] leading-relaxed max-h-[500px] overflow-y-auto whitespace-pre-wrap select-text">
-                  {document.raw_text ||
+                  {(analysisLang !== "en" &&
+                    !showOriginalRawInTextTab &&
+                    analysisData?.translated_raw_text) ||
+                    document.raw_text ||
                     pages.map((p) => `--- PAGE ${p.page_number} ---\n${p.text_content}`).join("\n\n") ||
                     "No extracted text available."}
                 </div>
@@ -2273,7 +2329,7 @@ export default function DocumentDetailPage() {
                       <option value="kn">Kannada (ಕನ್ನಡ)</option>
                       <option value="ml">Malayalam (മലയാളം)</option>
                     </select>
-                    <Link href={`/patient/medical-records/${document.id}/analysis`}>
+                    <Link href={`/patient/medical-records/${document.id}/analysis?lang=${analysisLang}`}>
                       <Button variant="primary" size="sm" className="text-xs bg-[#258FE5] hover:bg-[#1D78C4]">
                         Open Full 8-Section Report
                       </Button>
@@ -2284,7 +2340,7 @@ export default function DocumentDetailPage() {
                 {loadingAnalysis ? (
                   <div className="bg-white rounded-3xl border border-[#DCE6EF] p-12 text-center">
                     <div className="w-8 h-8 border-2 border-[#258FE5] border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-                    <p className="text-xs text-[#64748B]">Loading evidence-grounded AI interpretation...</p>
+                    <p className="text-xs text-[#64748B]">{uiStrings.loadingLabel}</p>
                   </div>
                 ) : analysisError ? (
                   <div className="bg-white rounded-3xl border border-amber-200 p-8 text-center space-y-3 text-xs">
@@ -2299,10 +2355,12 @@ export default function DocumentDetailPage() {
                     {/* AI Summary */}
                     <div className="bg-white rounded-3xl border border-[#DCE6EF] shadow-subtle p-6 space-y-3">
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-[#258FE5] bg-[#EAF5FC] px-2.5 py-0.5 rounded-full border border-[#20B8AD]/30">
-                        AI Summary of Your Medical Report
+                        {uiStrings.sec4.executiveSummary}
                       </span>
-                      <h4 className="text-lg font-serif text-[#163B63]">Report Overview &amp; Key Takeaways</h4>
-                      <p className="text-xs leading-relaxed text-[#0F172A] bg-[#F5F9FC] p-4 rounded-2xl border border-[#DCE6EF]">
+                      <h4 className="text-lg font-serif text-[#163B63]">
+                        {uiStrings.sec4.executiveSummary}
+                      </h4>
+                      <p className="text-xs leading-relaxed text-[#0F172A] bg-[#F5F9FC] p-4 rounded-2xl border border-[#DCE6EF] whitespace-pre-line">
                         {analysisData.simple_summary}
                       </p>
                     </div>
@@ -2312,7 +2370,7 @@ export default function DocumentDetailPage() {
                       <div className="bg-white rounded-3xl border border-[#DCE6EF] shadow-subtle p-6 space-y-3">
                         <div className="flex items-center justify-between">
                           <span className="text-[10px] font-semibold uppercase tracking-wider text-[#163B63] bg-[#F5F9FC] px-2.5 py-0.5 rounded-full border border-[#DCE6EF]">
-                            Detailed Text-Based Explanation (Facts vs AI Interpretation)
+                            {uiStrings.sec4.detailedNarrativeToggle}
                           </span>
                           <button
                             onClick={() => setShowDetailedNarrative(!showDetailedNarrative)}
@@ -2332,7 +2390,7 @@ export default function DocumentDetailPage() {
                     {/* Detailed Findings & Observations */}
                     <div className="bg-white rounded-3xl border border-[#DCE6EF] shadow-subtle p-6 space-y-4">
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-[#258FE5] bg-[#EAF5FC] px-2.5 py-0.5 rounded-full border border-[#20B8AD]/30">
-                        Detailed Findings and Observations
+                        {uiStrings.sec4.keyObservations}
                       </span>
                       <div className="space-y-2">
                         {analysisData.important_findings?.map((finding: string, idx: number) => (
@@ -2351,7 +2409,7 @@ export default function DocumentDetailPage() {
                     {analysisData.suggested_next_steps?.length > 0 && (
                       <div className="bg-white rounded-3xl border border-[#DCE6EF] shadow-subtle p-6 space-y-3">
                         <span className="text-[10px] font-semibold uppercase tracking-wider text-[#163B63] bg-[#EAF5FC] px-2.5 py-0.5 rounded-full border border-[#DCE6EF]">
-                          AI Suggestions and Next Steps (Informational Only)
+                          {uiStrings.sec6.nextSteps}
                         </span>
                         <div className="space-y-2 text-xs">
                           {analysisData.suggested_next_steps.map((step: string, idx: number) => (

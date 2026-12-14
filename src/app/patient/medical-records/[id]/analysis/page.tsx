@@ -30,6 +30,10 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { getClientAuthHeaders } from "@/lib/utils";
+import {
+  formatLocalizedStatusBadge,
+  getReportUiStrings,
+} from "@/lib/medicalReportI18n";
 
 interface ParameterExplanation {
   parameter: string;
@@ -77,6 +81,7 @@ interface DocumentAnalysis {
   suggested_next_steps: string[];
   emergency_warning?: string | null;
   disclaimer: string;
+  translated_raw_text?: string | null;
   model_used: string;
   sections?: AnalysisSectionData[];
   created_at: string;
@@ -103,50 +108,6 @@ interface DocumentDetailMeta {
 
 const NOT_AVAILABLE = "Not available in the uploaded report.";
 
-function formatStatusBadge(status?: string, flag?: string) {
-  const s = (status || flag || "").toLowerCase();
-  if (s === "critical" || s === "critical_high" || s === "critical_low") {
-    return {
-      label: "Critical — Review Urgently",
-      cls: "bg-rose-50 text-rose-700 border-rose-200",
-    };
-  }
-  if (s === "high" || s === "above_range") {
-    return {
-      label: "Above Reference",
-      cls: "bg-amber-50 text-amber-800 border-amber-200",
-    };
-  }
-  if (s === "low" || s === "below_range") {
-    return {
-      label: "Below Reference",
-      cls: "bg-amber-50 text-amber-800 border-amber-200",
-    };
-  }
-  if (s === "abnormal" || s === "borderline") {
-    return {
-      label: "Outside Reference",
-      cls: "bg-amber-50 text-amber-800 border-amber-200",
-    };
-  }
-  if (s.includes("verification") || s === "ambiguous" || s === "needs_review") {
-    return {
-      label: "Requires verification",
-      cls: "bg-orange-50 text-orange-800 border-orange-200",
-    };
-  }
-  if (s === "normal") {
-    return {
-      label: "Within Reference",
-      cls: "bg-emerald-50 text-emerald-700 border-emerald-200",
-    };
-  }
-  return {
-    label: "Range Not Specified",
-    cls: "bg-slate-50 text-slate-600 border-slate-200",
-  };
-}
-
 function renderTaggedText(text?: string) {
   if (!text) return null;
   const blocks = text.split(/\n{2,}/).filter((b) => b.trim().length > 0);
@@ -162,12 +123,18 @@ function renderTaggedText(text?: string) {
           const rawTag = tagMatch[1];
           const tagLower = rawTag.toLowerCase();
           body = trimmed.slice(tagMatch[0].length);
-          if (tagLower.startsWith("extracted fact") || tagLower.startsWith("extracted text")) {
+          if (
+            tagLower.startsWith("extracted fact") ||
+            tagLower.startsWith("extracted text") ||
+            tagLower.includes("निकाला गया") ||
+            tagLower.includes("సేకరించిన") ||
+            tagLower.includes("பிரித்தெடுக்கப்பட்ட")
+          ) {
             badge = {
               label: rawTag,
               cls: "bg-[#E8F3FC] text-[#163B63] border-[#BAE0FC]",
             };
-          } else if (tagLower.startsWith("ai explanation")) {
+          } else if (tagLower.includes("ai")) {
             badge = {
               label: rawTag,
               cls: "bg-[#F0FDF9] text-[#0F766E] border-[#99F6E4]",
@@ -183,7 +150,7 @@ function renderTaggedText(text?: string) {
         return (
           <div
             key={idx}
-            className="p-4 rounded-xl bg-white border border-slate-100 shadow-xs space-y-2"
+            className="p-4 rounded-xl bg-white border border-slate-100 shadow-sm space-y-2"
           >
             {badge && (
               <span
@@ -208,13 +175,21 @@ export default function DocumentAnalysisPage() {
 
   const [analysis, setAnalysis] = useState<DocumentAnalysis | null>(null);
   const [docMeta, setDocMeta] = useState<DocumentDetailMeta | null>(null);
-  const [selectedLanguage, setSelectedLanguage] = useState<string>("en");
+  const [selectedLanguage, setSelectedLanguage] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      const q = new URLSearchParams(window.location.search).get("lang")?.toLowerCase();
+      if (q && ["en", "hi", "te", "ta", "kn", "ml"].includes(q)) return q;
+    }
+    return "en";
+  });
   const [loading, setLoading] = useState(true);
   const [rerunning, setRerunning] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showDetailedNarrative, setShowDetailedNarrative] = useState(true);
   const [showRawText, setShowRawText] = useState(false);
+  const [showOriginalEnglishRaw, setShowOriginalEnglishRaw] = useState(false);
   const [expandedParam, setExpandedParam] = useState<string | null>(null);
+  const ui = getReportUiStrings(selectedLanguage);
 
   const loadAnalysisData = useCallback(
     async (lang: string = "en") => {
@@ -308,12 +283,19 @@ export default function DocumentAnalysisPage() {
     window.print();
   };
 
+  useEffect(() => {
+    if (selectedLanguage !== "en") {
+      setShowRawText(true);
+      setShowOriginalEnglishRaw(false);
+    }
+  }, [selectedLanguage]);
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#F5F9FC] py-24 text-center px-4">
         <div className="w-10 h-10 border-2 border-[#258FE5] border-t-transparent rounded-full animate-spin mx-auto mb-4" />
         <h3 className="text-base font-serif text-[#163B63]">
-          Loading Evidence-Grounded Medical Report Analysis...
+          {ui.loadingLabel}
         </h3>
         <p className="text-xs text-[#64748B] mt-1">
           Reading verified parameters, patient demographics, and source citations from your uploaded file
@@ -325,7 +307,7 @@ export default function DocumentAnalysisPage() {
   if (!analysis) {
     return (
       <div className="min-h-screen bg-[#F5F9FC] py-16 px-4">
-        <div className="max-w-xl mx-auto bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-5 shadow-xs">
+        <div className="max-w-xl mx-auto bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-5 shadow-sm">
           <div className="w-12 h-12 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
             <AlertTriangle className="w-6 h-6" />
           </div>
@@ -485,6 +467,8 @@ export default function DocumentAnalysisPage() {
   const dischargeData = sec3Structured.discharge_summary;
   const isUnreadable = Boolean(sec1Overview.is_unreadable);
   const rawFullText = docMeta?.raw_text || sec8Traceability.raw_text_preview || "";
+  const translatedRawText =
+    analysis.translated_raw_text || sec8Traceability.translated_raw_text || "";
 
   return (
     <div className="min-h-screen bg-[#F5F9FC] py-8 lg:py-12 text-left print:bg-white print:py-2">
@@ -520,11 +504,12 @@ export default function DocumentAnalysisPage() {
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Language Selector */}
-            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-2 py-1 shadow-2xs">
+            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-2 py-1 shadow-sm">
               <Languages className="w-3.5 h-3.5 text-[#258FE5]" />
               {(["en", "hi", "te", "ta"] as const).map((lang) => (
                 <button
                   key={lang}
+                  type="button"
                   onClick={() => setSelectedLanguage(lang)}
                   className={`px-2 py-0.5 rounded text-[11px] font-semibold uppercase transition-colors ${
                     selectedLanguage === lang
@@ -592,40 +577,40 @@ export default function DocumentAnalysisPage() {
         )}
 
         {/* Section 1: Document Overview */}
-        <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="bg-linear-to-r from-[#163B63] to-[#1D4E85] text-white px-6 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="bg-[#163B63] bg-gradient-to-r from-[#163B63] to-[#1D4E85] text-white px-6 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-sky-200">
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>Section 1 • Document Overview</span>
+                <span>{ui.section1Kicker}</span>
               </div>
-              <h1 className="text-xl sm:text-2xl font-serif font-semibold">
+              <h1 className="text-xl sm:text-2xl font-serif font-semibold text-white">
                 {sec1Overview.title || docMeta?.title || "Medical Report"}
               </h1>
-              <p className="text-xs text-sky-100/90">
-                Facility: {sec1Overview.issuing_facility || NOT_AVAILABLE} • Date:{" "}
-                {sec1Overview.report_date || NOT_AVAILABLE}
+              <p className="text-xs text-sky-100">
+                {ui.facility}: {sec1Overview.issuing_facility || ui.notAvailable} • {ui.date}:{" "}
+                {sec1Overview.report_date || ui.notAvailable}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <span className="px-3 py-1 rounded-full bg-white/15 border border-white/25 text-xs font-medium">
+              <span className="px-3 py-1 rounded-full bg-white/15 border border-white/30 text-xs font-medium text-white">
                 {sec1Overview.sub_classification ||
                   sec1Overview.category ||
                   "Medical Document"}
               </span>
               <span
-                className={`px-3 py-1 rounded-full text-xs font-semibold border ${
+                className={`px-3 py-1 rounded-full text-xs font-semibold border shadow-sm ${
                   sec1Overview.verification_status === "verified"
-                    ? "bg-emerald-500/20 text-emerald-100 border-emerald-300/40"
-                    : "bg-amber-500/20 text-amber-100 border-amber-300/40"
+                    ? "bg-emerald-100 text-emerald-950 border-emerald-400"
+                    : "bg-amber-100 text-amber-950 border-amber-400"
                 }`}
               >
                 {sec1Overview.verification_status === "verified"
-                  ? "Extraction Verified"
+                  ? ui.verifiedBadge
                   : sec1Overview.verification_status === "action_needed"
-                  ? "Unreadable / Action Needed"
-                  : "Requires Verification"}
+                  ? ui.actionNeededBadge
+                  : ui.requiresVerificationBadge}
               </span>
             </div>
           </div>
@@ -633,43 +618,44 @@ export default function DocumentAnalysisPage() {
           <div className="px-6 py-4 bg-[#F8FBFE] border-t border-slate-100 flex items-start gap-2.5 text-xs text-[#475569]">
             <ShieldCheck className="w-4 h-4 text-[#20B8AD] shrink-0 mt-0.5" />
             <p>
-              <strong>Evidence-Grounded Report Policy:</strong> Values below are extracted strictly from your uploaded document. Unprinted reference ranges or missing patient metadata are explicitly labeled{" "}
+              <strong>{ui.policyLabel}</strong> {ui.policyBodyBefore}{" "}
               <code className="px-1 py-0.5 bg-slate-100 rounded text-[11px]">
-                {NOT_AVAILABLE}
+                {ui.notAvailable}
               </code>{" "}
-              and are never guessed.
+              {ui.policyBodyAfter}
             </p>
           </div>
         </section>
 
         {/* Section 2: Extracted Patient & Document Information */}
-        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <User className="w-4 h-4 text-[#258FE5]" />
               <h2 className="text-base font-serif font-semibold text-[#163B63]">
-                2. Extracted Patient Information
+                {sectionMap.get("extracted_patient_info")?.title || "2. Extracted Patient Information"}
               </h2>
             </div>
             <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#E8F3FC] text-[#163B63] border border-[#BAE0FC]">
-              Extracted from Document
+              {ui.extractedBadge}
             </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-sm">
             {[
-              { label: "Patient Name", val: sec2Patient.patient_name },
-              { label: "Age", val: sec2Patient.age },
-              { label: "Sex / Gender", val: sec2Patient.sex },
-              { label: "Patient / Report ID", val: sec2Patient.patient_or_report_id },
-              { label: "Hospital / Lab Name", val: sec2Patient.hospital_or_lab_name },
-              { label: "Doctor Name", val: sec2Patient.doctor_name },
-              { label: "Sample Collection Date", val: sec2Patient.sample_collection_date },
-              { label: "Report Date", val: sec2Patient.report_generation_date },
-              { label: "Specimen Type", val: sec2Patient.specimen_type },
+              { label: ui.sec2Fields.patientName, val: sec2Patient.patient_name },
+              { label: ui.sec2Fields.age, val: sec2Patient.age },
+              { label: ui.sec2Fields.sex, val: sec2Patient.sex },
+              { label: ui.sec2Fields.patientId, val: sec2Patient.patient_or_report_id },
+              { label: ui.sec2Fields.facility, val: sec2Patient.hospital_or_lab_name },
+              { label: ui.sec2Fields.doctorName, val: sec2Patient.doctor_name },
+              { label: ui.sec2Fields.sampleDate, val: sec2Patient.sample_collection_date },
+              { label: ui.sec2Fields.reportDate, val: sec2Patient.report_generation_date },
+              { label: ui.sec2Fields.specimenType, val: sec2Patient.specimen_type },
             ].map((field) => {
-              const display = field.val || NOT_AVAILABLE;
-              const isMissing = display === NOT_AVAILABLE;
+              const display = field.val || ui.notAvailable;
+              const isMissing =
+                display === NOT_AVAILABLE || display === ui.notAvailable;
               return (
                 <div
                   key={field.label}
@@ -680,10 +666,10 @@ export default function DocumentAnalysisPage() {
                   </div>
                   <div
                     className={`mt-0.5 text-sm font-medium ${
-                      isMissing ? "text-slate-400 italic" : "text-[#163B63]"
+                      isMissing ? "text-slate-500 italic" : "text-[#163B63]"
                     }`}
                   >
-                    {display}
+                    {isMissing ? ui.notAvailable : display}
                   </div>
                 </div>
               );
@@ -691,10 +677,11 @@ export default function DocumentAnalysisPage() {
           </div>
 
           {sec2Patient.clinical_history &&
-            sec2Patient.clinical_history !== NOT_AVAILABLE && (
+            sec2Patient.clinical_history !== NOT_AVAILABLE &&
+            sec2Patient.clinical_history !== ui.notAvailable && (
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs text-[#334155]">
                 <span className="font-semibold text-[#163B63]">
-                  Clinical History / Indication:{" "}
+                  {ui.sec2Fields.clinicalHistory}{" "}
                 </span>
                 {sec2Patient.clinical_history}
               </div>
@@ -702,16 +689,16 @@ export default function DocumentAnalysisPage() {
         </section>
 
         {/* Section 3: Structured Medical Parameters */}
-        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-[#258FE5]" />
               <h2 className="text-base font-serif font-semibold text-[#163B63]">
-                3. Structured Medical Parameters
+                {sectionMap.get("structured_parameters")?.title || "3. Structured Medical Parameters"}
               </h2>
             </div>
             <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#E8F3FC] text-[#163B63] border border-[#BAE0FC]">
-              Extracted from Document
+              {ui.extractedBadge}
             </span>
           </div>
 
@@ -721,16 +708,27 @@ export default function DocumentAnalysisPage() {
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="bg-[#F5F9FC] border-b border-slate-200 text-[11px] font-bold uppercase tracking-wider text-[#475569]">
-                    <th className="py-3 px-4">Parameter</th>
-                    <th className="py-3 px-4">Observed Value</th>
-                    <th className="py-3 px-4">Unit</th>
-                    <th className="py-3 px-4">Reference Range</th>
-                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4">{ui.sec3Table.parameter}</th>
+                    <th className="py-3 px-4">{ui.sec3Table.observedValue}</th>
+                    <th className="py-3 px-4">{ui.sec3Table.unit}</th>
+                    <th className="py-3 px-4">{ui.sec3Table.referenceRange}</th>
+                    <th className="py-3 px-4">{ui.sec3Table.status}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {parametersList.map((row, idx) => {
-                    const badge = formatStatusBadge(row.status, row.flag);
+                    const badge = formatLocalizedStatusBadge(
+                      row.status,
+                      row.flag,
+                      selectedLanguage
+                    );
+                    const hasUnit =
+                      row.unit &&
+                      row.unit !== "Not stated" &&
+                      row.unit !== ui.sec3Table.notAvailableShort;
+                    const hasRange =
+                      row.reference_range &&
+                      row.reference_range !== "Not stated in report";
                     return (
                       <tr key={row.id || idx} className="hover:bg-slate-50/70 align-top">
                         <td className="py-3 px-4">
@@ -745,19 +743,23 @@ export default function DocumentAnalysisPage() {
                           )}
                         </td>
                         <td className="py-3 px-4 font-semibold text-[#0F172A]">
-                          {row.observed_value || NOT_AVAILABLE}
+                          {row.observed_value || ui.notAvailable}
                         </td>
                         <td className="py-3 px-4 text-[#475569]">
-                          {row.unit || (
+                          {hasUnit ? (
+                            row.unit
+                          ) : (
                             <span className="text-slate-400 italic text-xs">
-                              Not available
+                              {ui.sec3Table.notAvailableShort}
                             </span>
                           )}
                         </td>
                         <td className="py-3 px-4 text-[#475569]">
-                          {row.reference_range || (
+                          {hasRange ? (
+                            row.reference_range
+                          ) : (
                             <span className="text-slate-400 italic text-xs">
-                              Not available in uploaded report
+                              {ui.sec3Table.noRangePrinted}
                             </span>
                           )}
                         </td>
@@ -972,24 +974,24 @@ export default function DocumentAnalysisPage() {
         </section>
 
         {/* Section 4: AI Summary & Detailed Text-Based Explanation */}
-        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <BookOpen className="w-4 h-4 text-[#20B8AD]" />
               <h2 className="text-base font-serif font-semibold text-[#163B63]">
-                4. AI Summary & Detailed Explanation
+                {sectionMap.get("ai_summary")?.title || "4. AI Summary & Detailed Explanation"}
               </h2>
             </div>
             <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#F0FDF9] text-[#0F766E] border border-[#99F6E4]">
-              AI Educational Explanation
+              {ui.aiEduBadge}
             </span>
           </div>
 
           <div className="p-4 rounded-xl bg-[#F5F9FC] border border-[#DCEBF9] space-y-2">
             <div className="text-xs font-bold uppercase tracking-wider text-[#163B63]">
-              Executive Summary
+              {ui.sec4.executiveSummary}
             </div>
-            <p className="text-sm text-[#1E293B] leading-relaxed">
+            <p className="text-sm text-[#1E293B] leading-relaxed whitespace-pre-line">
               {sec4Summary.ai_summary || analysis.simple_summary}
             </p>
           </div>
@@ -997,7 +999,7 @@ export default function DocumentAnalysisPage() {
           {(sec4Summary.important_findings || []).length > 0 && (
             <div className="space-y-2">
               <div className="text-xs font-bold uppercase tracking-wider text-[#475569]">
-                Key Observations from Extracted Values
+                {ui.sec4.keyObservations}
               </div>
               <ul className="space-y-1.5">
                 {(sec4Summary.important_findings || []).map(
@@ -1026,7 +1028,7 @@ export default function DocumentAnalysisPage() {
               >
                 <span className="text-sm font-semibold text-[#163B63] flex items-center gap-2">
                   <FileText className="w-4 h-4 text-[#258FE5]" />
-                  Detailed Text-Based Explanation (Section-by-Section Narrative)
+                  {ui.sec4.detailedNarrativeToggle}
                 </span>
                 {showDetailedNarrative ? (
                   <ChevronUp className="w-4 h-4 text-[#64748B]" />
@@ -1049,7 +1051,7 @@ export default function DocumentAnalysisPage() {
             analysis.what_patient_should_understand) && (
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-100 space-y-1">
               <div className="text-xs font-bold uppercase tracking-wider text-[#475569]">
-                What This Report Means for You
+                {ui.sec4.whatMeansForYou}
               </div>
               <p className="text-sm text-[#334155] leading-relaxed">
                 {sec4Summary.patient_understanding ||
@@ -1062,7 +1064,7 @@ export default function DocumentAnalysisPage() {
             0 && (
             <div className="space-y-2">
               <div className="text-xs font-bold uppercase tracking-wider text-[#475569]">
-                Medical Terminology Explained
+                {ui.sec4.terminologyTitle}
               </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {(sec4Summary.terminology || analysis.medical_terminology).map(
@@ -1086,16 +1088,16 @@ export default function DocumentAnalysisPage() {
         </section>
 
         {/* Section 5: Detailed Findings and Observations */}
-        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <HeartPulse className="w-4 h-4 text-[#258FE5]" />
               <h2 className="text-base font-serif font-semibold text-[#163B63]">
-                5. Detailed Findings and Observations
+                {sectionMap.get("detailed_findings")?.title || "5. Detailed Findings and Observations"}
               </h2>
             </div>
             <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-[#F0FDF9] text-[#0F766E] border border-[#99F6E4]">
-              Parameter-by-Parameter Context
+              {ui.paramContextBadge}
             </span>
           </div>
 
@@ -1103,7 +1105,11 @@ export default function DocumentAnalysisPage() {
             <div className="space-y-3">
               {(sec5Findings.parameter_explanations || []).map(
                 (p: ParameterExplanation, idx: number) => {
-                  const badge = formatStatusBadge(p.status);
+                  const badge = formatLocalizedStatusBadge(
+                    p.status,
+                    undefined,
+                    selectedLanguage
+                  );
                   const isOpen =
                     expandedParam === p.parameter ||
                     (expandedParam === null && idx < 4);
@@ -1150,19 +1156,19 @@ export default function DocumentAnalysisPage() {
                         <div className="p-4 space-y-2.5 text-xs text-[#334155] bg-white border-t border-slate-100">
                           <p>
                             <strong className="text-[#163B63]">
-                              What it measures:{" "}
+                              {ui.sec5.whatItMeasures}{" "}
                             </strong>
                             {p.what_it_measures}
                           </p>
                           <p>
                             <strong className="text-[#163B63]">
-                              Educational context:{" "}
+                              {ui.sec5.clinicalContext}{" "}
                             </strong>
                             {p.clinical_context}
                           </p>
                           <p className="text-[#64748B]">
                             <strong className="text-[#475569]">
-                              Important limitation:{" "}
+                              {ui.sec5.limitation}{" "}
                             </strong>
                             {p.what_it_cannot_establish}
                           </p>
@@ -1175,14 +1181,14 @@ export default function DocumentAnalysisPage() {
             </div>
           ) : (
             <p className="text-sm text-[#64748B]">
-              No quantitative laboratory parameters were extracted for per-parameter breakdown.
+              {ui.sec5.noQuantitativeParams}
             </p>
           )}
 
           {(sec5Findings.report_observations || []).length > 0 && (
             <div className="space-y-2 pt-2">
               <div className="text-xs font-bold uppercase tracking-wider text-[#475569]">
-                Document-Level Observations
+                {ui.sec5.docObservations}
               </div>
               <div className="space-y-2">
                 {(sec5Findings.report_observations || []).map(
@@ -1207,22 +1213,22 @@ export default function DocumentAnalysisPage() {
         </section>
 
         {/* Section 6: AI Suggestions and Next Steps */}
-        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-5">
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <Stethoscope className="w-4 h-4 text-[#20B8AD]" />
               <h2 className="text-base font-serif font-semibold text-[#163B63]">
-                6. AI Suggestions and Next Steps
+                {sectionMap.get("ai_suggestions")?.title || "6. AI Suggestions and Next Steps"}
               </h2>
             </div>
             <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
-              Informational Guidance Only — Not Prescriptive
+              {ui.infoOnlyBadge}
             </span>
           </div>
 
           {sec6Suggestions.relevant_specialty && (
             <div className="p-3.5 rounded-xl bg-[#F5F9FC] border border-[#DCEBF9] text-xs text-[#163B63]">
-              <strong>Suggested Medical Specialty for Review: </strong>
+              <strong>{ui.sec6.suggestedSpecialty} </strong>
               {sec6Suggestions.relevant_specialty}
             </div>
           )}
@@ -1230,7 +1236,7 @@ export default function DocumentAnalysisPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div className="space-y-2.5">
               <div className="text-xs font-bold uppercase tracking-wider text-[#475569]">
-                Suggested Non-Prescriptive Next Steps
+                {ui.sec6.nextSteps}
               </div>
               <ul className="space-y-2">
                 {(sec6Suggestions.suggested_next_steps || []).map(
@@ -1250,7 +1256,7 @@ export default function DocumentAnalysisPage() {
             <div className="space-y-2.5">
               <div className="text-xs font-bold uppercase tracking-wider text-[#475569] flex items-center gap-1.5">
                 <HelpCircle className="w-3.5 h-3.5 text-[#258FE5]" />
-                <span>Questions to Ask Your Doctor</span>
+                <span>{ui.sec6.questionsForDoctor}</span>
               </div>
               <ul className="space-y-2">
                 {(sec6Suggestions.questions_for_doctor || []).map(
@@ -1270,18 +1276,18 @@ export default function DocumentAnalysisPage() {
         </section>
 
         {/* Section 7: Important Information Requiring Doctor Review */}
-        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-amber-600" />
             <h2 className="text-base font-serif font-semibold text-[#163B63]">
-              7. Important Information Requiring Doctor Review
+              {sectionMap.get("doctor_review")?.title || "7. Important Information Requiring Doctor Review"}
             </h2>
           </div>
 
           {sec7DoctorReview.emergency_warning && (
             <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 space-y-1">
               <div className="font-bold uppercase tracking-wide">
-                Urgent Follow-Up Note
+                {ui.sec7.urgentNote}
               </div>
               <p className="leading-relaxed">
                 {sec7DoctorReview.emergency_warning}
@@ -1310,7 +1316,7 @@ export default function DocumentAnalysisPage() {
             </div>
           ) : (
             <p className="text-xs text-[#475569]">
-              No urgent flags or illegible extraction ambiguities were detected; share the full report with your clinician during follow-up.
+              {ui.sec7.noUrgentFlags}
             </p>
           )}
 
@@ -1322,12 +1328,12 @@ export default function DocumentAnalysisPage() {
         </section>
 
         {/* Section 8: Source Document and Extraction Notes */}
-        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
+        <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <FileSearch className="w-4 h-4 text-[#258FE5]" />
               <h2 className="text-base font-serif font-semibold text-[#163B63]">
-                8. Source Document and Extraction Notes
+                {sectionMap.get("source_traceability")?.title || "8. Source Document and Extraction Notes"}
               </h2>
             </div>
             <span className="text-[11px] text-[#64748B]">
@@ -1337,30 +1343,32 @@ export default function DocumentAnalysisPage() {
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="text-[#64748B]">Pages Processed</div>
+              <div className="text-[#64748B]">{ui.sec8.pagesProcessed}</div>
               <div className="font-semibold text-[#163B63] mt-0.5">
                 {sec8Traceability.processed_pages} / {sec8Traceability.total_pages}
               </div>
             </div>
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="text-[#64748B]">Verification Status</div>
+              <div className="text-[#64748B]">{ui.sec8.verificationStatus}</div>
               <div className="font-semibold text-[#163B63] mt-0.5 capitalize">
-                {String(sec8Traceability.verification_status || "unknown").replace(
-                  "_",
-                  " "
-                )}
+                {sec8Traceability.verification_status === "verified"
+                  ? ui.verifiedBadge
+                  : String(sec8Traceability.verification_status || "unknown").replace(
+                      "_",
+                      " "
+                    )}
               </div>
             </div>
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="text-[#64748B]">Confidence / Accuracy</div>
+              <div className="text-[#64748B]">{ui.sec8.confidenceAccuracy}</div>
               <div className="font-semibold text-[#163B63] mt-0.5">
                 {typeof sec8Traceability.accuracy_score === "number"
                   ? `${Math.round(sec8Traceability.accuracy_score * 100)}%`
-                  : "Not available"}
+                  : ui.sec3Table.notAvailableShort}
               </div>
             </div>
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-100">
-              <div className="text-[#64748B]">Uncertain Fields</div>
+              <div className="text-[#64748B]">{ui.sec8.uncertainFields}</div>
               <div className="font-semibold text-[#163B63] mt-0.5">
                 {sec8Traceability.uncertain_fields_count ?? 0}
               </div>
@@ -1375,24 +1383,57 @@ export default function DocumentAnalysisPage() {
               </div>
             )}
 
-          {rawFullText && (
+          {(rawFullText || translatedRawText) && (
             <div className="border border-slate-200 rounded-xl overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setShowRawText(!showRawText)}
-                className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-semibold text-[#163B63] bg-slate-50 hover:bg-slate-100 transition-colors"
-              >
-                <span>View Raw Extracted Document Text</span>
-                {showRawText ? (
-                  <ChevronUp className="w-4 h-4" />
-                ) : (
-                  <ChevronDown className="w-4 h-4" />
+              <div className="w-full px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-[#163B63] bg-slate-50">
+                <button
+                  type="button"
+                  onClick={() => setShowRawText(!showRawText)}
+                  className="flex items-center gap-2 hover:text-[#258FE5] transition-colors"
+                >
+                  <span>
+                    {selectedLanguage !== "en" && translatedRawText && !showOriginalEnglishRaw
+                      ? ui.sec8.viewTranslatedRaw
+                      : ui.sec8.viewOriginalRaw}
+                  </span>
+                  {showRawText ? (
+                    <ChevronUp className="w-4 h-4" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4" />
+                  )}
+                </button>
+                {selectedLanguage !== "en" && translatedRawText && rawFullText && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowOriginalEnglishRaw(!showOriginalEnglishRaw);
+                      setShowRawText(true);
+                    }}
+                    className="px-2.5 py-1 rounded-md border border-slate-200 bg-white text-[11px] font-medium text-[#258FE5] hover:bg-[#EAF5FC] transition-colors"
+                  >
+                    {showOriginalEnglishRaw
+                      ? ui.sec8.viewTranslatedRaw
+                      : ui.sec8.viewOriginalRaw}
+                  </button>
                 )}
-              </button>
+              </div>
               {showRawText && (
-                <pre className="p-4 text-[11px] leading-relaxed text-[#334155] bg-white overflow-x-auto whitespace-pre-wrap max-h-96 overflow-y-auto border-t border-slate-200 font-mono">
-                  {rawFullText}
-                </pre>
+                <div className="border-t border-slate-200 bg-white">
+                  {selectedLanguage !== "en" &&
+                    translatedRawText &&
+                    !showOriginalEnglishRaw && (
+                      <div className="px-4 py-2 bg-[#EAF5FC] border-b border-[#BAE0FC] text-[11px] text-[#163B63]">
+                        {ui.sec8.translatedNotice}
+                      </div>
+                    )}
+                  <pre className="p-4 text-[11px] leading-relaxed text-[#334155] overflow-x-auto whitespace-pre-wrap max-h-96 overflow-y-auto font-mono">
+                    {selectedLanguage !== "en" &&
+                    translatedRawText &&
+                    !showOriginalEnglishRaw
+                      ? translatedRawText
+                      : rawFullText}
+                  </pre>
+                </div>
               )}
             </div>
           )}
@@ -1401,7 +1442,7 @@ export default function DocumentAnalysisPage() {
         {/* Disclaimer */}
         <footer className="bg-slate-100/80 border border-slate-200 rounded-2xl p-5 text-xs text-[#475569] leading-relaxed space-y-2">
           <div className="font-semibold text-[#163B63]">
-            Medical Disclaimer
+            {ui.disclaimerTitle}
           </div>
           <p>{analysis.disclaimer}</p>
         </footer>

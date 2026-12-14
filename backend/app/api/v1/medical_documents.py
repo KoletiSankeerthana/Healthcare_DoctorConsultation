@@ -1030,7 +1030,13 @@ def get_document_analysis(
             status_code=404,
             detail="AI analysis has not been generated for this medical report yet."
         )
-    if not analysis or language != "en":
+    try:
+        from backend.app.services.multilingual_translator import normalize_language_code
+    except ImportError:
+        from app.services.multilingual_translator import normalize_language_code
+    target_lang = normalize_language_code(language)
+
+    if not analysis or target_lang != "en":
         lab_schemas = [LaboratoryResultSchema.model_validate(r) for r in doc.laboratory_results]
         rx_schemas = [PrescriptionItemSchema.model_validate(p) for p in doc.prescription_items]
         ext = db.query(ExtractedMedicalData).filter(ExtractedMedicalData.document_id == document_id).first()
@@ -1058,7 +1064,7 @@ def get_document_analysis(
             raw_text=raw_text,
             facility=doc.issuing_facility,
             report_date=doc.report_date,
-            language=language,
+            language=target_lang,
             demographics=doc.demographics_json or {
                 "patient_name": doc.patient_name_in_doc,
                 "patient_age_value": doc.patient_age_value,
@@ -1091,7 +1097,8 @@ def get_document_analysis(
             suggested_next_steps=analysis_dict["suggested_next_steps"],
             emergency_warning=analysis_dict["emergency_warning"],
             disclaimer=analysis_dict["disclaimer"],
-            language=language,
+            language=target_lang,
+            translated_raw_text=analysis_dict.get("translated_raw_text"),
             model_used=analysis_dict["model_used"],
             sections=analysis_dict.get("sections", []),
             created_at=analysis.created_at if analysis else datetime.utcnow()
@@ -1372,6 +1379,7 @@ def get_recommended_doctors(
 def trigger_analysis(
     document_id: str,
     background_tasks: BackgroundTasks,
+    language: str = Query("en"),
     current_user: Dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -1381,7 +1389,7 @@ def trigger_analysis(
     _get_authorized_document(db, document_id, current_user, allow_doctor_read=False)
 
     process_document_pipeline(document_id)
-    return get_document_analysis(document_id, "en", current_user=current_user, db=db)
+    return get_document_analysis(document_id, language, current_user=current_user, db=db)
 
 
 @router.post("/{document_id}/corrections", response_model=DocumentCorrectionResponse)

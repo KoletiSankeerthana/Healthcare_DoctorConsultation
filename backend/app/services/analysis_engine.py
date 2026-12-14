@@ -325,7 +325,7 @@ class MedicalAnalysisEngine:
 
         # Optional LLM prose enhancement (only when API key is explicitly configured AND document is readable)
         llm_narrative = None
-        if not is_unreadable and (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
+        if not is_unreadable and (language or "en").strip().lower().startswith("en") and (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")):
             llm_narrative = cls._try_grounded_gemini_explanation(
                 category=sub_category or category,
                 raw_text=clean_raw,
@@ -607,14 +607,9 @@ class MedicalAnalysisEngine:
             }
         ]
 
-        if language in MULTILINGUAL_TRANSLATIONS:
-            lang_dict = MULTILINGUAL_TRANSLATIONS[language]
-            disclaimer = f"{lang_dict['disclaimer']}\n\n{disclaimer}"
-            simple_summary = f"{lang_dict['header']}\n\n{simple_summary}"
-
         model_tag = "Gemini Grounded Medical Intelligence" if llm_narrative else "Healvia Evidence-Grounded Medical Intelligence v3.0"
 
-        return {
+        payload = {
             "document_id": document_id,
             "simple_summary": simple_summary,
             "detailed_explanation": detailed_text_explanation,
@@ -628,8 +623,32 @@ class MedicalAnalysisEngine:
             "emergency_warning": emergency_warning,
             "disclaimer": disclaimer,
             "sections": sections,
-            "model_used": model_tag
+            "language": "en",
+            "model_used": model_tag,
         }
+
+        try:
+            from backend.app.services.multilingual_translator import translate_analysis_payload
+        except ImportError:
+            from app.services.multilingual_translator import translate_analysis_payload
+
+        return translate_analysis_payload(
+            payload,
+            language=language,
+            category=category,
+            sub_category=sub_category,
+            facility=facility,
+            report_date=report_date,
+            title=title,
+            raw_text=clean_raw,
+            lab_results=lab_results,
+            prescriptions=prescriptions,
+            radiology_data=radiology_data,
+            discharge_data=discharge_data,
+            original_notes=original_notes,
+            is_unreadable=is_unreadable,
+            verification=ver,
+        )
 
     # -------------------------------------------------------------------------
     # Narrative & Section Builders (Strictly Grounded in Document Evidence)

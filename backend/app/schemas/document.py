@@ -98,6 +98,7 @@ class DocumentAnalysisSchema(BaseModel):
     emergency_warning: Optional[str] = None
     disclaimer: str
     language: Optional[str] = "en"
+    translated_raw_text: Optional[str] = None
     model_used: str
     sections: List[AnalysisSectionSchema] = []
     created_at: datetime

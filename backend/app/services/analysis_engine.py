@@ -456,7 +456,7 @@ class MedicalAnalysisEngine:
             "sample_collection_date": demo.get("sample_collection_date") or na,
             "report_generation_date": report_date or demo.get("report_date") or na,
             "specimen_type": demo.get("specimen_type") or na,
-            "clinical_history": cls._extract_clinical_history(clean_raw) or na,
+            "clinical_history": demo.get("clinical_history") or cls._extract_clinical_history(clean_raw) or na,
         }
 
         structured_table_rows = [

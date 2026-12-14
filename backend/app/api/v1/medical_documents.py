@@ -808,6 +808,92 @@ def list_documents(
     return _serialize_document_summaries(db, docs)
 
 
+def _enrich_document_demographics_if_missing(db: Session, doc: MedicalDocument, ext: Optional[ExtractedMedicalData]) -> Dict[str, Any]:
+    """
+    Re-runs DemographicExtractor when a document has raw text/tables but missing demographic slots
+    (e.g., reports uploaded before tabular/non-colon extraction support). Never fabricates fields.
+    """
+    existing = dict(doc.demographics_json or {})
+    raw_text = ext.raw_text if ext else ""
+    if not raw_text:
+        return existing
+
+    needs_backfill = any(
+        not existing.get(k)
+        for k in (
+            "patient_name",
+            "patient_age_value",
+            "patient_gender",
+            "patient_uhid",
+            "sample_collection_date",
+            "specimen_type",
+            "referring_doctor",
+            "report_date",
+            "issuing_facility",
+        )
+    )
+    if not needs_backfill:
+        return existing
+
+    pages_payload: List[Dict[str, Any]] = []
+    for p in sorted(doc.pages or [], key=lambda x: x.page_number):
+        p_tables = []
+        for t in (p.tables or []):
+            p_tables.append({
+                "headers": t.headers,
+                "data": t.table_data,
+                "table_data": t.table_data,
+            })
+        pages_payload.append({
+            "page_number": p.page_number,
+            "text_content": p.text_content or "",
+            "tables": p_tables,
+        })
+    if not pages_payload and ext and ext.tables:
+        pages_payload = [{"page_number": 1, "text_content": raw_text, "tables": ext.tables}]
+
+    fresh = DemographicExtractor.extract_demographics(raw_text=raw_text, pages=pages_payload)
+    changed = False
+    field_col_map = [
+        ("patient_name", "patient_name_in_doc"),
+        ("patient_age_value", "patient_age_value"),
+        ("patient_age_unit", "patient_age_unit"),
+        ("patient_dob", "patient_dob"),
+        ("patient_gender", "patient_gender"),
+        ("patient_uhid", "patient_uhid"),
+        ("referring_doctor", "referring_doctor"),
+        ("sample_collection_date", "sample_collection_date"),
+        ("specimen_type", "specimen_type"),
+        ("issuing_facility", "issuing_facility"),
+        ("report_date", "report_date"),
+    ]
+    for demo_key, col_name in field_col_map:
+        new_val = fresh.get(demo_key)
+        col_val = getattr(doc, col_name, None)
+        if not col_val and new_val:
+            setattr(doc, col_name, new_val)
+            changed = True
+        if not existing.get(demo_key) and new_val:
+            existing[demo_key] = new_val
+            changed = True
+
+    for extra_key in ("patient_age_at_report", "patient_id_type", "clinical_history", "age_value", "age_unit", "gender", "uhid", "dob"):
+        if not existing.get(extra_key) and fresh.get(extra_key) is not None:
+            existing[extra_key] = fresh.get(extra_key)
+            changed = True
+    if not existing.get("fields") and fresh.get("fields"):
+        existing["fields"] = fresh.get("fields")
+        changed = True
+
+    if changed:
+        doc.demographics_json = existing
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+    return existing
+
+
 @router.get("/{document_id}", response_model=DocumentDetailSchema)
 def get_document_details(
     document_id: str,
@@ -835,6 +921,8 @@ def get_document_details(
 
     ext = db.query(ExtractedMedicalData).filter(ExtractedMedicalData.document_id == doc.id).first()
     raw_text = ext.raw_text if ext else None
+    if ext and (current_user.get("role") or "").lower() == "patient":
+        _enrich_document_demographics_if_missing(db, doc, ext)
 
     rad_schema = None
     dis_schema = None
@@ -1041,6 +1129,7 @@ def get_document_analysis(
         rx_schemas = [PrescriptionItemSchema.model_validate(p) for p in doc.prescription_items]
         ext = db.query(ExtractedMedicalData).filter(ExtractedMedicalData.document_id == document_id).first()
         raw_text = ext.raw_text if ext else ""
+        enriched_demo = _enrich_document_demographics_if_missing(db, doc, ext) if ext else (doc.demographics_json or {})
 
         structured = MedicalStructurer.structure_document({"raw_text": raw_text}, doc.document_category) if raw_text else {}
         ver_dict = None
@@ -1065,7 +1154,7 @@ def get_document_analysis(
             facility=doc.issuing_facility,
             report_date=doc.report_date,
             language=target_lang,
-            demographics=doc.demographics_json or {
+            demographics=enriched_demo or {
                 "patient_name": doc.patient_name_in_doc,
                 "patient_age_value": doc.patient_age_value,
                 "patient_age_unit": doc.patient_age_unit,
@@ -1104,11 +1193,36 @@ def get_document_analysis(
             created_at=analysis.created_at if analysis else datetime.utcnow()
         )
 
+    ext_en = db.query(ExtractedMedicalData).filter(ExtractedMedicalData.document_id == document_id).first()
+    enriched_en = _enrich_document_demographics_if_missing(db, doc, ext_en) if ext_en else (doc.demographics_json or {})
+
     res_schema = DocumentAnalysisSchema.model_validate(analysis)
     res_schema.sections = sorted(
         res_schema.sections or [],
         key=lambda s: s.section_index or 0
     )
+    # Refresh Section 2 (extracted_patient_info) if newly backfilled metadata exists
+    sec2 = next((s for s in res_schema.sections if s.section_type == "extracted_patient_info"), None)
+    if sec2 and isinstance(sec2.structured_items, dict):
+        na = "Not available in the uploaded report."
+        age_disp = enriched_en.get("patient_age_at_report") or (
+            f"{doc.patient_age_value} {doc.patient_age_unit or 'Years'}" if doc.patient_age_value else None
+        )
+        updates = {
+            "patient_name": doc.patient_name_in_doc or enriched_en.get("patient_name"),
+            "age": age_disp,
+            "sex": doc.patient_gender or enriched_en.get("patient_gender"),
+            "patient_or_report_id": doc.patient_uhid or enriched_en.get("patient_uhid"),
+            "hospital_or_lab_name": doc.issuing_facility or enriched_en.get("issuing_facility"),
+            "doctor_name": doc.referring_doctor or enriched_en.get("referring_doctor"),
+            "sample_collection_date": doc.sample_collection_date or enriched_en.get("sample_collection_date"),
+            "report_generation_date": doc.report_date or enriched_en.get("report_date"),
+            "specimen_type": doc.specimen_type or enriched_en.get("specimen_type"),
+            "clinical_history": enriched_en.get("clinical_history"),
+        }
+        for k, v in updates.items():
+            if v and (not sec2.structured_items.get(k) or sec2.structured_items.get(k) == na):
+                sec2.structured_items[k] = v
     summary_sec = next((s for s in res_schema.sections if s.section_type == "ai_summary"), None)
     res_schema.detailed_explanation = summary_sec.content_text if summary_sec else None
     return res_schema

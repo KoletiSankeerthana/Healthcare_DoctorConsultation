@@ -402,6 +402,12 @@ def get_document_details(document_id: str, patient_id: Optional[str] = None) -> 
         # Fetch raw text & verification
         ext = db.query(ExtractedMedicalData).filter_by(document_id=doc.id).first()
         raw_text = ext.raw_text if ext else ""
+        if ext:
+            try:
+                from backend.app.api.v1.medical_documents import _enrich_document_demographics_if_missing
+            except ImportError:
+                from app.api.v1.medical_documents import _enrich_document_demographics_if_missing
+            _enrich_document_demographics_if_missing(db, doc, ext)
         ver = db.query(ExtractionVerification).filter_by(document_id=doc.id).first()
         verification_dict = {
             "total_pages": ver.total_pages if ver else (doc.page_count or 1),

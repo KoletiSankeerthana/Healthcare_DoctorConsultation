@@ -15,6 +15,7 @@ export interface PatientLocationState {
   save_to_profile?: boolean;
   is_temporary?: boolean;
   accuracy?: number | null;
+  is_low_accuracy?: boolean;
   detected_at?: string | null;
   updated_at?: string | null;
   provider?: string;
@@ -56,6 +57,7 @@ export interface GpsReading {
   latitude: number;
   longitude: number;
   accuracy: number | null;
+  is_low_accuracy?: boolean;
   timestamp: string;
 }
 
@@ -92,24 +94,105 @@ export function detectBrowserGPS(): Promise<GpsReading> {
       return;
     }
 
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        resolve({
-          latitude: Number(pos.coords.latitude.toFixed(7)),
-          longitude: Number(pos.coords.longitude.toFixed(7)),
-          accuracy: typeof pos.coords.accuracy === "number" ? Math.round(pos.coords.accuracy) : null,
-          timestamp: new Date(pos.timestamp || Date.now()).toISOString()
-        });
-      },
-      (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
-          reject(new Error("PERMISSION_DENIED: Location permission was denied. You can enter your address or town manually below."));
-        } else if (err.code === err.TIMEOUT) {
-          reject(new Error("GPS_TIMEOUT: Detecting GPS coordinates timed out. Please retry or enter your location manually."));
-        } else {
-          reject(new Error("GPS_UNAVAILABLE: Live GPS signal is unavailable on this device. Please enter your location manually."));
+    const toReading = (pos: GeolocationPosition): GpsReading => {
+      const acc =
+        typeof pos.coords.accuracy === "number" && Number.isFinite(pos.coords.accuracy)
+          ? Math.round(pos.coords.accuracy)
+          : null;
+      return {
+        latitude: Number(pos.coords.latitude.toFixed(7)),
+        longitude: Number(pos.coords.longitude.toFixed(7)),
+        accuracy: acc,
+        is_low_accuracy: acc != null && acc > 1000,
+        timestamp: new Date(pos.timestamp || Date.now()).toISOString(),
+      };
+    };
+
+    const mapError = (err: GeolocationPositionError): Error => {
+      if (err.code === err.PERMISSION_DENIED) {
+        return new Error("PERMISSION_DENIED: Location permission was denied. You can enter your address or town manually below.");
+      }
+      if (err.code === err.TIMEOUT) {
+        return new Error("GPS_TIMEOUT: Detecting GPS coordinates timed out. Please retry or enter your location manually.");
+      }
+      return new Error("GPS_UNAVAILABLE: Live GPS signal is unavailable on this device. Please enter your location manually.");
+    };
+
+    // Prefer watchPosition with a brief refinement window so desktop/mobile devices do not
+    // lock onto an inaccurate initial IP/cell-tower estimate before high-accuracy GPS/Wi-Fi arrives.
+    if (typeof navigator.geolocation.watchPosition === "function") {
+      let bestPos: GeolocationPosition | null = null;
+      let watchId: number | null = null;
+      let settled = false;
+      let refineTimer: ReturnType<typeof setTimeout> | null = null;
+      let maxTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanup = () => {
+        if (watchId != null && typeof navigator.geolocation.clearWatch === "function") {
+          navigator.geolocation.clearWatch(watchId);
         }
-      },
+        if (refineTimer) clearTimeout(refineTimer);
+        if (maxTimer) clearTimeout(maxTimer);
+      };
+
+      const finishBest = () => {
+        if (settled || !bestPos) return;
+        settled = true;
+        cleanup();
+        resolve(toReading(bestPos));
+      };
+
+      maxTimer = setTimeout(() => {
+        if (settled) return;
+        if (bestPos) {
+          finishBest();
+        } else {
+          settled = true;
+          cleanup();
+          reject(new Error("GPS_TIMEOUT: Detecting GPS coordinates timed out. Please retry or enter your location manually."));
+        }
+      }, 15000);
+
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (settled) return;
+          const acc = typeof pos.coords.accuracy === "number" ? pos.coords.accuracy : Number.POSITIVE_INFINITY;
+          const bestAcc = bestPos && typeof bestPos.coords.accuracy === "number" ? bestPos.coords.accuracy : Number.POSITIVE_INFINITY;
+          if (!bestPos || acc < bestAcc) {
+            bestPos = pos;
+          }
+          // High-accuracy lock achieved (<= 65m): return immediately
+          if (acc <= 65) {
+            finishBest();
+            return;
+          }
+          // Start a short 3.5s refinement window after the first coarse fix to wait for a sharper fix
+          if (!refineTimer) {
+            refineTimer = setTimeout(finishBest, 3500);
+          }
+        },
+        (err) => {
+          if (settled) return;
+          if (bestPos) {
+            finishBest();
+            return;
+          }
+          settled = true;
+          cleanup();
+          reject(mapError(err));
+        },
+        {
+          enableHighAccuracy: true,
+          timeout: 15000,
+          maximumAge: 0,
+        }
+      );
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve(toReading(pos)),
+      (err) => reject(mapError(err)),
       {
         enableHighAccuracy: true,
         timeout: 15000,

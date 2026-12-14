@@ -428,6 +428,7 @@ export const DoctorDiscovery: React.FC = () => {
         loc = {
           ...rev,
           accuracy: gps.accuracy,
+          is_low_accuracy: gps.is_low_accuracy,
           detected_at: gps.timestamp,
           location_source: "GPS",
           save_to_profile: false,
@@ -450,6 +451,7 @@ export const DoctorDiscovery: React.FC = () => {
           save_to_profile: false,
           is_temporary: true,
           accuracy: gps.accuracy,
+          is_low_accuracy: gps.is_low_accuracy,
           detected_at: gps.timestamp
         };
       }
@@ -598,7 +600,17 @@ export const DoctorDiscovery: React.FC = () => {
                         {patientLocation.latitude.toFixed(5)}, {patientLocation.longitude.toFixed(5)}
                       </span>
                       {patientLocation.accuracy != null && (
-                        <span>Accuracy: &plusmn;{patientLocation.accuracy}m</span>
+                        <span
+                          className={
+                            patientLocation.is_low_accuracy || patientLocation.accuracy > 1000
+                              ? "text-amber-700 font-semibold"
+                              : ""
+                          }
+                        >
+                          {patientLocation.is_low_accuracy || patientLocation.accuracy > 1000
+                            ? `Approx. network fix (±${(patientLocation.accuracy / 1000).toFixed(1)} km — refine via Change Location if needed)`
+                            : `Accuracy: ±${patientLocation.accuracy}m`}
+                        </span>
                       )}
                       {patientLocation.postal_code && <span>PIN: {patientLocation.postal_code}</span>}
                     </div>

@@ -123,6 +123,7 @@ export const LocationSelectorModal: React.FC<LocationSelectorModalProps> = ({
         candidate = {
           ...rev,
           accuracy: gps.accuracy,
+          is_low_accuracy: gps.is_low_accuracy,
           detected_at: gps.timestamp,
           location_source: "GPS"
         };
@@ -139,6 +140,7 @@ export const LocationSelectorModal: React.FC<LocationSelectorModalProps> = ({
           postal_code: "",
           location_source: "GPS",
           accuracy: gps.accuracy,
+          is_low_accuracy: gps.is_low_accuracy,
           detected_at: gps.timestamp
         };
         setGeoError(revErr.message || "Reverse geocoding unavailable — you can still confirm your coordinates or fill area/city below.");
@@ -294,20 +296,43 @@ export const LocationSelectorModal: React.FC<LocationSelectorModalProps> = ({
           )}
 
           {gpsCandidate && (
-            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1">
-              <div className="flex items-center gap-1.5 font-semibold text-emerald-800">
-                <CheckCircle2 className="w-4 h-4" />
-                <span>GPS Location Detected — Review &amp; Confirm Below</span>
+            <div
+              className={`p-3 rounded-xl border space-y-1 ${
+                gpsCandidate.is_low_accuracy
+                  ? "bg-amber-50 border-amber-300 text-amber-950"
+                  : "bg-emerald-50 border-emerald-200 text-emerald-950"
+              }`}
+            >
+              <div
+                className={`flex items-center gap-1.5 font-semibold ${
+                  gpsCandidate.is_low_accuracy ? "text-amber-900" : "text-emerald-800"
+                }`}
+              >
+                {gpsCandidate.is_low_accuracy ? (
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                )}
+                <span>
+                  {gpsCandidate.is_low_accuracy
+                    ? "Approximate Network Location Detected — Verify Area Below"
+                    : "GPS Location Detected — Review & Confirm Below"}
+                </span>
               </div>
-              <div className="text-[11px] text-emerald-900">
+              <div className={gpsCandidate.is_low_accuracy ? "text-[11px] text-amber-900" : "text-[11px] text-emerald-900"}>
                 {[gpsCandidate.locality, gpsCandidate.city, gpsCandidate.district, gpsCandidate.state, gpsCandidate.postal_code]
                   .filter(Boolean)
                   .join(", ") || gpsCandidate.address}
               </div>
-              <div className="font-mono text-[10px] text-emerald-800">
+              <div className={gpsCandidate.is_low_accuracy ? "font-mono text-[10px] text-amber-800" : "font-mono text-[10px] text-emerald-800"}>
                 Lat: {gpsCandidate.latitude.toFixed(5)} • Lng: {gpsCandidate.longitude.toFixed(5)}
                 {gpsCandidate.accuracy != null ? ` • Accuracy: ±${gpsCandidate.accuracy}m` : ""}
               </div>
+              {gpsCandidate.is_low_accuracy && (
+                <p className="text-[11px] text-amber-800 pt-0.5">
+                  Your browser reported an approximate IP/Wi-Fi fix (&gt;1 km radius). If the detected area does not match where you are, search or edit your locality below before confirming.
+                </p>
+              )}
             </div>
           )}
         </div>

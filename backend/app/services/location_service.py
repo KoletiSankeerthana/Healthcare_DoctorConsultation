@@ -48,7 +48,18 @@ def _get_user_agent() -> str:
 
 
 def _get_google_maps_api_key() -> str:
-    return (os.getenv("GOOGLE_MAPS_API_KEY") or "").strip()
+    for env_name in ("GOOGLE_MAPS_SERVER_API_KEY", "GOOGLE_MAPS_API_KEY"):
+        val = (os.getenv(env_name) or "").strip()
+        if val and not val.lower().startswith("your_"):
+            return val
+    return ""
+
+
+def _should_use_google(google_key: str) -> bool:
+    if not google_key:
+        return False
+    provider_pref = (os.getenv("GEOCODING_PROVIDER") or "auto").strip().lower()
+    return provider_pref in ("auto", "google", "")
 
 
 def validate_coordinates(lat: Any, lng: Any) -> Tuple[float, float]:
@@ -136,11 +147,17 @@ def _normalize_nominatim_address(addr: Dict[str, Any], display_name: str = "") -
     street_parts = [addr.get("house_number"), addr.get("road")]
     street_address = " ".join(str(p).strip() for p in street_parts if p and str(p).strip()).strip()
     locality = (
-        addr.get("suburb")
-        or addr.get("neighbourhood")
+        addr.get("neighbourhood")
+        or addr.get("suburb")
+        or addr.get("residential")
         or addr.get("quarter")
+        or addr.get("city_district")
+        or addr.get("subdistrict")
+        or addr.get("commercial")
+        or addr.get("industrial")
         or addr.get("village")
         or addr.get("hamlet")
+        or addr.get("town")
         or addr.get("road")
         or ""
     ).strip()
@@ -149,10 +166,18 @@ def _normalize_nominatim_address(addr: Dict[str, Any], display_name: str = "") -
         or addr.get("town")
         or addr.get("municipality")
         or addr.get("village")
+        or addr.get("city_district")
         or addr.get("county")
         or ""
     ).strip()
-    district = (addr.get("state_district") or addr.get("county") or city or "").strip()
+    raw_district = (addr.get("state_district") or addr.get("county") or city or "").strip()
+    district = raw_district
+    if not city and raw_district:
+        city = re.sub(r"\s+district$", "", raw_district, flags=re.IGNORECASE).strip() or raw_district
+    if not locality and display_name:
+        lead = display_name.split(",")[0].strip()
+        if lead and not lead.isdigit():
+            locality = lead
     state = (addr.get("state") or "").strip()
     postal_code = (addr.get("postcode") or "").strip()
     country = (addr.get("country") or "India").strip()
@@ -223,12 +248,11 @@ def geocode_autocomplete(
         return _GEO_CACHE[cache_key][1]
 
     google_key = _get_google_maps_api_key()
-    provider_pref = (os.getenv("GEOCODING_PROVIDER") or "nominatim").strip().lower()
     results: List[Dict[str, Any]] = []
     used_provider = "nominatim"
     provider_error: Optional[str] = None
 
-    if provider_pref == "google" and google_key:
+    if _should_use_google(google_key):
         used_provider = "google"
         try:
             resp = requests.get(
@@ -379,8 +403,110 @@ def forward_geocode(
     }
 
 
+def _reverse_via_photon(lat_v: float, lng_v: float) -> Optional[Dict[str, Any]]:
+    """Secondary OSM Photon reverse geocode lookup when Nominatim is unavailable or sparse."""
+    try:
+        resp = requests.get(
+            "https://photon.komoot.io/reverse",
+            params={"lat": lat_v, "lon": lng_v, "lang": "en"},
+            headers={"User-Agent": _get_user_agent(), "Accept-Language": "en"},
+            timeout=6,
+        )
+        if not resp.ok:
+            return None
+        features = (resp.json() or {}).get("features") or []
+        if not features:
+            return None
+        props = (features[0] or {}).get("properties") or {}
+        street = " ".join(
+            p for p in [props.get("housenumber"), props.get("street") or props.get("name")] if p
+        ).strip()
+        locality = (
+            props.get("district")
+            or props.get("locality")
+            or props.get("suburb")
+            or props.get("name")
+            or ""
+        ).strip()
+        city_v = (props.get("city") or props.get("town") or props.get("village") or locality).strip()
+        county_v = (props.get("county") or city_v).strip()
+        state_v = (props.get("state") or "").strip()
+        postal_v = (props.get("postcode") or "").strip()
+        country_v = (props.get("country") or "India").strip()
+        if not (locality or city_v or state_v):
+            return None
+        fmt = ", ".join(p for p in [street, locality, city_v, state_v, postal_v, country_v] if p)
+        return {
+            "success": True,
+            "latitude": lat_v,
+            "longitude": lng_v,
+            "street_address": street,
+            "area": locality or city_v,
+            "locality": locality or city_v,
+            "city": city_v or locality or county_v,
+            "district": county_v,
+            "state": state_v,
+            "postal_code": postal_v,
+            "country": country_v,
+            "formatted_address": fmt,
+            "provider": "photon",
+            "attribution": "© OpenStreetMap contributors",
+        }
+    except Exception as exc:
+        logger.warning("[Geocode] Photon reverse geocode unavailable: %s", exc)
+        return None
+
+
+def _reverse_via_bigdatacloud(lat_v: float, lng_v: float) -> Optional[Dict[str, Any]]:
+    """Resilient BigDataCloud reverse geocode lookup when OSM servers rate-limit shared cloud IPs."""
+    try:
+        resp = requests.get(
+            "https://api.bigdatacloud.net/data/reverse-geocode-client",
+            params={"latitude": lat_v, "longitude": lng_v, "localityLanguage": "en"},
+            headers={"User-Agent": _get_user_agent(), "Accept-Language": "en"},
+            timeout=6,
+        )
+        if not resp.ok:
+            return None
+        data = resp.json() or {}
+        locality = (data.get("locality") or "").strip()
+        city_v = (data.get("city") or locality).strip()
+        state_v = (data.get("principalSubdivision") or "").strip()
+        postal_v = (data.get("postcode") or "").strip()
+        country_v = (data.get("countryName") or "India").strip()
+        admin = (data.get("localityInfo") or {}).get("administrative") or []
+        district_v = ""
+        for entry in admin:
+            name = (entry or {}).get("name") or ""
+            desc = ((entry or {}).get("description") or "").lower()
+            if "district" in desc or "district" in name.lower():
+                district_v = name.strip()
+                break
+        if not (locality or city_v or state_v):
+            return None
+        fmt = ", ".join(p for p in [locality, city_v if city_v != locality else "", district_v, state_v, postal_v, country_v] if p)
+        return {
+            "success": True,
+            "latitude": lat_v,
+            "longitude": lng_v,
+            "street_address": "",
+            "area": locality or city_v,
+            "locality": locality or city_v,
+            "city": city_v or locality or district_v,
+            "district": district_v or city_v,
+            "state": state_v,
+            "postal_code": postal_v,
+            "country": country_v,
+            "formatted_address": fmt,
+            "provider": "bigdatacloud",
+        }
+    except Exception as exc:
+        logger.warning("[Geocode] BigDataCloud reverse geocode unavailable: %s", exc)
+        return None
+
+
 def reverse_geocode(latitude: float, longitude: float) -> Dict[str, Any]:
-    """Reverse geocodes GPS coordinates via Nominatim (or Google if configured), never faking a distant city."""
+    """Reverse geocodes GPS coordinates via Google / Nominatim / Photon / BigDataCloud, never faking a distant city."""
     lat_v, lng_v = validate_coordinates(latitude, longitude)
     cache_key = f"rev:{lat_v:.5f}:{lng_v:.5f}"
     now = time.time()
@@ -388,9 +514,8 @@ def reverse_geocode(latitude: float, longitude: float) -> Dict[str, Any]:
         return _GEO_CACHE[cache_key][1]
 
     google_key = _get_google_maps_api_key()
-    provider_pref = (os.getenv("GEOCODING_PROVIDER") or "nominatim").strip().lower()
 
-    if provider_pref == "google" and google_key:
+    if _should_use_google(google_key):
         try:
             resp = requests.get(
                 "https://maps.googleapis.com/maps/api/geocode/json",
@@ -402,15 +527,24 @@ def reverse_geocode(latitude: float, longitude: float) -> Dict[str, Any]:
                 first = (data.get("results") or [None])[0]
                 if first:
                     comps = {t: c["long_name"] for c in first.get("address_components", []) for t in c.get("types", [])}
-                    locality = comps.get("sublocality_level_1") or comps.get("sublocality") or comps.get("neighborhood") or ""
+                    locality = (
+                        comps.get("sublocality_level_2")
+                        or comps.get("sublocality_level_1")
+                        or comps.get("sublocality")
+                        or comps.get("neighborhood")
+                        or comps.get("route")
+                        or ""
+                    )
                     city_v = comps.get("locality") or comps.get("administrative_area_level_3") or ""
                     district_v = comps.get("administrative_area_level_2") or ""
                     state_v = comps.get("administrative_area_level_1") or ""
                     postal_v = comps.get("postal_code") or ""
+                    street_v = " ".join(p for p in [comps.get("street_number"), comps.get("route")] if p).strip()
                     out = {
                         "success": True,
                         "latitude": lat_v,
                         "longitude": lng_v,
+                        "street_address": street_v,
                         "area": locality or city_v,
                         "locality": locality or city_v,
                         "city": city_v or locality or district_v,
@@ -427,11 +561,12 @@ def reverse_geocode(latitude: float, longitude: float) -> Dict[str, Any]:
             logger.warning("[Geocode] Google reverse geocode error: %s", exc)
 
     nominatim_error: Optional[str] = None
+    nom_partial: Optional[Dict[str, Any]] = None
     for attempt in range(2):
         try:
             resp = requests.get(
                 f"{_get_nominatim_base_url()}/reverse",
-                params={"lat": lat_v, "lon": lng_v, "format": "jsonv2", "addressdetails": 1, "zoom": 17},
+                params={"lat": lat_v, "lon": lng_v, "format": "jsonv2", "addressdetails": 1, "zoom": 18},
                 headers={"User-Agent": _get_user_agent(), "Accept-Language": "en"},
                 timeout=8,
             )
@@ -439,7 +574,7 @@ def reverse_geocode(latitude: float, longitude: float) -> Dict[str, Any]:
                 data = resp.json() or {}
                 if not data.get("error"):
                     norm = _normalize_nominatim_address(data.get("address") or {}, data.get("display_name") or "")
-                    out = {
+                    nom_partial = {
                         "success": True,
                         "latitude": lat_v,
                         "longitude": lng_v,
@@ -447,8 +582,10 @@ def reverse_geocode(latitude: float, longitude: float) -> Dict[str, Any]:
                         "provider": "nominatim",
                         "attribution": "© OpenStreetMap contributors",
                     }
-                    _GEO_CACHE[cache_key] = (now, out)
-                    return out
+                    if norm.get("city") and norm.get("locality") and norm.get("postal_code"):
+                        _GEO_CACHE[cache_key] = (now, nom_partial)
+                        return nom_partial
+                    break
                 nominatim_error = str(data.get("error"))
                 break
             nominatim_error = f"Nominatim HTTP {resp.status_code}"
@@ -458,7 +595,27 @@ def reverse_geocode(latitude: float, longitude: float) -> Dict[str, Any]:
             nominatim_error = str(exc)
             logger.warning("[Geocode] Nominatim reverse geocode unavailable (attempt %s): %s", attempt + 1, exc)
         if attempt == 0:
-            time.sleep(0.5)
+            time.sleep(0.4)
+
+    # Secondary enrichment / failover providers (Photon & BigDataCloud) when Nominatim is sparse or rate-limited
+    for secondary_fn in (_reverse_via_photon, _reverse_via_bigdatacloud):
+        sec = secondary_fn(lat_v, lng_v)
+        if sec and sec.get("success"):
+            if nom_partial:
+                # Enrich any missing locality, city, district, state, or postal code on Nominatim output
+                for field in ("locality", "area", "city", "district", "state", "postal_code"):
+                    if not nom_partial.get(field) and sec.get(field):
+                        nom_partial[field] = sec[field]
+                if not nom_partial.get("formatted_address") and sec.get("formatted_address"):
+                    nom_partial["formatted_address"] = sec["formatted_address"]
+                _GEO_CACHE[cache_key] = (now, nom_partial)
+                return nom_partial
+            _GEO_CACHE[cache_key] = (now, sec)
+            return sec
+
+    if nom_partial:
+        _GEO_CACHE[cache_key] = (now, nom_partial)
+        return nom_partial
 
     # Immediate same-locality gazetteer proximity (strictly <= 3.0 km) so local hubs still resolve cleanly offline without ever inventing a distant city
     nearest_item = None

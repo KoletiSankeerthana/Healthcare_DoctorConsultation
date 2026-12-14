@@ -274,8 +274,11 @@ function PatientProfileContent() {
       }
       const label = [rev?.locality || rev?.area, rev?.city, rev?.district, rev?.state, rev?.postal_code].filter(Boolean).join(", ");
       const tsStr = gps.timestamp ? new Date(gps.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+      const lowAccNote = gps.is_low_accuracy
+        ? " (Approximate network/IP fix — verify your area below if needed)"
+        : "";
       setGpsSuccess(
-        `GPS Detected${label ? `: ${label}` : " (Coordinates captured — add area/city below if needed)"} • ${gps.latitude.toFixed(5)}, ${gps.longitude.toFixed(5)}${gps.accuracy != null ? ` • Accuracy: ±${gps.accuracy}m` : ""}${tsStr ? ` • ${tsStr}` : ""}`
+        `GPS Detected${label ? `: ${label}` : " (Coordinates captured — add area/city below if needed)"} • ${gps.latitude.toFixed(5)}, ${gps.longitude.toFixed(5)}${gps.accuracy != null ? ` • Accuracy: ±${gps.accuracy}m` : ""}${tsStr ? ` • ${tsStr}` : ""}${lowAccNote}`
       );
     } catch (err: any) {
       setGpsError(err.message || "Location detection failed. Enter your area and city manually below.");

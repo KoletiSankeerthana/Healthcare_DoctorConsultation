@@ -1855,6 +1855,15 @@ if __name__ == "__main__":
                     country=payload.get("country") or "India",
                 )
             print(json.dumps(res))
+        elif action == "ip_locate":
+            try:
+                from backend.app.services.location_service import geolocate_client_ip
+            except ImportError:
+                from app.services.location_service import geolocate_client_ip
+            payload_str = sys.stdin.read()
+            payload = json.loads(payload_str) if payload_str.strip() else {}
+            res = geolocate_client_ip(payload.get("client_ip"))
+            print(json.dumps(res))
         elif action == "discover_hospitals":
             try:
                 from backend.app.services.discovery_service import discover_nearby_hospitals

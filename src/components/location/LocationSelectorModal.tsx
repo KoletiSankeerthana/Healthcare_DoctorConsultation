@@ -16,6 +16,8 @@ import {
   GeocodeSuggestion,
   detectBrowserGPS,
   reverseGeocodeCoords,
+  crossCheckWithNetworkLocation,
+  fetchNetworkIpLocation,
   autocompleteLocations,
   forwardGeocodeAddress
 } from "@/lib/locationClient";
@@ -145,6 +147,7 @@ export const LocationSelectorModal: React.FC<LocationSelectorModalProps> = ({
         };
         setGeoError(revErr.message || "Reverse geocoding unavailable — you can still confirm your coordinates or fill area/city below.");
       }
+      candidate = await crossCheckWithNetworkLocation(candidate);
       setGpsCandidate(candidate);
       setLocality(candidate.locality);
       setCity(candidate.city);
@@ -155,6 +158,29 @@ export const LocationSelectorModal: React.FC<LocationSelectorModalProps> = ({
       setSelectedCoords({ lat: candidate.latitude, lng: candidate.longitude });
     } catch (err: any) {
       setGpsError(err.message || "Could not read GPS location. Please enter your address manually.");
+    } finally {
+      setGpsLoading(false);
+    }
+  };
+
+  const handleUseNetworkIp = async () => {
+    setGpsLoading(true);
+    setGpsError(null);
+    setGeoError(null);
+    try {
+      const ipLoc = await fetchNetworkIpLocation();
+      if (!ipLoc) {
+        setGpsError("Could not detect network IP location. Please type your area, village, or PIN code below.");
+        return;
+      }
+      setGpsCandidate(ipLoc);
+      setLocality(ipLoc.locality);
+      setCity(ipLoc.city);
+      setDistrict(ipLoc.district);
+      setStateVal(ipLoc.state);
+      setCountryVal(ipLoc.country || "India");
+      setPostalCode(ipLoc.postal_code);
+      setSelectedCoords({ lat: ipLoc.latitude, lng: ipLoc.longitude });
     } finally {
       setGpsLoading(false);
     }
@@ -275,17 +301,28 @@ export const LocationSelectorModal: React.FC<LocationSelectorModalProps> = ({
                 Captures high-accuracy device coordinates and reverse-geocodes your area, district, and city.
               </p>
             </div>
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={handleDetectGps}
-              isLoading={gpsLoading}
-              leftIcon={<Crosshair className="w-3.5 h-3.5" />}
-              className="shrink-0"
-            >
-              Use My Current Location
-            </Button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={handleDetectGps}
+                isLoading={gpsLoading}
+                leftIcon={<Crosshair className="w-3.5 h-3.5" />}
+              >
+                Use My Current Location
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleUseNetworkIp}
+                disabled={gpsLoading}
+                title="Helpful on desktop computers when Wi-Fi caches a moved router"
+              >
+                Use Network Area
+              </Button>
+            </div>
           </div>
 
           {gpsError && (
@@ -333,6 +370,38 @@ export const LocationSelectorModal: React.FC<LocationSelectorModalProps> = ({
                   Your browser reported an approximate IP/Wi-Fi fix (&gt;1 km radius). If the detected area does not match where you are, search or edit your locality below before confirming.
                 </p>
               )}
+              {gpsCandidate.network_mismatch && (
+                <div className="mt-2 p-2.5 rounded-lg bg-amber-100/70 border border-amber-300 text-[11px] text-amber-950 space-y-1.5">
+                  <div>
+                    <strong>Possible cached Wi-Fi/hotspot fix:</strong> Live network IP points to{" "}
+                    <strong>
+                      {gpsCandidate.network_mismatch.suggested.locality ||
+                        gpsCandidate.network_mismatch.suggested.city}
+                      {gpsCandidate.network_mismatch.suggested.postal_code
+                        ? ` (${gpsCandidate.network_mismatch.suggested.postal_code})`
+                        : ""}
+                    </strong>{" "}
+                    ({gpsCandidate.network_mismatch.distance_km} km away).
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const sug = gpsCandidate.network_mismatch!.suggested;
+                      setGpsCandidate(sug);
+                      setLocality(sug.locality);
+                      setCity(sug.city);
+                      setDistrict(sug.district);
+                      setStateVal(sug.state);
+                      setCountryVal(sug.country || "India");
+                      setPostalCode(sug.postal_code);
+                      setSelectedCoords({ lat: sug.latitude, lng: sug.longitude });
+                    }}
+                    className="px-2.5 py-1 rounded-md bg-amber-900 text-white text-[11px] font-semibold hover:bg-amber-800 transition-colors"
+                  >
+                    Switch to {gpsCandidate.network_mismatch.suggested.locality || gpsCandidate.network_mismatch.suggested.city}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -354,7 +423,7 @@ export const LocationSelectorModal: React.FC<LocationSelectorModalProps> = ({
                     setGpsCandidate(null);
                     setSelectedCoords(null);
                   }}
-                  placeholder="Type area, town, city, or pincode (e.g., Mahabalipuram, Velachery, 603104)"
+                  placeholder="Type village, area, city, or pincode (e.g., Manampathy 603105, Thiruporur, Velachery)"
                   className="w-full bg-transparent text-xs text-[#0F172A] focus:outline-none"
                 />
                 {searching && <Loader2 className="w-3.5 h-3.5 animate-spin text-[#258FE5]" />}

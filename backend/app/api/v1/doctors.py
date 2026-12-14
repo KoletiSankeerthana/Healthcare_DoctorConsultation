@@ -3,7 +3,7 @@ FastAPI Router: Doctors Discovery, Profile & Dynamic Scheduling
 """
 
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, Body, Depends, HTTPException, Header, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Header, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -410,6 +410,26 @@ def location_geocode_post(payload: Dict[str, Any] = Body(...)):
     )
     if not res.get("success"):
         raise HTTPException(status_code=422, detail=res.get("error", "Could not geocode address."))
+    return res
+
+
+@router.get("/location/ip")
+def location_ip_get(request: Request):
+    """Resolves approximate network/ISP location from the caller's public IP for Wi-Fi drift cross-verification."""
+    try:
+        from backend.app.services.location_service import geolocate_client_ip
+    except ImportError:
+        from app.services.location_service import geolocate_client_ip
+
+    forwarded = (
+        request.headers.get("cf-connecting-ip")
+        or request.headers.get("x-forwarded-for")
+        or request.headers.get("x-real-ip")
+        or (request.client.host if request.client else None)
+    )
+    res = geolocate_client_ip(forwarded)
+    if not res.get("success"):
+        return JSONResponse(status_code=503, content={"success": False, "error": res.get("error", "IP lookup unavailable.")})
     return res
 
 

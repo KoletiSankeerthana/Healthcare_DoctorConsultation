@@ -15,6 +15,7 @@ import {
   NearbyHospitalItem,
   detectBrowserGPS,
   reverseGeocodeCoords,
+  crossCheckWithNetworkLocation,
   forwardGeocodeAddress,
   fetchSavedPatientLocation,
   persistPatientLocation,
@@ -455,7 +456,7 @@ export const DoctorDiscovery: React.FC = () => {
           detected_at: gps.timestamp
         };
       }
-      await handleConfirmLocation(loc);
+      await handleConfirmLocation(await crossCheckWithNetworkLocation(loc));
     } catch (err: any) {
       setLocationError(
         `${err.message || "Location detection failed."} ${savedProfileLocation ? "Using your saved profile location instead." : "Click Change Location to enter your area manually."}`
@@ -672,6 +673,50 @@ export const DoctorDiscovery: React.FC = () => {
               </Button>
             </div>
           </div>
+
+          {patientLocation?.network_mismatch && (
+            <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold">Possible cached desktop Wi-Fi/hotspot location:</span>{" "}
+                  Browser Wi-Fi reported <strong>{formatNearbyBannerLabel(patientLocation) || "this spot"}</strong>
+                  {patientLocation.accuracy != null ? ` (±${patientLocation.accuracy}m)` : ""}, while your live network IP points near{" "}
+                  <strong>
+                    {formatNearbyBannerLabel(patientLocation.network_mismatch.suggested)}
+                    {patientLocation.network_mismatch.suggested.postal_code
+                      ? ` (${patientLocation.network_mismatch.suggested.postal_code})`
+                      : ""}
+                  </strong>{" "}
+                  ({patientLocation.network_mismatch.distance_km} km away).
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() =>
+                    handleConfirmLocation({
+                      ...patientLocation.network_mismatch!.suggested,
+                      is_temporary: true,
+                      save_to_profile: false
+                    })
+                  }
+                >
+                  Use {patientLocation.network_mismatch.suggested.locality || patientLocation.network_mismatch.suggested.city}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setLocationModalOpen(true)}
+                >
+                  Enter Exact Area / PIN
+                </Button>
+              </div>
+            </div>
+          )}
 
           {locationError && (
             <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-3">

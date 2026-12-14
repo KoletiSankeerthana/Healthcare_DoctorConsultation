@@ -12,6 +12,7 @@ Providers:
       Healvia-verified clinics/doctors in SQLite).
 """
 
+import ipaddress
 import logging
 import math
 import os
@@ -99,6 +100,9 @@ REGIONAL_GAZETTEER: List[Dict[str, Any]] = [
     {"name": "Tiruporur", "locality": "Tiruporur", "city": "Tiruporur", "district": "Chengalpattu", "state": "Tamil Nadu", "postal_code": "603110", "lat": 12.7222, "lng": 80.1886},
     {"name": "Thiruporur", "locality": "Thiruporur", "city": "Tiruporur", "district": "Chengalpattu", "state": "Tamil Nadu", "postal_code": "603110", "lat": 12.7222, "lng": 80.1886},
     {"name": "Kelambakkam", "locality": "Kelambakkam", "city": "Kelambakkam", "district": "Chengalpattu", "state": "Tamil Nadu", "postal_code": "603103", "lat": 12.7877, "lng": 80.2206},
+    {"name": "Manampathy", "locality": "Manampathy", "city": "Thiruporur", "district": "Chengalpattu", "state": "Tamil Nadu", "postal_code": "603105", "lat": 12.7199, "lng": 80.1872},
+    {"name": "Manamathy", "locality": "Manamathy", "city": "Thiruporur", "district": "Chengalpattu", "state": "Tamil Nadu", "postal_code": "603105", "lat": 12.7199, "lng": 80.1872},
+    {"name": "Kalavakkam", "locality": "Kalavakkam", "city": "Thiruporur", "district": "Chengalpattu", "state": "Tamil Nadu", "postal_code": "603105", "lat": 12.7556, "lng": 80.1943},
     {"name": "Kovalam", "locality": "Kovalam", "city": "Kovalam", "district": "Chengalpattu", "state": "Tamil Nadu", "postal_code": "603112", "lat": 12.7905, "lng": 80.2504},
     {"name": "Chengalpattu", "locality": "Chengalpattu", "city": "Chengalpattu", "district": "Chengalpattu", "state": "Tamil Nadu", "postal_code": "603001", "lat": 12.6921, "lng": 79.9760},
     {"name": "Kalpakkam", "locality": "Kalpakkam", "city": "Kalpakkam", "district": "Chengalpattu", "state": "Tamil Nadu", "postal_code": "603102", "lat": 12.5594, "lng": 80.1753},
@@ -337,6 +341,51 @@ def geocode_autocomplete(
         except Exception as exc:
             provider_error = str(exc)
             logger.warning("[Geocode] Nominatim autocomplete unavailable: %s", exc)
+
+    if not results:
+        pin_match = re.search(r"\b(\d{6})\b", raw_q)
+        if pin_match:
+            pin_code = pin_match.group(1)
+            try:
+                pin_resp = requests.get(
+                    f"{_get_nominatim_base_url()}/search",
+                    params={
+                        "postalcode": pin_code,
+                        "country": country or "India",
+                        "format": "jsonv2",
+                        "addressdetails": 1,
+                        "limit": max(1, min(6, limit)),
+                    },
+                    headers={"User-Agent": _get_user_agent(), "Accept-Language": "en"},
+                    timeout=6,
+                )
+                if pin_resp.ok:
+                    used_provider = "nominatim_postal"
+                    for item in pin_resp.json() or []:
+                        try:
+                            lat_v, lng_v = validate_coordinates(item.get("lat"), item.get("lon"))
+                        except ValueError:
+                            continue
+                        norm = _normalize_nominatim_address(item.get("address") or {}, item.get("display_name") or "")
+                        results.append({
+                            "name": norm["locality"] or norm["city"] or pin_code,
+                            "area": norm["area"],
+                            "locality": norm["locality"],
+                            "city": norm["city"],
+                            "district": norm["district"],
+                            "state": norm["state"],
+                            "postal_code": norm["postal_code"] or pin_code,
+                            "country": norm["country"],
+                            "lat": lat_v,
+                            "lng": lng_v,
+                            "latitude": lat_v,
+                            "longitude": lng_v,
+                            "formatted": norm["formatted_address"],
+                            "formatted_address": norm["formatted_address"],
+                            "provider": "nominatim_postal",
+                        })
+            except Exception as exc:
+                logger.warning("[Geocode] Postal code fallback error: %s", exc)
 
     if not results:
         if not country or country.strip().lower() in ("india", "in"):
@@ -657,6 +706,125 @@ def reverse_geocode(latitude: float, longitude: float) -> Dict[str, Any]:
             + ". Your GPS coordinates are preserved — please enter your area or town manually."
         ),
     }
+
+
+def _extract_public_ip(raw_ip: Optional[str]) -> Optional[str]:
+    if not raw_ip:
+        return None
+    for part in str(raw_ip).split(","):
+        candidate = part.strip()
+        if not candidate:
+            continue
+        try:
+            ip_obj = ipaddress.ip_address(candidate)
+            if ip_obj.is_global:
+                return str(ip_obj)
+        except ValueError:
+            continue
+    return None
+
+
+def geolocate_client_ip(client_ip: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Resolves approximate network/ISP coordinates via ipinfo.io / ipwho.is.
+    Used to cross-verify desktop Wi-Fi/hotspot BSSID geolocation (when accuracy > 80m)
+    or as a user-approved network fallback when browser geolocation is blocked.
+    Never overwrites exact hardware GPS silently.
+    """
+    public_ip = _extract_public_ip(client_ip)
+    cache_key = f"ipgeo:{public_ip or 'self'}"
+    now = time.time()
+    if cache_key in _GEO_CACHE and (now - _GEO_CACHE[cache_key][0]) < 300:
+        return _GEO_CACHE[cache_key][1]
+
+    candidates: List[Dict[str, Any]] = []
+
+    # 1. ipinfo.io (often accurate to local broadband/mobile POP tower town + PIN in India)
+    try:
+        ipinfo_url = f"https://ipinfo.io/{public_ip}/json" if public_ip else "https://ipinfo.io/json"
+        r = requests.get(ipinfo_url, headers={"User-Agent": _get_user_agent()}, timeout=4)
+        if r.ok:
+            data = r.json() or {}
+            loc_str = str(data.get("loc") or "")
+            if "," in loc_str and not data.get("bogon"):
+                lat_s, lng_s = loc_str.split(",", 1)
+                lat_v, lng_v = validate_coordinates(lat_s, lng_s)
+                city_v = (data.get("city") or "").strip()
+                state_v = (data.get("region") or "").strip()
+                postal_v = (data.get("postal") or "").strip()
+                candidates.append({
+                    "latitude": lat_v,
+                    "longitude": lng_v,
+                    "locality": city_v,
+                    "area": city_v,
+                    "city": city_v,
+                    "district": "",
+                    "state": state_v,
+                    "postal_code": postal_v,
+                    "country": "India" if data.get("country") == "IN" else (data.get("country") or ""),
+                    "isp": (data.get("org") or "").strip(),
+                    "provider": "ipinfo",
+                })
+    except Exception as exc:
+        logger.warning("[Geocode] ipinfo lookup error: %s", exc)
+
+    # 2. ipwho.is fallback
+    if not candidates:
+        try:
+            ipwho_url = f"https://ipwho.is/{public_ip}" if public_ip else "https://ipwho.is/"
+            r = requests.get(ipwho_url, headers={"User-Agent": _get_user_agent()}, timeout=4)
+            if r.ok:
+                data = r.json() or {}
+                if data.get("success", True) and data.get("latitude") is not None and data.get("longitude") is not None:
+                    lat_v, lng_v = validate_coordinates(data.get("latitude"), data.get("longitude"))
+                    city_v = (data.get("city") or "").strip()
+                    state_v = (data.get("region") or "").strip()
+                    postal_v = (data.get("postal") or "").strip()
+                    candidates.append({
+                        "latitude": lat_v,
+                        "longitude": lng_v,
+                        "locality": city_v,
+                        "area": city_v,
+                        "city": city_v,
+                        "district": "",
+                        "state": state_v,
+                        "postal_code": postal_v,
+                        "country": (data.get("country") or "India").strip(),
+                        "isp": ((data.get("connection") or {}).get("isp") or "").strip(),
+                        "provider": "ipwhois",
+                    })
+        except Exception as exc:
+            logger.warning("[Geocode] ipwho.is lookup error: %s", exc)
+
+    if not candidates:
+        return {"success": False, "error": "Unable to determine live network IP location."}
+
+    best = candidates[0]
+    try:
+        rev = reverse_geocode(best["latitude"], best["longitude"])
+        if rev.get("success"):
+            if rev.get("district") and not best["district"]:
+                best["district"] = rev["district"]
+            if rev.get("postal_code") and not best["postal_code"]:
+                best["postal_code"] = rev["postal_code"]
+            if rev.get("locality") and not best["locality"]:
+                best["locality"] = rev["locality"]
+                best["area"] = rev["area"]
+    except Exception:
+        pass
+
+    fmt = ", ".join(
+        p for p in [best["locality"], best["district"], best["state"], best["postal_code"], best["country"]] if p
+    )
+    out = {
+        "success": True,
+        **best,
+        "ip_queried": public_ip or "server_egress",
+        "formatted_address": fmt,
+        "location_source": "NETWORK_IP",
+    }
+    _GEO_CACHE[cache_key] = (now, out)
+    return out
 
 
 def discover_external_hospitals(

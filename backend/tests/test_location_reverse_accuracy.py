@@ -157,3 +157,78 @@ def test_reverse_geocode_never_fakes_city_when_all_providers_fail(monkeypatch):
     assert res["error_code"] == "REVERSE_GEOCODING_FAILED"
     assert abs(res["latitude"] - 15.1234) < 0.0001
     assert abs(res["longitude"] - 79.5678) < 0.0001
+
+
+def test_geolocate_client_ip_and_forwarded_header():
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+
+    _clear_geo_cache()
+
+    def fake_ip_get(url, *args, **kwargs):
+        resp = MagicMock()
+        if "ipinfo.io" in url:
+            resp.ok = True
+            resp.status_code = 200
+            resp.json.return_value = {
+                "ip": "122.15.62.49",
+                "city": "Tirupporur",
+                "region": "Tamil Nadu",
+                "country": "IN",
+                "loc": "12.7259,80.1895",
+                "postal": "603110",
+                "org": "AS55410 Vodafone Idea Ltd",
+            }
+            return resp
+        resp.ok = False
+        resp.status_code = 404
+        return resp
+
+    client = TestClient(app)
+    with patch("backend.app.services.location_service.requests.get", side_effect=fake_ip_get):
+        r = client.get("/api/v1/location/ip", headers={"X-Forwarded-For": "122.15.62.49, 10.0.0.1"})
+
+    assert r.status_code == 200
+    body = r.json()
+    assert body["success"] is True
+    assert body["city"] == "Tirupporur"
+    assert body["postal_code"] == "603110"
+    assert abs(body["latitude"] - 12.7259) < 0.001
+    assert abs(body["longitude"] - 80.1895) < 0.001
+
+
+def test_manampathy_603105_pin_autocomplete_and_gazetteer():
+    _clear_geo_cache()
+
+    def fake_pin_get(url, *args, **kwargs):
+        resp = MagicMock()
+        resp.ok = True
+        resp.status_code = 200
+        # Simulate Nominatim returning empty for village+pin combined string, then succeeding on postalcode=603105
+        params = kwargs.get("params") or {}
+        if params.get("postalcode") == "603105":
+            resp.json.return_value = [
+                {
+                    "lat": "12.7199471",
+                    "lon": "80.1872405",
+                    "display_name": "603105, Thiruporur, Chengalpattu, Tamil Nadu, India",
+                    "address": {
+                        "county": "Thiruporur",
+                        "state_district": "Chengalpattu",
+                        "state": "Tamil Nadu",
+                        "postcode": "603105",
+                        "country": "India",
+                    },
+                }
+            ]
+            return resp
+        resp.json.return_value = []
+        return resp
+
+    with patch("backend.app.services.location_service.requests.get", side_effect=fake_pin_get):
+        res = location_service.geocode_autocomplete("Manampathy 603105")
+
+    assert res["results"], "Expected PIN 603105 results"
+    assert res["results"][0]["postal_code"] == "603105"
+    assert abs(res["results"][0]["latitude"] - 12.7199471) < 0.001
+

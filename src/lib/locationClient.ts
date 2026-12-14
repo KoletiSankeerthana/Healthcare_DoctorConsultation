@@ -1,3 +1,8 @@
+export interface NetworkLocationMismatch {
+  distance_km: number;
+  suggested: PatientLocationState;
+}
+
 export interface PatientLocationState {
   latitude: number;
   longitude: number;
@@ -11,11 +16,12 @@ export interface PatientLocationState {
   state: string;
   postal_code: string;
   country?: string;
-  location_source: "GPS" | "MANUAL" | "REGISTERED_ADDRESS" | string;
+  location_source: "GPS" | "MANUAL" | "REGISTERED_ADDRESS" | "NETWORK_IP" | string;
   save_to_profile?: boolean;
   is_temporary?: boolean;
   accuracy?: number | null;
   is_low_accuracy?: boolean;
+  network_mismatch?: NetworkLocationMismatch | null;
   detected_at?: string | null;
   updated_at?: string | null;
   provider?: string;
@@ -200,6 +206,73 @@ export function detectBrowserGPS(): Promise<GpsReading> {
       }
     );
   });
+}
+
+export function haversineDistanceKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const R = 6371.0;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.asin(Math.min(1, Math.sqrt(Math.max(0, a))));
+  return Math.round(R * c * 10) / 10;
+}
+
+export async function fetchNetworkIpLocation(): Promise<PatientLocationState | null> {
+  try {
+    const controller = new AbortController();
+    const t = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch("/api/location/ip", { cache: "no-store", signal: controller.signal });
+    clearTimeout(t);
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data || !data.success || data.latitude == null || data.longitude == null) return null;
+    return {
+      latitude: Number(data.latitude),
+      longitude: Number(data.longitude),
+      address: data.formatted_address || [data.locality, data.city, data.state, data.postal_code].filter(Boolean).join(", "),
+      area: data.area || data.locality || data.city || "",
+      locality: data.locality || data.city || "",
+      city: data.city || data.locality || "",
+      district: data.district || "",
+      state: data.state || "",
+      postal_code: data.postal_code || "",
+      country: data.country || "India",
+      location_source: "NETWORK_IP",
+      provider: data.provider || "ipinfo",
+      is_temporary: true
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * When a desktop/laptop browser returns Wi-Fi/network triangulation (accuracy > 80m)
+ * instead of true hardware GPS, cross-check against live public IP location so
+ * moved portable Wi-Fi hotspots (cached at an old neighborhood) are surfaced clearly.
+ */
+export async function crossCheckWithNetworkLocation(loc: PatientLocationState): Promise<PatientLocationState> {
+  if (loc.accuracy != null && loc.accuracy <= 80) {
+    return { ...loc, network_mismatch: null };
+  }
+  const ipLoc = await fetchNetworkIpLocation();
+  if (!ipLoc) {
+    return loc;
+  }
+  const distKm = haversineDistanceKm(loc.latitude, loc.longitude, ipLoc.latitude, ipLoc.longitude);
+  if (distKm >= 8.0) {
+    return {
+      ...loc,
+      network_mismatch: {
+        distance_km: distKm,
+        suggested: ipLoc
+      }
+    };
+  }
+  return { ...loc, network_mismatch: null };
 }
 
 export async function reverseGeocodeCoords(latitude: number, longitude: number): Promise<PatientLocationState> {
